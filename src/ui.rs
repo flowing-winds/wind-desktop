@@ -156,13 +156,11 @@ impl LauncherUi {
             draw_cover_image(graphics, self.background_image, client);
             return;
         }
-        unsafe {
-            fill_rect(graphics, client.left, client.top, client.right, client.bottom,
-                if dark { argb(15, 23, 42, 255) } else { argb(248, 250, 252, 255) });
-            fill_gradient(graphics, client,
-                if dark { argb(88, 28, 135, 50) } else { argb(88, 28, 135, 28) },
-                TRANSPARENT, LinearGradientModeForwardDiagonal);
-        }
+        fill_rect(graphics, client.left, client.top, client.right, client.bottom,
+            if dark { argb(15, 23, 42, 255) } else { argb(248, 250, 252, 255) });
+        fill_gradient(graphics, client,
+            if dark { argb(88, 28, 135, 50) } else { argb(88, 28, 135, 28) },
+            TRANSPARENT, LinearGradientModeForwardDiagonal);
     }
 
     fn paint_sidebar(&mut self, graphics: *mut GpGraphics, client: RECT, app_data: &AppData) {
@@ -178,12 +176,10 @@ impl LauncherUi {
             let rect = RECT { left: SIDEBAR_MARGIN, top, right: SIDEBAR_MARGIN + SIDEBAR_BUTTON, bottom: top + SIDEBAR_BUTTON };
             let selected = category.id == self.current_category;
             let hovered = self.hovered_category.as_deref() == Some(category.id.as_str());
-            unsafe {
-                if selected {
-                    fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, 20, argb(14, 165, 233, 255));
-                } else if hovered {
-                    fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, 20, argb(255, 255, 255, 24));
-                }
+            if selected {
+                fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, 20, argb(14, 165, 233, 255));
+            } else if hovered {
+                fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, 20, argb(255, 255, 255, 24));
             }
             let icon_color = if selected { argb(255,255,255,255) } else if hovered { argb(241,245,249,255) } else { argb(148,163,184,255) };
             draw_category_icon(graphics, &category.icon, rect, icon_color, selected);
@@ -405,23 +401,25 @@ fn background_path(app_data: &AppData) -> Option<PathBuf> {
 }
 
 fn draw_cover_image(graphics: *mut GpGraphics, image: *mut GpImage, client: RECT) {
-    let mut width = 0u32;
-    let mut height = 0u32;
-    if GdipGetImageWidth(image, &mut width) != 0 || GdipGetImageHeight(image, &mut height) != 0 || width == 0 || height == 0 { return; }
-    let target_width = (client.right - client.left).max(1) as f32;
-    let target_height = (client.bottom - client.top).max(1) as f32;
-    let scale = (target_width / width as f32).max(target_height / height as f32);
-    let source_width = (target_width / scale).round().max(1.0) as u32;
-    let source_height = (target_height / scale).round().max(1.0) as u32;
-    GdipDrawImageRectRectI(graphics, image, client.left, client.top, client.right-client.left,
-        client.bottom-client.top, ((width-source_width)/2) as i32, ((height-source_height)/2) as i32,
-        source_width as i32, source_height as i32, UnitPixel, null_mut(), 0, null_mut());
+    unsafe {
+        let mut width = 0u32;
+        let mut height = 0u32;
+        if GdipGetImageWidth(image, &mut width) != 0 || GdipGetImageHeight(image, &mut height) != 0 || width == 0 || height == 0 { return; }
+        let target_width = (client.right - client.left).max(1) as f32;
+        let target_height = (client.bottom - client.top).max(1) as f32;
+        let scale = (target_width / width as f32).max(target_height / height as f32);
+        let source_width = (target_width / scale).round().max(1.0) as u32;
+        let source_height = (target_height / scale).round().max(1.0) as u32;
+        GdipDrawImageRectRectI(graphics, image, client.left, client.top, client.right-client.left,
+            client.bottom-client.top, ((width-source_width)/2) as i32, ((height-source_height)/2) as i32,
+            source_width as i32, source_height as i32, UnitPixel, null_mut(), 0, null_mut());
+    }
 }
 
 fn fill_gradient(graphics: *mut GpGraphics, rect: RECT, color1: u32, color2: u32, mode: i32) {
     let mut brush = null_mut();
     let gp_rect = GpRect { X: rect.left, Y: rect.top, Width: rect.right-rect.left, Height: rect.bottom-rect.top };
-    if unsafe { GdipCreateLineBrushFromRectI(&gp_rect, color1, color2, mode, WrapModeClamp, &mut brush) } != 0 || brush.is_null() { return; }
+    if GdipCreateLineBrushFromRectI(&gp_rect, color1, color2, mode, WrapModeClamp, &mut brush) != 0 || brush.is_null() { return; }
     unsafe {
         GdipFillRectangleI(graphics, brush as *mut GpBrush, rect.left, rect.top, rect.right-rect.left, rect.bottom-rect.top);
         GdipDeleteBrush(brush as *mut GpBrush);
@@ -429,98 +427,109 @@ fn fill_gradient(graphics: *mut GpGraphics, rect: RECT, color1: u32, color2: u32
 }
 
 fn fill_rect(graphics: *mut GpGraphics, left: i32, top: i32, right: i32, bottom: i32, color: u32) {
-    let brush = solid_brush(color);
-    if brush.is_null() { return; }
-    GdipFillRectangleI(graphics, brush as *mut GpBrush, left, top, right-left, bottom-top);
-    GdipDeleteBrush(brush as *mut GpBrush);
+    unsafe {
+        let brush = solid_brush(color);
+        if brush.is_null() { return; }
+        GdipFillRectangleI(graphics, brush as *mut GpBrush, left, top, right-left, bottom-top);
+        GdipDeleteBrush(brush as *mut GpBrush);
+    }
 }
 
 fn fill_round_rect(graphics: *mut GpGraphics, left: i32, top: i32, right: i32, bottom: i32, radius: i32, color: u32) {
-    let path = rounded_rect_path(left, top, right, bottom, radius);
-    if path.is_null() { return; }
-    let brush = solid_brush(color);
-    if !brush.is_null() {
-        GdipFillPath(graphics, brush as *mut GpBrush, path);
-        GdipDeleteBrush(brush as *mut GpBrush);
+    unsafe {
+        let path = rounded_rect_path(left, top, right, bottom, radius);
+        if path.is_null() { return; }
+        let brush = solid_brush(color);
+        if !brush.is_null() {
+            GdipFillPath(graphics, brush as *mut GpBrush, path);
+            GdipDeleteBrush(brush as *mut GpBrush);
+        }
+        GdipDeletePath(path);
     }
-    GdipDeletePath(path);
 }
 
 fn stroke_round_rect(graphics: *mut GpGraphics, left: i32, top: i32, right: i32, bottom: i32, radius: i32, color: u32, width: f32) {
-    let path = rounded_rect_path(left, top, right, bottom, radius);
-    if path.is_null() { return; }
-    let mut pen: *mut GpPen = null_mut();
-    if GdipCreatePen1(color, width, UnitPixel, &mut pen) == 0 && !pen.is_null() {
-        GdipDrawPath(graphics, pen, path);
-        GdipDeletePen(pen);
+    unsafe {
+        let path = rounded_rect_path(left, top, right, bottom, radius);
+        if path.is_null() { return; }
+        let mut pen: *mut GpPen = null_mut();
+        if GdipCreatePen1(color, width, UnitPixel, &mut pen) == 0 && !pen.is_null() {
+            GdipDrawPath(graphics, pen, path);
+            GdipDeletePen(pen);
+        }
+        GdipDeletePath(path);
     }
-    GdipDeletePath(path);
 }
 
 fn draw_line(graphics: *mut GpGraphics, x1: i32, y1: i32, x2: i32, y2: i32, color: u32, width: f32) {
-    let mut pen: *mut GpPen = null_mut();
-    if GdipCreatePen1(color, width, UnitPixel, &mut pen) != 0 || pen.is_null() { return; }
-    GdipDrawLine(graphics, pen, x1 as f32, y1 as f32, x2 as f32, y2 as f32);
-    GdipDeletePen(pen);
+    unsafe {
+        let mut pen: *mut GpPen = null_mut();
+        if GdipCreatePen1(color, width, UnitPixel, &mut pen) != 0 || pen.is_null() { return; }
+        GdipDrawLine(graphics, pen, x1 as f32, y1 as f32, x2 as f32, y2 as f32);
+        GdipDeletePen(pen);
+    }
 }
 
 fn rounded_rect_path(left: i32, top: i32, right: i32, bottom: i32, radius: i32) -> *mut GpPath {
-    let width = (right - left).max(1);
-    let height = (bottom - top).max(1);
-    let radius = radius.clamp(0, width.min(height)/2).max(0);
-    let mut path: *mut GpPath = null_mut();
-    if GdipCreatePath(FillModeWinding, &mut path) != 0 || path.is_null() { return null_mut(); }
-    if radius == 0 {
-        GdipAddPathArc(path, left as f32, top as f32, 0.0, 0.0, 0.0, 0.0);
+    unsafe {
+        let width = (right - left).max(1);
+        let height = (bottom - top).max(1);
+        let radius = radius.clamp(0, width.min(height)/2).max(0);
+        let mut path: *mut GpPath = null_mut();
+        if GdipCreatePath(FillModeWinding, &mut path) != 0 || path.is_null() { return null_mut(); }
+        if radius == 0 {
+            GdipAddPathArc(path, left as f32, top as f32, 0.0, 0.0, 0.0, 0.0);
+            GdipClosePathFigure(path);
+            return path;
+        }
+        let d = (radius * 2) as f32;
+        let left = left as f32;
+        let top = top as f32;
+        let right = right as f32;
+        let bottom = bottom as f32;
+        GdipAddPathArc(path, left, top, d, d, 180.0, 90.0);
+        GdipAddPathArc(path, right - d, top, d, d, 270.0, 90.0);
+        GdipAddPathArc(path, right - d, bottom - d, d, d, 0.0, 90.0);
+        GdipAddPathArc(path, left, bottom - d, d, d, 90.0, 90.0);
         GdipClosePathFigure(path);
-        return path;
+        path
     }
-    let d = (radius * 2) as f32;
-    let left = left as f32;
-    let top = top as f32;
-    let right = right as f32;
-    let bottom = bottom as f32;
-    GdipAddPathArc(path, left, top, d, d, 180.0, 90.0);
-    GdipAddPathArc(path, right - d, top, d, d, 270.0, 90.0);
-    GdipAddPathArc(path, right - d, bottom - d, d, d, 0.0, 90.0);
-    GdipAddPathArc(path, left, bottom - d, d, d, 90.0, 90.0);
-    GdipClosePathFigure(path);
-    path
 }
-
 fn solid_brush(color: u32) -> *mut GpSolidFill {
     let mut brush: *mut GpSolidFill = null_mut();
-    if unsafe { GdipCreateSolidFill(color, &mut brush) } == 0 { brush } else { null_mut() }
+    if GdipCreateSolidFill(color, &mut brush) == 0 { brush } else { null_mut() }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn draw_text(graphics: *mut GpGraphics, face: &str, size: i32, bold: bool, text: &str,
     rect: RectF, color: u32, align: i32, line_align: i32, ellipsis: bool) {
-    let face_wide = wide(face);
-    let mut family: *mut GpFontFamily = null_mut();
-    if GdipCreateFontFamilyFromName(face_wide.as_ptr(), null_mut(), &mut family) != 0 || family.is_null() { return; }
-    let mut font: *mut GpFont = null_mut();
-    let style = if bold { FontStyleBold } else { FontStyleRegular };
-    if GdipCreateFont(family, size.max(1) as f32, style, UnitPixel, &mut font) != 0 || font.is_null() {
-        GdipDeleteFontFamily(family); return;
+    unsafe {
+        let face_wide = wide(face);
+        let mut family: *mut GpFontFamily = null_mut();
+        if GdipCreateFontFamilyFromName(face_wide.as_ptr(), null_mut(), &mut family) != 0 || family.is_null() { return; }
+        let mut font: *mut GpFont = null_mut();
+        let style = if bold { FontStyleBold } else { FontStyleRegular };
+        if GdipCreateFont(family, size.max(1) as f32, style, UnitPixel, &mut font) != 0 || font.is_null() {
+            GdipDeleteFontFamily(family); return;
+        }
+        let mut format: *mut GpStringFormat = null_mut();
+        if GdipCreateStringFormat(0, 0, &mut format) != 0 || format.is_null() {
+            GdipDeleteFont(font); GdipDeleteFontFamily(family); return;
+        }
+        GdipSetStringFormatAlign(format, align);
+        GdipSetStringFormatLineAlign(format, line_align);
+        GdipSetStringFormatFlags(format, StringFormatFlagsNoWrap);
+        if ellipsis { GdipSetStringFormatTrimming(format, StringTrimmingEllipsisCharacter); }
+        let brush = solid_brush(color);
+        if !brush.is_null() {
+            let buffer: Vec<u16> = text.encode_utf16().collect();
+            GdipDrawString(graphics, buffer.as_ptr(), buffer.len() as i32, font, &rect, format, brush as *const GpBrush);
+            GdipDeleteBrush(brush as *mut GpBrush);
+        }
+        GdipDeleteStringFormat(format);
+        GdipDeleteFont(font);
+        GdipDeleteFontFamily(family);
     }
-    let mut format: *mut GpStringFormat = null_mut();
-    if GdipCreateStringFormat(0, 0, &mut format) != 0 || format.is_null() {
-        GdipDeleteFont(font); GdipDeleteFontFamily(family); return;
-    }
-    GdipSetStringFormatAlign(format, align);
-    GdipSetStringFormatLineAlign(format, line_align);
-    GdipSetStringFormatFlags(format, StringFormatFlagsNoWrap);
-    if ellipsis { GdipSetStringFormatTrimming(format, StringTrimmingEllipsisCharacter); }
-    let brush = solid_brush(color);
-    if !brush.is_null() {
-        let buffer: Vec<u16> = text.encode_utf16().collect();
-        GdipDrawString(graphics, buffer.as_ptr(), buffer.len() as i32, font, &rect, format, brush as *const GpBrush);
-        GdipDeleteBrush(brush as *mut GpBrush);
-    }
-    GdipDeleteStringFormat(format);
-    GdipDeleteFont(font);
-    GdipDeleteFontFamily(family);
 }
 
 fn draw_category_icon(graphics: *mut GpGraphics, kind: &str, rect: RECT, color: u32, selected: bool) {
@@ -529,7 +538,7 @@ fn draw_category_icon(graphics: *mut GpGraphics, kind: &str, rect: RECT, color: 
     let width = if selected { 2.5 } else { 2.0 };
     let left = center_x - 15;
     let right = center_x + 15;
-    unsafe {
+    {
         match kind {
             "home" => {
                 draw_line(graphics, left+2, top+14, center_x, top+3, color, width);
