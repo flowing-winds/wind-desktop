@@ -482,6 +482,7 @@ fn write_json_atomic<T: Serialize>(
             .map_err(|error| format!("failed to write {}: {error}", temporary.display()))?;
         file.sync_all()
             .map_err(|error| format!("failed to flush {}: {error}", temporary.display()))?;
+        drop(file);
         replace_file(&temporary, target)
     })();
 
