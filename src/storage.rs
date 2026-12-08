@@ -494,7 +494,12 @@ fn write_json_atomic<T: Serialize>(
 }
 
 fn create_backup(target: &Path, backups_dir: &Path, prefix: &str) -> Result<(), String> {
-    let timestamp = Local::now().format("%Y%m%d-%H%M%S-%3f");
+    let now = Local::now();
+    let timestamp = format!(
+        "{}-{:09}",
+        now.format("%Y%m%d-%H%M%S"),
+        now.timestamp_subsec_nanos()
+    );
     let destination = backups_dir.join(format!("{prefix}-{timestamp}.json"));
     fs::copy(target, &destination).map_err(|error| {
         format!(
@@ -554,5 +559,96 @@ fn replace_file(source: &Path, target: &Path) -> Result<(), String> {
         ))
     } else {
         Ok(())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[derive(Debug, Deserialize, PartialEq, Serialize)]
+    struct TestDocument {
+        value: u32,
+    }
+
+    fn unique_test_dir(label: &str) -> PathBuf {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = env::temp_dir().join(format!(
+            "wind-desktop-{label}-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn legacy_state_deserializes_existing_schema() {
+        let json = r#"
+        {
+          "version": 1,
+          "theme": {
+            "mode": "dark",
+            "backgroundImage": null,
+            "clock": { "show": true, "size": 4.5, "color": "#fff", "shadow": true },
+            "icon": { "size": 60, "radius": 16, "opacity": 1.0, "gap": 50, "showName": true }
+          },
+          "categories": [
+            { "id": "General", "label": "常用", "icon": "home", "isCustom": false }
+          ],
+          "items": [
+            { "id": "one", "name": "Example", "path": "C:\\Example.lnk", "kind": "file", "category": "General" }
+          ],
+          "itemOrder": ["one"]
+        }
+        "#;
+        let state: LegacyState = serde_json::from_str(json).unwrap();
+        assert_eq!(state.categories.len(), 1);
+        assert_eq!(state.items.len(), 1);
+        assert_eq!(state.item_order, vec!["one"]);
+    }
+
+    #[test]
+    fn asset_migration_copies_file_and_returns_relative_path() {
+        let root = unique_test_dir("asset");
+        let source_dir = root.join("source");
+        let destination_dir = root.join("assets").join("icons");
+        fs::create_dir_all(&source_dir).unwrap();
+        let source = source_dir.join("icon.png");
+        fs::write(&source, b"icon-bytes").unwrap();
+
+        let stored = migrate_asset_reference(
+            source.to_str().unwrap(),
+            &destination_dir,
+            "icons",
+        )
+        .unwrap();
+
+        assert_eq!(stored, "icons/icon.png");
+        assert_eq!(
+            fs::read(destination_dir.join("icon.png")).unwrap(),
+            b"icon-bytes".as_slice()
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn atomic_write_replaces_document_and_creates_backup() {
+        let root = unique_test_dir("atomic");
+        let target = root.join("settings.json");
+        let backups = root.join("backups");
+
+        write_json_atomic(&target, &backups, "settings", &TestDocument { value: 1 }).unwrap();
+        write_json_atomic(&target, &backups, "settings", &TestDocument { value: 2 }).unwrap();
+
+        let current: TestDocument = read_json_file(&target).unwrap();
+        assert_eq!(current.value, 2);
+        let backup_files = matching_backups(&backups, "settings").unwrap();
+        assert_eq!(backup_files.len(), 1);
+        let previous: TestDocument = read_json_file(&backup_files[0]).unwrap();
+        assert_eq!(previous.value, 1);
+        let _ = fs::remove_dir_all(root);
     }
 }

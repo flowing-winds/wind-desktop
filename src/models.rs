@@ -385,3 +385,39 @@ impl Item {
             .filter(|value| !value.is_empty());
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn library_normalizes_general_category_and_order() {
+        let mut library = Library::default();
+        library.categories.clear();
+        library.items.push(Item {
+            id: "item-a".to_string(),
+            category: "missing".to_string(),
+            ..Item::default()
+        });
+        library.item_order = vec![
+            "missing".to_string(),
+            "item-a".to_string(),
+            "item-a".to_string(),
+        ];
+
+        library.normalize();
+
+        assert_eq!(library.categories.len(), 1);
+        assert_eq!(library.categories[0].id, "General");
+        assert_eq!(library.items[0].category, "General");
+        assert_eq!(library.item_order, vec!["item-a"]);
+    }
+
+    #[test]
+    fn settings_preserve_unknown_fields() {
+        let settings: Settings = serde_json::from_str(r#"{"futureField":42}"#).unwrap();
+        assert_eq!(settings.extra["futureField"].as_i64(), Some(42));
+
+        let serialized = serde_json::to_value(&settings).unwrap();
+        assert_eq!(serialized["futureField"].as_i64(), Some(42));
+    }
+}
