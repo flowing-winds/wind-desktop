@@ -404,7 +404,7 @@ fn background_path(app_data: &AppData) -> Option<PathBuf> {
     resolved.is_file().then_some(resolved)
 }
 
-unsafe fn draw_cover_image(graphics: *mut GpGraphics, image: *mut GpImage, client: RECT) {
+fn draw_cover_image(graphics: *mut GpGraphics, image: *mut GpImage, client: RECT) {
     let mut width = 0u32;
     let mut height = 0u32;
     if GdipGetImageWidth(image, &mut width) != 0 || GdipGetImageHeight(image, &mut height) != 0 || width == 0 || height == 0 { return; }
@@ -428,14 +428,14 @@ fn fill_gradient(graphics: *mut GpGraphics, rect: RECT, color1: u32, color2: u32
     }
 }
 
-unsafe fn fill_rect(graphics: *mut GpGraphics, left: i32, top: i32, right: i32, bottom: i32, color: u32) {
+fn fill_rect(graphics: *mut GpGraphics, left: i32, top: i32, right: i32, bottom: i32, color: u32) {
     let brush = solid_brush(color);
     if brush.is_null() { return; }
     GdipFillRectangleI(graphics, brush as *mut GpBrush, left, top, right-left, bottom-top);
     GdipDeleteBrush(brush as *mut GpBrush);
 }
 
-unsafe fn fill_round_rect(graphics: *mut GpGraphics, left: i32, top: i32, right: i32, bottom: i32, radius: i32, color: u32) {
+fn fill_round_rect(graphics: *mut GpGraphics, left: i32, top: i32, right: i32, bottom: i32, radius: i32, color: u32) {
     let path = rounded_rect_path(left, top, right, bottom, radius);
     if path.is_null() { return; }
     let brush = solid_brush(color);
@@ -446,7 +446,7 @@ unsafe fn fill_round_rect(graphics: *mut GpGraphics, left: i32, top: i32, right:
     GdipDeletePath(path);
 }
 
-unsafe fn stroke_round_rect(graphics: *mut GpGraphics, left: i32, top: i32, right: i32, bottom: i32, radius: i32, color: u32, width: f32) {
+fn stroke_round_rect(graphics: *mut GpGraphics, left: i32, top: i32, right: i32, bottom: i32, radius: i32, color: u32, width: f32) {
     let path = rounded_rect_path(left, top, right, bottom, radius);
     if path.is_null() { return; }
     let mut pen: *mut GpPen = null_mut();
@@ -457,14 +457,14 @@ unsafe fn stroke_round_rect(graphics: *mut GpGraphics, left: i32, top: i32, righ
     GdipDeletePath(path);
 }
 
-unsafe fn draw_line(graphics: *mut GpGraphics, x1: i32, y1: i32, x2: i32, y2: i32, color: u32, width: f32) {
+fn draw_line(graphics: *mut GpGraphics, x1: i32, y1: i32, x2: i32, y2: i32, color: u32, width: f32) {
     let mut pen: *mut GpPen = null_mut();
     if GdipCreatePen1(color, width, UnitPixel, &mut pen) != 0 || pen.is_null() { return; }
     GdipDrawLine(graphics, pen, x1 as f32, y1 as f32, x2 as f32, y2 as f32);
     GdipDeletePen(pen);
 }
 
-unsafe fn rounded_rect_path(left: i32, top: i32, right: i32, bottom: i32, radius: i32) -> *mut GpPath {
+fn rounded_rect_path(left: i32, top: i32, right: i32, bottom: i32, radius: i32) -> *mut GpPath {
     let width = (right - left).max(1);
     let height = (bottom - top).max(1);
     let radius = radius.clamp(0, width.min(height)/2).max(0);
@@ -475,11 +475,15 @@ unsafe fn rounded_rect_path(left: i32, top: i32, right: i32, bottom: i32, radius
         GdipClosePathFigure(path);
         return path;
     }
-    let d = radius * 2;
+    let d = (radius * 2) as f32;
+    let left = left as f32;
+    let top = top as f32;
+    let right = right as f32;
+    let bottom = bottom as f32;
     GdipAddPathArc(path, left, top, d, d, 180.0, 90.0);
-    GdipAddPathArc(path, right-d, top, d, d, 270.0, 90.0);
-    GdipAddPathArc(path, right-d, bottom-d, d, d, 0.0, 90.0);
-    GdipAddPathArc(path, left, bottom-d, d, d, 90.0, 90.0);
+    GdipAddPathArc(path, right - d, top, d, d, 270.0, 90.0);
+    GdipAddPathArc(path, right - d, bottom - d, d, d, 0.0, 90.0);
+    GdipAddPathArc(path, left, bottom - d, d, d, 90.0, 90.0);
     GdipClosePathFigure(path);
     path
 }
@@ -490,7 +494,7 @@ fn solid_brush(color: u32) -> *mut GpSolidFill {
 }
 
 #[allow(clippy::too_many_arguments)]
-unsafe fn draw_text(graphics: *mut GpGraphics, face: &str, size: i32, bold: bool, text: &str,
+fn draw_text(graphics: *mut GpGraphics, face: &str, size: i32, bold: bool, text: &str,
     rect: RectF, color: u32, align: i32, line_align: i32, ellipsis: bool) {
     let face_wide = wide(face);
     let mut family: *mut GpFontFamily = null_mut();
