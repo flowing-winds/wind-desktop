@@ -419,7 +419,7 @@ fn draw_cover_image(graphics: *mut GpGraphics, image: *mut GpImage, client: RECT
 fn fill_gradient(graphics: *mut GpGraphics, rect: RECT, color1: u32, color2: u32, mode: i32) {
     let mut brush = null_mut();
     let gp_rect = GpRect { X: rect.left, Y: rect.top, Width: rect.right-rect.left, Height: rect.bottom-rect.top };
-    if GdipCreateLineBrushFromRectI(&gp_rect, color1, color2, mode, WrapModeClamp, &mut brush) != 0 || brush.is_null() { return; }
+    if unsafe { GdipCreateLineBrushFromRectI(&gp_rect, color1, color2, mode, WrapModeClamp, &mut brush) } != 0 || brush.is_null() { return; }
     unsafe {
         GdipFillRectangleI(graphics, brush as *mut GpBrush, rect.left, rect.top, rect.right-rect.left, rect.bottom-rect.top);
         GdipDeleteBrush(brush as *mut GpBrush);
@@ -497,7 +497,7 @@ fn rounded_rect_path(left: i32, top: i32, right: i32, bottom: i32, radius: i32) 
 }
 fn solid_brush(color: u32) -> *mut GpSolidFill {
     let mut brush: *mut GpSolidFill = null_mut();
-    if GdipCreateSolidFill(color, &mut brush) == 0 { brush } else { null_mut() }
+    if unsafe { GdipCreateSolidFill(color, &mut brush) } == 0 { brush } else { null_mut() }
 }
 
 #[allow(clippy::too_many_arguments)]
