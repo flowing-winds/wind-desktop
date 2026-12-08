@@ -17,7 +17,9 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_Q;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_NOREPEAT, VK_Q,
+};
 use windows_sys::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
@@ -25,12 +27,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     DispatchMessageW, FindWindowW, GetClientRect, GetCursorPos, GetMessageW, GetSystemMetrics,
     GetWindowLongPtrW, IsWindowVisible, LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage,
-    RegisterClassW, RegisterHotKey, RegisterWindowMessageW, SetForegroundWindow, SetTimer,
-    SetWindowLongPtrW, ShowWindow, TrackPopupMenu, TranslateMessage, UnregisterHotKey, CS_HREDRAW,
-    CS_VREDRAW, GWLP_USERDATA, IDC_ARROW, IDI_APPLICATION, MF_SEPARATOR, MF_STRING, MOD_ALT,
-    MOD_NOREPEAT, MSG, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW, TPM_NONOTIFY, TPM_RIGHTBUTTON,
-    TPM_RETURNCMD, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_PAINT,
-    WM_RBUTTONUP, WM_SIZE, WM_TIMER, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
+    ShowWindow, TrackPopupMenu, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, IDC_ARROW,
+    IDI_APPLICATION, MF_SEPARATOR, MF_STRING, MSG, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW,
+    TPM_NONOTIFY, TPM_RIGHTBUTTON, TPM_RETURNCMD, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_HOTKEY,
+    WM_LBUTTONUP, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SIZE, WM_TIMER, WNDCLASSW,
+    WS_OVERLAPPEDWINDOW,
 };
 
 const TIMER_ID: usize = 1;
