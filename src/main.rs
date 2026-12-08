@@ -2,42 +2,38 @@
 
 mod models;
 mod storage;
+mod ui;
 
-use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
+use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::time::Duration;
 
-use chrono::Local;
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, SetLastError, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, HANDLE, HWND,
     LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
-use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, DT_CENTER, DT_SINGLELINE,
-    DT_VCENTER, EndPaint, FillRect, InvalidateRect, SelectObject, SetBkMode, SetTextColor,
-    UpdateWindow, PAINTSTRUCT,
-};
+use windows_sys::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_NOREPEAT, VK_Q,
+    RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_NOREPEAT, VK_ESCAPE, VK_Q, VK_RETURN,
 };
 use windows_sys::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+    ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
+    NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     DispatchMessageW, FindWindowW, GetClientRect, GetCursorPos, GetMessageW, GetSystemMetrics,
     GetWindowLongPtrW, IsWindowVisible, LoadCursorW, LoadIconW, MessageBoxW, PostMessageW,
-    PostQuitMessage,
-    RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
-    ShowWindow, TrackPopupMenu, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, IDC_ARROW,
-    IDI_APPLICATION, MB_ICONERROR, MB_OK, MF_SEPARATOR, MF_STRING, MSG, SM_CXSCREEN, SM_CYSCREEN,
-    SW_HIDE, SW_SHOW,
+    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetFocus, SetForegroundWindow,
+    SetTimer, SetWindowLongPtrW, ShowWindow, TrackPopupMenu, TranslateMessage, CS_DBLCLKS,
+    CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, IDC_ARROW, IDI_APPLICATION, MB_ICONERROR, MB_OK,
+    MF_SEPARATOR, MF_STRING, MSG, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW, SW_SHOWNORMAL,
     TPM_NONOTIFY, TPM_RIGHTBUTTON, TPM_RETURNCMD, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_HOTKEY,
-    WM_LBUTTONUP, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SIZE, WM_TIMER, WNDCLASSW,
-    WS_OVERLAPPEDWINDOW,
+    WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SIZE, WM_TIMER, WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
 
 const TIMER_ID: usize = 1;
@@ -47,7 +43,6 @@ const WINDOW_CLASS: &str = "WindDesktop.Rust.Window";
 const WINDOW_TITLE: &str = "Wind Desktop";
 const MUTEX_NAME: &str = "Local\\WindDesktop.Rust.SingleInstance";
 const TASKBAR_CREATED_MESSAGE: &str = "TaskbarCreated";
-const TRANSPARENT: i32 = 1;
 const WM_APP: u32 = 0x8000;
 const WM_TRAYICON: u32 = WM_APP + 1;
 const WM_SHOW_INSTANCE: u32 = WM_APP + 2;
@@ -69,59 +64,18 @@ struct AppState {
     tray_added: bool,
     hotkey_registered: bool,
     taskbar_created_message: u32,
+    app_data: storage::AppData,
+    ui: ui::LauncherUi,
 }
 
 fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-const fn rgb(red: u8, green: u8, blue: u8) -> u32 {
-    red as u32 | ((green as u32) << 8) | ((blue as u32) << 16)
-}
-
-unsafe fn create_font(height: i32, weight: i32, face: &[u16]) -> *mut c_void {
-    CreateFontW(
-        -height,
-        0,
-        0,
-        0,
-        weight,
-        0,
-        0,
-        0,
-        1,
-        0,
-        0,
-        5,
-        0,
-        face.as_ptr(),
-    )
-}
-
-unsafe fn draw_text(
-    hdc: *mut c_void,
-    font: *mut c_void,
-    text: &str,
-    mut rect: RECT,
-    color: u32,
-) {
-    let previous = SelectObject(hdc, font);
-    SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, color);
-    let mut buffer: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-    DrawTextW(
-        hdc,
-        buffer.as_mut_ptr(),
-        -1,
-        &mut rect,
-        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-    );
-    SelectObject(hdc, previous);
-}
-
 unsafe fn show_window(hwnd: HWND) {
     ShowWindow(hwnd, SW_SHOW);
     SetForegroundWindow(hwnd);
+    SetFocus(hwnd);
 }
 
 unsafe fn toggle_window(hwnd: HWND) {
@@ -237,42 +191,11 @@ unsafe extern "system" fn window_proc(
         WM_PAINT => {
             let mut paint: PAINTSTRUCT = zeroed();
             let hdc = BeginPaint(hwnd, &mut paint);
-            let mut client: RECT = zeroed();
-            GetClientRect(hwnd, &mut client);
-
-            let background = CreateSolidBrush(rgb(15, 23, 42));
-            FillRect(hdc, &client, background);
-            DeleteObject(background);
-
-            let now = Local::now();
-            let clock = now.format("%H:%M:%S").to_string();
-            let date = now.format("%Y-%m-%d").to_string();
-            let height = (client.bottom - client.top).max(1);
-            let clock_size = (height / 3).clamp(56, 144);
-            let date_size = (height / 16).clamp(20, 34);
-
-            let clock_face = wide("Segoe UI");
-            let date_face = wide("Microsoft YaHei UI");
-            let clock_font = create_font(clock_size, 700, &clock_face);
-            let date_font = create_font(date_size, 400, &date_face);
-
-            let clock_rect = RECT {
-                left: 0,
-                top: height * 31 / 100,
-                right: client.right,
-                bottom: height * 73 / 100,
-            };
-            let date_rect = RECT {
-                left: 0,
-                top: height * 72 / 100,
-                right: client.right,
-                bottom: height * 84 / 100,
-            };
-            draw_text(hdc, clock_font, &clock, clock_rect, rgb(226, 232, 240));
-            draw_text(hdc, date_font, &date, date_rect, rgb(148, 163, 184));
-
-            DeleteObject(clock_font);
-            DeleteObject(date_font);
+            if !state.is_null() {
+                let mut client: RECT = zeroed();
+                GetClientRect(hwnd, &mut client);
+                (*state).ui.paint(hdc, client, &(*state).app_data);
+            }
             EndPaint(hwnd, &paint);
             0
         }
@@ -292,6 +215,59 @@ unsafe extern "system" fn window_proc(
         }
         WM_SHOW_INSTANCE => {
             show_window(hwnd);
+            0
+        }
+        WM_KEYDOWN => {
+            if !state.is_null() {
+                match wparam as u16 {
+                    VK_ESCAPE => {
+                        ShowWindow(hwnd, SW_HIDE);
+                    }
+                    VK_RETURN => {
+                        let selected = (*state).ui.selected_item().map(str::to_owned);
+                        if let Some(item_id) = selected {
+                            open_item(hwnd, &(*state).app_data, &item_id);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            0
+        }
+        WM_MOUSEMOVE => {
+            if !state.is_null() {
+                let (x, y) = point_from_lparam(lparam);
+                if (*state).ui.mouse_move(x, y) {
+                    InvalidateRect(hwnd, null(), 0);
+                }
+            }
+            0
+        }
+        WM_LBUTTONDOWN => {
+            if !state.is_null() {
+                let (x, y) = point_from_lparam(lparam);
+                if (*state).ui.click(x, y) {
+                    InvalidateRect(hwnd, null(), 0);
+                }
+            }
+            0
+        }
+        WM_LBUTTONDBLCLK => {
+            if !state.is_null() {
+                let (x, y) = point_from_lparam(lparam);
+                if let Some(item_id) = (*state).ui.double_click(x, y) {
+                    open_item(hwnd, &(*state).app_data, &item_id);
+                }
+            }
+            0
+        }
+        WM_MOUSEWHEEL => {
+            if !state.is_null() {
+                let delta = wheel_delta_from_wparam(wparam);
+                if (*state).ui.wheel(delta) {
+                    InvalidateRect(hwnd, null(), 0);
+                }
+            }
             0
         }
         WM_TRAYICON => {
@@ -331,6 +307,61 @@ unsafe extern "system" fn window_proc(
     }
 }
 
+unsafe fn open_item(hwnd: HWND, app_data: &storage::AppData, item_id: &str) {
+    let Some(item) = app_data
+        .library
+        .items
+        .iter()
+        .find(|item| item.id == item_id)
+    else {
+        return;
+    };
+
+    if item.kind != "url" && !Path::new(&item.path).exists() {
+        show_error(hwnd, "无法打开项目", "文件或文件夹不存在。");
+        return;
+    }
+
+    let operation = wide("open");
+    let target = wide(&item.path);
+    let result = ShellExecuteW(
+        null_mut(),
+        operation.as_ptr(),
+        target.as_ptr(),
+        null(),
+        null(),
+        SW_SHOWNORMAL,
+    );
+
+    if result as isize <= 32 {
+        show_error(hwnd, "无法打开项目", "系统未能启动该项目。");
+    } else {
+        ShowWindow(hwnd, SW_HIDE);
+    }
+}
+
+unsafe fn show_error(hwnd: HWND, title: &str, message: &str) {
+    let title = wide(title);
+    let message = wide(message);
+    MessageBoxW(
+        hwnd,
+        message.as_ptr(),
+        title.as_ptr(),
+        MB_OK | MB_ICONERROR,
+    );
+}
+
+fn point_from_lparam(lparam: LPARAM) -> (i32, i32) {
+    let value = lparam as u32;
+    let x = (value & 0xFFFF) as u16 as i16 as i32;
+    let y = ((value >> 16) & 0xFFFF) as u16 as i16 as i32;
+    (x, y)
+}
+
+fn wheel_delta_from_wparam(wparam: WPARAM) -> i32 {
+    ((wparam >> 16) & 0xFFFF) as u16 as i16 as i32
+}
+
 fn run() -> Result<(), String> {
     unsafe {
         let instance = GetModuleHandleW(null());
@@ -352,11 +383,12 @@ fn run() -> Result<(), String> {
             return Ok(());
         }
 
-        let _app_data = storage::AppData::load()?;
+        let app_data = storage::AppData::load()?;
+        let launcher_ui = ui::LauncherUi::new(&app_data);
 
         let title = wide(WINDOW_TITLE);
         let mut window_class: WNDCLASSW = zeroed();
-        window_class.style = CS_HREDRAW | CS_VREDRAW;
+        window_class.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
         window_class.lpfnWndProc = Some(window_proc);
         window_class.hInstance = instance;
         window_class.hIcon = LoadIconW(null_mut(), IDI_APPLICATION);
@@ -369,8 +401,8 @@ fn run() -> Result<(), String> {
 
         let screen_width = GetSystemMetrics(SM_CXSCREEN);
         let screen_height = GetSystemMetrics(SM_CYSCREEN);
-        let width = (screen_width - 160).clamp(560, 820);
-        let height = (screen_height - 180).clamp(380, 520);
+        let width = (screen_width - 300).clamp(760, 1200);
+        let height = (screen_height - 240).clamp(520, 820);
         let x = (screen_width - width) / 2;
         let y = (screen_height - height) / 2;
 
@@ -398,6 +430,8 @@ fn run() -> Result<(), String> {
             tray_added: false,
             hotkey_registered: false,
             taskbar_created_message: RegisterWindowMessageW(taskbar_message_name.as_ptr()),
+            app_data,
+            ui: launcher_ui,
         };
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, &mut state as *mut AppState as isize);
 
