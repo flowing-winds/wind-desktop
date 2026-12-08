@@ -1,0 +1,387 @@
+use std::collections::HashSet;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+pub type ExtraFields = Map<String, Value>;
+
+const fn default_schema_version() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Settings {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
+    pub theme: Theme,
+    #[serde(flatten)]
+    pub extra: ExtraFields,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            schema_version: default_schema_version(),
+            theme: Theme::default(),
+            extra: ExtraFields::new(),
+        }
+    }
+}
+
+impl Settings {
+    pub fn normalize(&mut self) {
+        if self.schema_version == 0 {
+            self.schema_version = default_schema_version();
+        }
+        self.theme.normalize();
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Theme {
+    pub mode: String,
+    pub background_image: Option<String>,
+    pub clock: ClockSettings,
+    pub icon: IconSettings,
+    #[serde(flatten)]
+    pub extra: ExtraFields,
+}
+
+impl Default for Theme {
+    fn default() -> Self {
+        Self {
+            mode: "light".to_string(),
+            background_image: None,
+            clock: ClockSettings::default(),
+            icon: IconSettings::default(),
+            extra: ExtraFields::new(),
+        }
+    }
+}
+
+impl Theme {
+    pub fn normalize(&mut self) {
+        if self.mode != "light" && self.mode != "dark" {
+            self.mode = "light".to_string();
+        }
+        self.background_image = self
+            .background_image
+            .take()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        self.clock.normalize();
+        self.icon.normalize();
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ClockSettings {
+    pub show: bool,
+    pub size: f64,
+    pub color: String,
+    pub shadow: bool,
+    pub shadow_blur: i32,
+    pub shadow_y: i32,
+    pub shadow_color: String,
+    pub shadow_opacity: i32,
+    #[serde(flatten)]
+    pub extra: ExtraFields,
+}
+
+impl Default for ClockSettings {
+    fn default() -> Self {
+        Self {
+            show: true,
+            size: 4.5,
+            color: "#0f172a".to_string(),
+            shadow: true,
+            shadow_blur: 20,
+            shadow_y: 5,
+            shadow_color: "#000000".to_string(),
+            shadow_opacity: 61,
+            extra: ExtraFields::new(),
+        }
+    }
+}
+
+impl ClockSettings {
+    fn normalize(&mut self) {
+        if !self.size.is_finite() {
+            self.size = 4.5;
+        }
+        self.size = self.size.clamp(1.0, 20.0);
+        if self.color.trim().is_empty() {
+            self.color = "#0f172a".to_string();
+        }
+        if self.shadow_color.trim().is_empty() {
+            self.shadow_color = "#000000".to_string();
+        }
+        self.shadow_blur = self.shadow_blur.clamp(0, 80);
+        self.shadow_y = self.shadow_y.clamp(0, 40);
+        self.shadow_opacity = self.shadow_opacity.clamp(0, 100);
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct IconSettings {
+    pub size: i32,
+    pub radius: i32,
+    pub opacity: f64,
+    pub gap: i32,
+    pub show_name: bool,
+    pub name_size: i32,
+    pub name_color: String,
+    pub max_width: i32,
+    #[serde(flatten)]
+    pub extra: ExtraFields,
+}
+
+impl Default for IconSettings {
+    fn default() -> Self {
+        Self {
+            size: 60,
+            radius: 16,
+            opacity: 1.0,
+            gap: 50,
+            show_name: true,
+            name_size: 12,
+            name_color: String::new(),
+            max_width: 80,
+            extra: ExtraFields::new(),
+        }
+    }
+}
+
+impl IconSettings {
+    fn normalize(&mut self) {
+        self.size = self.size.clamp(20, 200);
+        self.radius = self.radius.clamp(0, 100);
+        if !self.opacity.is_finite() {
+            self.opacity = 1.0;
+        }
+        self.opacity = self.opacity.clamp(0.0, 1.0);
+        self.gap = self.gap.clamp(0, 240);
+        self.name_size = self.name_size.clamp(8, 48);
+        self.max_width = self.max_width.clamp(40, 100);
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Library {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
+    pub categories: Vec<Category>,
+    pub items: Vec<Item>,
+    pub item_order: Vec<String>,
+    #[serde(flatten)]
+    pub extra: ExtraFields,
+}
+
+impl Default for Library {
+    fn default() -> Self {
+        Self {
+            schema_version: default_schema_version(),
+            categories: vec![Category::general()],
+            items: Vec::new(),
+            item_order: Vec::new(),
+            extra: ExtraFields::new(),
+        }
+    }
+}
+
+impl Library {
+    pub fn normalize(&mut self) {
+        if self.schema_version == 0 {
+            self.schema_version = default_schema_version();
+        }
+
+        let mut category_ids = HashSet::new();
+        let mut categories = Vec::with_capacity(self.categories.len() + 1);
+        for mut category in self.categories.drain(..) {
+            if category.id.trim().is_empty() {
+                continue;
+            }
+            if !category_ids.insert(category.id.clone()) {
+                continue;
+            }
+            category.normalize();
+            categories.push(category);
+        }
+        if !categories.iter().any(|category| category.id == "General") {
+            categories.insert(0, Category::general());
+            category_ids.insert("General".to_string());
+        }
+        for category in &mut categories {
+            if category.id == "General" {
+                category.label = "常用".to_string();
+                category.icon = "home".to_string();
+                category.is_custom = false;
+            }
+        }
+        self.categories = categories;
+
+        let mut item_ids = HashSet::new();
+        let mut items = Vec::with_capacity(self.items.len());
+        for (index, mut item) in self.items.drain(..).enumerate() {
+            if item.id.trim().is_empty() {
+                item.id = format!("legacy-item-{}", index + 1);
+            }
+            if !item_ids.insert(item.id.clone()) {
+                continue;
+            }
+            item.normalize(&category_ids);
+            items.push(item);
+        }
+        self.items = items;
+
+        let mut ordered_ids = HashSet::new();
+        let mut order = Vec::with_capacity(self.item_order.len() + self.items.len());
+        for item_id in self.item_order.drain(..) {
+            if item_ids.contains(&item_id) && ordered_ids.insert(item_id.clone()) {
+                order.push(item_id);
+            }
+        }
+        for item in &self.items {
+            if ordered_ids.insert(item.id.clone()) {
+                order.push(item.id.clone());
+            }
+        }
+        self.item_order = order;
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Category {
+    pub id: String,
+    pub label: String,
+    pub icon: String,
+    pub is_custom: bool,
+    #[serde(flatten)]
+    pub extra: ExtraFields,
+}
+
+impl Default for Category {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            label: "分组".to_string(),
+            icon: "layers".to_string(),
+            is_custom: true,
+            extra: ExtraFields::new(),
+        }
+    }
+}
+
+impl Category {
+    pub fn general() -> Self {
+        Self {
+            id: "General".to_string(),
+            label: "常用".to_string(),
+            icon: "home".to_string(),
+            is_custom: false,
+            extra: ExtraFields::new(),
+        }
+    }
+
+    fn normalize(&mut self) {
+        self.label = self.label.trim().to_string();
+        if self.label.is_empty() {
+            self.label = "分组".to_string();
+        }
+        self.icon = self.icon.trim().to_string();
+        if self.icon.is_empty() {
+            self.icon = "layers".to_string();
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Item {
+    pub id: String,
+    pub name: String,
+    #[serde(alias = "homeUrl", alias = "url")]
+    pub path: String,
+    pub kind: String,
+    pub icon_url: Option<String>,
+    pub icon_text: Option<String>,
+    pub icon_scale: i32,
+    pub color: Option<String>,
+    pub category: String,
+    #[serde(flatten)]
+    pub extra: ExtraFields,
+}
+
+impl Default for Item {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: "未命名".to_string(),
+            path: String::new(),
+            kind: "file".to_string(),
+            icon_url: None,
+            icon_text: None,
+            icon_scale: 100,
+            color: None,
+            category: "General".to_string(),
+            extra: ExtraFields::new(),
+        }
+    }
+}
+
+impl Item {
+    fn normalize(&mut self, category_ids: &HashSet<String>) {
+        self.path = self.path.trim().to_string();
+        self.kind = self.kind.trim().to_ascii_lowercase();
+        if !matches!(self.kind.as_str(), "file" | "folder" | "url") {
+            if self.path.starts_with("http://") || self.path.starts_with("https://") {
+                self.kind = "url".to_string();
+            } else if !self.path.is_empty() && Path::new(&self.path).is_dir() {
+                self.kind = "folder".to_string();
+            } else {
+                self.kind = "file".to_string();
+            }
+        }
+
+        self.name = self.name.trim().to_string();
+        if self.name.is_empty() {
+            self.name = Path::new(&self.path)
+                .file_stem()
+                .and_then(|value| value.to_str())
+                .unwrap_or("未命名")
+                .to_string();
+        }
+
+        self.category = self.category.trim().to_string();
+        if self.category.is_empty() || !category_ids.contains(&self.category) {
+            self.category = "General".to_string();
+        }
+        if self.icon_scale <= 0 {
+            self.icon_scale = 100;
+        } else {
+            self.icon_scale = self.icon_scale.clamp(20, 100);
+        }
+        self.icon_url = self
+            .icon_url
+            .take()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        self.icon_text = self
+            .icon_text
+            .take()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        self.color = self
+            .color
+            .take()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+    }
+}

@@ -1,5 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod models;
+mod storage;
+
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
@@ -26,10 +29,12 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     DispatchMessageW, FindWindowW, GetClientRect, GetCursorPos, GetMessageW, GetSystemMetrics,
-    GetWindowLongPtrW, IsWindowVisible, LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage,
+    GetWindowLongPtrW, IsWindowVisible, LoadCursorW, LoadIconW, MessageBoxW, PostMessageW,
+    PostQuitMessage,
     RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
     ShowWindow, TrackPopupMenu, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, IDC_ARROW,
-    IDI_APPLICATION, MF_SEPARATOR, MF_STRING, MSG, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW,
+    IDI_APPLICATION, MB_ICONERROR, MB_OK, MF_SEPARATOR, MF_STRING, MSG, SM_CXSCREEN, SM_CYSCREEN,
+    SW_HIDE, SW_SHOW,
     TPM_NONOTIFY, TPM_RIGHTBUTTON, TPM_RETURNCMD, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_HOTKEY,
     WM_LBUTTONUP, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SIZE, WM_TIMER, WNDCLASSW,
     WS_OVERLAPPEDWINDOW,
@@ -347,6 +352,8 @@ fn run() -> Result<(), String> {
             return Ok(());
         }
 
+        let _app_data = storage::AppData::load()?;
+
         let title = wide(WINDOW_TITLE);
         let mut window_class: WNDCLASSW = zeroed();
         window_class.style = CS_HREDRAW | CS_VREDRAW;
@@ -416,7 +423,19 @@ fn run() -> Result<(), String> {
 
 fn main() {
     if let Err(error) = run() {
+        #[cfg(debug_assertions)]
         eprintln!("Wind Desktop failed to start: {error}");
+
+        let message = wide(&format!("Wind Desktop 启动失败：\n\n{error}"));
+        let caption = wide(WINDOW_TITLE);
+        unsafe {
+            MessageBoxW(
+                null_mut(),
+                message.as_ptr(),
+                caption.as_ptr(),
+                MB_OK | MB_ICONERROR,
+            );
+        }
         std::process::exit(1);
     }
 }
