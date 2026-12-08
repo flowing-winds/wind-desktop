@@ -13,7 +13,10 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, SetLastError, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, HANDLE, HWND,
     LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
-use windows_sys::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
+use windows_sys::Win32::Graphics::Gdi::{
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
+    EndPaint, InvalidateRect, SelectObject, PAINTSTRUCT, SRCCOPY,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -66,6 +69,54 @@ struct AppState {
     taskbar_created_message: u32,
     app_data: storage::AppData,
     ui: ui::LauncherUi,
+    back_buffer: Option<BackBuffer>,
+}
+
+struct BackBuffer {
+    hdc: *mut std::ffi::c_void,
+    bitmap: *mut std::ffi::c_void,
+    previous: *mut std::ffi::c_void,
+    width: i32,
+    height: i32,
+}
+
+impl BackBuffer {
+    unsafe fn ensure(target: *mut std::ffi::c_void, width: i32, height: i32) -> Option<Self> {
+        if width <= 0 || height <= 0 {
+            return None;
+        }
+        let hdc = CreateCompatibleDC(target);
+        if hdc.is_null() {
+            return None;
+        }
+        let bitmap = CreateCompatibleBitmap(target, width, height);
+        if bitmap.is_null() {
+            DeleteDC(hdc);
+            return None;
+        }
+        let previous = SelectObject(hdc, bitmap);
+        Some(Self { hdc, bitmap, previous, width, height })
+    }
+
+    fn matches(&self, width: i32, height: i32) -> bool {
+        self.width == width && self.height == height
+    }
+}
+
+impl Drop for BackBuffer {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.hdc.is_null() {
+                if !self.previous.is_null() {
+                    SelectObject(self.hdc, self.previous);
+                }
+                if !self.bitmap.is_null() {
+                    DeleteObject(self.bitmap);
+                }
+                DeleteDC(self.hdc);
+            }
+        }
+    }
 }
 
 fn wide(value: &str) -> Vec<u16> {
@@ -194,13 +245,41 @@ unsafe extern "system" fn window_proc(
             if !state.is_null() {
                 let mut client: RECT = zeroed();
                 GetClientRect(hwnd, &mut client);
-                (*state).ui.paint(hdc, client, &(*state).app_data);
+                let width = client.right - client.left;
+                let height = client.bottom - client.top;
+                let recreate = (*state)
+                    .back_buffer
+                    .as_ref()
+                    .map(|buffer| !buffer.matches(width, height))
+                    .unwrap_or(true);
+                if recreate {
+                    (*state).back_buffer = BackBuffer::ensure(hdc, width, height);
+                }
+                if let Some(buffer) = (*state).back_buffer.as_ref() {
+                    (*state).ui.paint(buffer.hdc, client, &(*state).app_data);
+                    BitBlt(
+                        hdc,
+                        0,
+                        0,
+                        width,
+                        height,
+                        buffer.hdc,
+                        0,
+                        0,
+                        SRCCOPY,
+                    );
+                } else {
+                    (*state).ui.paint(hdc, client, &(*state).app_data);
+                }
             }
             EndPaint(hwnd, &paint);
             0
         }
         WM_TIMER if wparam == TIMER_ID => {
-            if IsWindowVisible(hwnd) != 0 {
+            if !state.is_null()
+                && IsWindowVisible(hwnd) != 0
+                && (*state).ui.clock_minute_changed()
+            {
                 InvalidateRect(hwnd, null(), 0);
             }
             0
@@ -432,6 +511,7 @@ fn run() -> Result<(), String> {
             taskbar_created_message: RegisterWindowMessageW(taskbar_message_name.as_ptr()),
             app_data,
             ui: launcher_ui,
+            back_buffer: None,
         };
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, &mut state as *mut AppState as isize);
 

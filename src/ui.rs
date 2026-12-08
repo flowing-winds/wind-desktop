@@ -12,6 +12,7 @@ use windows_sys::Win32::Graphics::GdiPlus::{
     GdipDeleteFontFamily, GdipDeleteGraphics, GdipDeletePath, GdipDeletePen,
     GdipDeleteStringFormat, GdipDisposeImage, GdipDrawImageRectRectI, GdipDrawLine, GdipDrawPath,
     GdipDrawString, GdipFillPath, GdipFillRectangleI, GdipGetImageHeight, GdipGetImageWidth,
+    GdipCreateBitmapFromScan0, GdipGetImageGraphicsContext, GdipDrawImageRectI,
     GdipResetClip, GdipSetClipRectI, GdipSetCompositingQuality, GdipSetInterpolationMode,
     GdipSetPixelOffsetMode, GdipSetSmoothingMode, GdipSetStringFormatAlign,
     GdipSetStringFormatFlags, GdipSetStringFormatLineAlign, GdipSetStringFormatTrimming,
@@ -61,6 +62,11 @@ pub struct LauncherUi {
     gdiplus_token: usize,
     background_image: *mut GpImage,
     background_key: String,
+    background_size: (i32, i32),
+    ui_face: Vec<u16>,
+    clock_face: Vec<u16>,
+    text_face: Vec<u16>,
+    last_clock_minute: i32,
     grid_top: i32,
     grid_bottom: i32,
     scrollbar_x: i32,
@@ -98,6 +104,11 @@ impl LauncherUi {
             gdiplus_token: token,
             background_image: null_mut(),
             background_key: String::new(),
+            background_size: (0, 0),
+            ui_face: wide("Microsoft YaHei UI"),
+            clock_face: wide("Consolas"),
+            text_face: wide("Segoe UI"),
+            last_clock_minute: -1,
             grid_top: 0,
             grid_bottom: 0,
             scrollbar_x: 0,
@@ -108,7 +119,8 @@ impl LauncherUi {
         if self.gdiplus_token == 0 {
             return;
         }
-        self.sync_background(app_data);
+        self.sync_background(app_data, client);
+        self.last_clock_minute = Local::now().format("%H%M").to_string().parse().unwrap_or(0);
 
         let mut graphics: *mut GpGraphics = null_mut();
         if unsafe { GdipCreateFromHDC(hdc, &mut graphics) } != 0 || graphics.is_null() {
@@ -131,10 +143,12 @@ impl LauncherUi {
         unsafe { GdipDeleteGraphics(graphics); }
     }
 
-    fn sync_background(&mut self, app_data: &AppData) {
+    fn sync_background(&mut self, app_data: &AppData, client: RECT) {
+        let target_w = (client.right - client.left).max(1);
+        let target_h = (client.bottom - client.top).max(1);
         let path = background_path(app_data);
         let key = path.as_ref().map(|value| value.to_string_lossy().into_owned()).unwrap_or_default();
-        if key == self.background_key {
+        if key == self.background_key && self.background_size == (target_w, target_h) {
             return;
         }
         if !self.background_image.is_null() {
@@ -142,18 +156,79 @@ impl LauncherUi {
             self.background_image = null_mut();
         }
         self.background_key = key;
+        self.background_size = (target_w, target_h);
         let Some(path) = path else { return; };
+
         let path_wide = wide(&path.to_string_lossy());
-        let mut bitmap = null_mut();
-        if unsafe { GdipCreateBitmapFromFile(path_wide.as_ptr(), &mut bitmap) } == 0 {
-            self.background_image = bitmap as *mut GpImage;
+        let mut source = null_mut();
+        if unsafe { GdipCreateBitmapFromFile(path_wide.as_ptr(), &mut source) } != 0 || source.is_null() {
+            return;
         }
+
+        let mut source_w = 0u32;
+        let mut source_h = 0u32;
+        if unsafe { GdipGetImageWidth(source as *mut GpImage, &mut source_w) } != 0
+            || unsafe { GdipGetImageHeight(source as *mut GpImage, &mut source_h) } != 0
+            || source_w == 0
+            || source_h == 0
+        {
+            unsafe { GdipDisposeImage(source as *mut GpImage); }
+            return;
+        }
+
+        let mut scaled = null_mut();
+        // PixelFormat32bppPARGB keeps the cached wallpaper at window size.
+        if unsafe { GdipCreateBitmapFromScan0(target_w, target_h, 0, 0x000E200B, null_mut(), &mut scaled) } != 0
+            || scaled.is_null()
+        {
+            unsafe { GdipDisposeImage(source as *mut GpImage); }
+            return;
+        }
+
+        let mut image_graphics: *mut GpGraphics = null_mut();
+        if unsafe { GdipGetImageGraphicsContext(scaled as *mut GpImage, &mut image_graphics) } == 0
+            && !image_graphics.is_null()
+        {
+            unsafe {
+                GdipSetInterpolationMode(image_graphics, InterpolationModeHighQualityBicubic);
+                let (sx, sy, sw, sh) = cover_source(source_w, source_h, target_w, target_h);
+                GdipDrawImageRectRectI(
+                    image_graphics,
+                    source as *mut GpImage,
+                    0,
+                    0,
+                    target_w,
+                    target_h,
+                    sx,
+                    sy,
+                    sw,
+                    sh,
+                    UnitPixel,
+                    null_mut(),
+                    0,
+                    null_mut(),
+                );
+                GdipDeleteGraphics(image_graphics);
+            }
+        }
+
+        unsafe { GdipDisposeImage(source as *mut GpImage); }
+        self.background_image = scaled as *mut GpImage;
     }
 
     fn paint_background(&self, graphics: *mut GpGraphics, client: RECT, app_data: &AppData) {
         let dark = app_data.settings.theme.mode == "dark";
         if !self.background_image.is_null() {
-            draw_cover_image(graphics, self.background_image, client);
+            unsafe {
+                GdipDrawImageRectI(
+                    graphics,
+                    self.background_image,
+                    client.left,
+                    client.top,
+                    client.right - client.left,
+                    client.bottom - client.top,
+                );
+            }
             return;
         }
         fill_rect(graphics, client.left, client.top, client.right, client.bottom,
@@ -183,7 +258,7 @@ impl LauncherUi {
             }
             let icon_color = if selected { argb(255,255,255,255) } else if hovered { argb(241,245,249,255) } else { argb(148,163,184,255) };
             draw_category_icon(graphics, &category.icon, rect, icon_color, selected);
-            draw_text(graphics, "Microsoft YaHei UI", 12, selected, &category.label,
+            draw_text_cached(graphics, &self.ui_face, 12, selected, &category.label,
                 RectF { X: rect.left as f32 + 4.0, Y: rect.top as f32 + 47.0,
                     Width: (rect.right - rect.left) as f32 - 8.0, Height: 25.0 },
                 if selected { argb(255,255,255,255) } else { argb(148,163,184,255) },
@@ -208,13 +283,13 @@ impl LauncherUi {
         let clock_rect = RectF { X: content_left as f32, Y: CONTENT_TOP as f32,
             Width: (content_right - content_left).max(1) as f32, Height: clock_size as f32 + 18.0 };
         if theme.clock.shadow && theme.clock.shadow_opacity > 0 {
-            draw_text(graphics, "Consolas", clock_size, true, &time,
+            draw_text_cached(graphics, &self.clock_face, clock_size, true, &time,
                 RectF { Y: clock_rect.Y + theme.clock.shadow_y.max(1) as f32, ..clock_rect },
                 shadow_color, StringAlignmentCenter, StringAlignmentCenter, false);
         }
-        draw_text(graphics, "Consolas", clock_size, true, &time, clock_rect,
+        draw_text_cached(graphics, &self.clock_face, clock_size, true, &time, clock_rect,
             clock_color, StringAlignmentCenter, StringAlignmentCenter, false);
-        draw_text(graphics, "Microsoft YaHei UI", 13, false, &date,
+        draw_text_cached(graphics, &self.ui_face, 13, false, &date,
             RectF { X: content_left as f32, Y: CONTENT_TOP as f32 + clock_size as f32 + 14.0,
                 Width: (content_right - content_left).max(1) as f32, Height: 24.0 },
             argb(255,255,255,185), StringAlignmentCenter, StringAlignmentCenter, false);
@@ -285,13 +360,13 @@ impl LauncherUi {
                 .or_else(|| item.name.chars().next().map(|_| item.name.as_str()))
                 .unwrap_or("?").chars().next().unwrap_or('?').to_uppercase().to_string();
             let letter_size = ((tile_size as f32 * 0.7) as i32).max(10);
-            draw_text(graphics, "Segoe UI", letter_size, true, &letter,
+            draw_text_cached(graphics, &self.text_face, letter_size, true, &letter,
                 RectF { X: tile.left as f32, Y: tile.top as f32,
                     Width: (tile.right-tile.left) as f32, Height: (tile.bottom-tile.top) as f32 },
                 argb(255,255,255,255), StringAlignmentCenter, StringAlignmentCenter, false);
 
             if show_name {
-                draw_text(graphics, "Segoe UI", name_size, true, &item.name,
+                draw_text_cached(graphics, &self.text_face, name_size, true, &item.name,
                     RectF { X: card.left as f32 + 2.0, Y: tile.bottom as f32 + 8.0,
                         Width: card_width as f32 - 4.0, Height: 24.0 },
                     name_color, StringAlignmentCenter, StringAlignmentNear, true);
@@ -304,7 +379,7 @@ impl LauncherUi {
         }
 
         if items.is_empty() {
-            draw_text(graphics, "Microsoft YaHei UI", 14, false, "把文件拖到这里，或右键添加",
+            draw_text_cached(graphics, &self.ui_face, 14, false, "把文件拖到这里，或右键添加",
                 RectF { X: usable_left as f32, Y: grid_top as f32 + 40.0,
                     Width: usable_width as f32, Height: 40.0 },
                 argb(148,163,184,255), StringAlignmentCenter, StringAlignmentCenter, false);
@@ -365,6 +440,11 @@ impl LauncherUi {
         if next == self.scroll_offset { false } else { self.scroll_offset = next; true }
     }
 
+    pub fn clock_minute_changed(&self) -> bool {
+        let current = Local::now().format("%H%M").to_string().parse().unwrap_or(0);
+        current != self.last_clock_minute
+    }
+
     pub fn selected_item(&self) -> Option<&str> { self.selected_item.as_deref() }
 }
 
@@ -400,22 +480,17 @@ fn background_path(app_data: &AppData) -> Option<PathBuf> {
     resolved.is_file().then_some(resolved)
 }
 
-fn draw_cover_image(graphics: *mut GpGraphics, image: *mut GpImage, client: RECT) {
-    unsafe {
-        let mut width = 0u32;
-        let mut height = 0u32;
-        if GdipGetImageWidth(image, &mut width) != 0 || GdipGetImageHeight(image, &mut height) != 0 || width == 0 || height == 0 { return; }
-        let target_width = (client.right - client.left).max(1) as f32;
-        let target_height = (client.bottom - client.top).max(1) as f32;
-        let scale = (target_width / width as f32).max(target_height / height as f32);
-        let source_width = (target_width / scale).round().max(1.0) as u32;
-        let source_height = (target_height / scale).round().max(1.0) as u32;
-        GdipDrawImageRectRectI(graphics, image, client.left, client.top, client.right-client.left,
-            client.bottom-client.top, ((width-source_width)/2) as i32, ((height-source_height)/2) as i32,
-            source_width as i32, source_height as i32, UnitPixel, null_mut(), 0, null_mut());
-    }
+fn cover_source(source_w: u32, source_h: u32, target_w: i32, target_h: i32) -> (i32, i32, i32, i32) {
+    let scale = (target_w as f32 / source_w as f32).max(target_h as f32 / source_h as f32);
+    let source_width = (target_w as f32 / scale).round().max(1.0) as u32;
+    let source_height = (target_h as f32 / scale).round().max(1.0) as u32;
+    (
+        source_w.saturating_sub(source_width) as i32 / 2,
+        source_h.saturating_sub(source_height) as i32 / 2,
+        source_width as i32,
+        source_height as i32,
+    )
 }
-
 fn fill_gradient(graphics: *mut GpGraphics, rect: RECT, color1: u32, color2: u32, mode: i32) {
     let mut brush = null_mut();
     let gp_rect = GpRect { X: rect.left, Y: rect.top, Width: rect.right-rect.left, Height: rect.bottom-rect.top };
@@ -501,37 +576,41 @@ fn solid_brush(color: u32) -> *mut GpSolidFill {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_text(graphics: *mut GpGraphics, face: &str, size: i32, bold: bool, text: &str,
+fn draw_text_cached(graphics: *mut GpGraphics, face_wide: &[u16], size: i32, bold: bool, text: &str,
     rect: RectF, color: u32, align: i32, line_align: i32, ellipsis: bool) {
     unsafe {
-        let face_wide = wide(face);
-        let mut family: *mut GpFontFamily = null_mut();
-        if GdipCreateFontFamilyFromName(face_wide.as_ptr(), null_mut(), &mut family) != 0 || family.is_null() { return; }
-        let mut font: *mut GpFont = null_mut();
-        let style = if bold { FontStyleBold } else { FontStyleRegular };
-        if GdipCreateFont(family, size.max(1) as f32, style, UnitPixel, &mut font) != 0 || font.is_null() {
-            GdipDeleteFontFamily(family); return;
-        }
-        let mut format: *mut GpStringFormat = null_mut();
-        if GdipCreateStringFormat(0, 0, &mut format) != 0 || format.is_null() {
-            GdipDeleteFont(font); GdipDeleteFontFamily(family); return;
-        }
-        GdipSetStringFormatAlign(format, align);
-        GdipSetStringFormatLineAlign(format, line_align);
-        GdipSetStringFormatFlags(format, StringFormatFlagsNoWrap);
-        if ellipsis { GdipSetStringFormatTrimming(format, StringTrimmingEllipsisCharacter); }
-        let brush = solid_brush(color);
-        if !brush.is_null() {
-            let buffer: Vec<u16> = text.encode_utf16().collect();
-            GdipDrawString(graphics, buffer.as_ptr(), buffer.len() as i32, font, &rect, format, brush as *const GpBrush);
-            GdipDeleteBrush(brush as *mut GpBrush);
-        }
-        GdipDeleteStringFormat(format);
-        GdipDeleteFont(font);
-        GdipDeleteFontFamily(family);
+        draw_text_face(graphics, face_wide, size, bold, text, rect, color, align, line_align, ellipsis);
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_text_face(graphics: *mut GpGraphics, face_wide: &[u16], size: i32, bold: bool, text: &str,
+    rect: RectF, color: u32, align: i32, line_align: i32, ellipsis: bool) {
+    let mut family: *mut GpFontFamily = null_mut();
+    if GdipCreateFontFamilyFromName(face_wide.as_ptr(), null_mut(), &mut family) != 0 || family.is_null() { return; }
+    let mut font: *mut GpFont = null_mut();
+    let style = if bold { FontStyleBold } else { FontStyleRegular };
+    if GdipCreateFont(family, size.max(1) as f32, style, UnitPixel, &mut font) != 0 || font.is_null() {
+        GdipDeleteFontFamily(family); return;
+    }
+    let mut format: *mut GpStringFormat = null_mut();
+    if GdipCreateStringFormat(0, 0, &mut format) != 0 || format.is_null() {
+        GdipDeleteFont(font); GdipDeleteFontFamily(family); return;
+    }
+    GdipSetStringFormatAlign(format, align);
+    GdipSetStringFormatLineAlign(format, line_align);
+    GdipSetStringFormatFlags(format, StringFormatFlagsNoWrap);
+    if ellipsis { GdipSetStringFormatTrimming(format, StringTrimmingEllipsisCharacter); }
+    let brush = solid_brush(color);
+    if !brush.is_null() {
+        let buffer: Vec<u16> = text.encode_utf16().collect();
+        GdipDrawString(graphics, buffer.as_ptr(), buffer.len() as i32, font, &rect, format, brush as *const GpBrush);
+        GdipDeleteBrush(brush as *mut GpBrush);
+    }
+    GdipDeleteStringFormat(format);
+    GdipDeleteFont(font);
+    GdipDeleteFontFamily(family);
+}
 fn draw_category_icon(graphics: *mut GpGraphics, kind: &str, rect: RECT, color: u32, selected: bool) {
     let center_x = (rect.left + rect.right) / 2;
     let top = rect.top + 15;
