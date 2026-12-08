@@ -21,19 +21,18 @@ const CONTENT_RIGHT_MARGIN: i32 = 24;
 const CONTENT_BOTTOM_MARGIN: i32 = 24;
 const TRANSPARENT: i32 = 1;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct CardHit {
     item_id: String,
     rect: RECT,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct CategoryHit {
     category_id: String,
     rect: RECT,
 }
 
-#[derive(Debug)]
 pub struct LauncherUi {
     current_category: String,
     selected_item: Option<String>,
