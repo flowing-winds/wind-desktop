@@ -587,7 +587,7 @@ mod tests {
 
     #[test]
     fn legacy_state_deserializes_existing_schema() {
-        let json = r#"
+        let json = r##"
         {
           "version": 1,
           "theme": {
@@ -604,7 +604,7 @@ mod tests {
           ],
           "itemOrder": ["one"]
         }
-        "#;
+        "##;
         let state: LegacyState = serde_json::from_str(json).unwrap();
         assert_eq!(state.categories.len(), 1);
         assert_eq!(state.items.len(), 1);
