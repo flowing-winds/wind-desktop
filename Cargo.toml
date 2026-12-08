@@ -1,0 +1,22 @@
+[package]
+name = "wind-desktop"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.77"
+description = "A lightweight Windows launcher"
+
+[dependencies]
+chrono = { version = "=0.4.39", default-features = false, features = ["clock"] }
+windows-sys = { version = "=0.59.0", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
