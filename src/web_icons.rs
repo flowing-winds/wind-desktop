@@ -9,6 +9,9 @@ use resvg::{tiny_skia, usvg};
 use crate::storage::StoragePaths;
 
 const MAX_ICON_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_WEB_ICON_PIXELS: f32 = 192.0;
+// Google only honors fixed buckets; sz=192 falls back to a 16 px icon, while 256 keeps the largest source.
+const GOOGLE_ICON_REQUEST_PX: u32 = 256;
 const FAVICONS_PAGE_API: &str = "https://favicons.page/color/";
 
 #[link(name = "urlmon")]
@@ -118,7 +121,7 @@ fn render_svg(bytes: &[u8], destination: &Path) -> Result<(), String> {
         .map_err(|error| format!("favicons.page 返回的 SVG 无法解析: {error}"))?;
     let source_width = tree.size().width().max(1.0);
     let source_height = tree.size().height().max(1.0);
-    let scale = (256.0 / source_width.max(source_height)).max(1.0);
+    let scale = MAX_WEB_ICON_PIXELS / source_width.max(source_height);
     let width = (source_width * scale).round().max(1.0) as u32;
     let height = (source_height * scale).round().max(1.0) as u32;
     let mut pixmap = tiny_skia::Pixmap::new(width, height)
@@ -177,8 +180,9 @@ fn icon_suffix(bytes: &[u8]) -> Option<&'static str> {
 
 fn google_icon_url(host: &str) -> String {
     format!(
-        "https://www.google.com/s2/favicons?domain={}&sz=128",
-        percent_encode(host)
+        "https://www.google.com/s2/favicons?domain={}&sz={}",
+        percent_encode(host),
+        GOOGLE_ICON_REQUEST_PX
     )
 }
 
@@ -252,12 +256,19 @@ mod tests {
     }
 
     #[test]
-    fn renders_favicons_page_svg_to_png() {
+    fn requests_google_largest_supported_bucket() {
+        assert!(google_icon_url("example.com").ends_with("sz=256"));
+    }
+
+    #[test]
+    fn renders_favicons_page_svg_to_192_png() {
         let path = std::env::temp_dir().join(format!("wind-favicons-{}.png", unique_suffix()));
         let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" rx="8" fill="#6366f1"/></svg>"##;
         render_svg(svg, &path).unwrap();
         let bytes = fs::read(&path).unwrap();
         assert!(bytes.starts_with(b"\x89PNG"));
+        assert_eq!(u32::from_be_bytes(bytes[16..20].try_into().unwrap()), 192);
+        assert_eq!(u32::from_be_bytes(bytes[20..24].try_into().unwrap()), 192);
         let _ = fs::remove_file(path);
     }
 }

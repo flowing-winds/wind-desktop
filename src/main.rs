@@ -249,9 +249,9 @@ impl AddDialogControls {
         Some(Self { path, name, icon_text, font, brush })
     }
 
-    unsafe fn position(&self, rects: ui::AddDialogEditRects, dpi: u32) {
-        let inset_x = scale_px(12, dpi);
-        let inset_y = scale_px(10, dpi);
+    unsafe fn position(&self, rects: ui::AddDialogEditRects) {
+        let inset_x = (12.0 * rects.scale).round() as i32;
+        let inset_y = (10.0 * rects.scale).round() as i32;
         position_edit(self.path, rects.path, inset_x, inset_y);
         position_edit(self.name, rects.name, inset_x, inset_y);
         position_edit(self.icon_text, rects.icon_text, inset_x, inset_y);
@@ -456,12 +456,11 @@ unsafe fn sync_dialog_control_positions(state: *mut AppState) {
         return;
     }
     let client = dialog_client_rect((*state).hwnd);
-    let dpi = (*state).ui.dpi();
     if let (Some(controls), Some(rects)) = (
         (*state).dialog_controls.as_ref(),
         (*state).ui.add_dialog_edit_rects(client),
     ) {
-        controls.position(rects, dpi);
+        controls.position(rects);
     }
 }
 
@@ -673,7 +672,8 @@ unsafe fn fetch_dialog_icon(state: *mut AppState) {
         SetWindowTextW(controls.path, wide(&path).as_ptr());
     }
     (*state).ui.update_add_dialog_text(path.clone(), name.clone(), icon_text.clone());
-    (*state).ui.set_add_dialog_hint("正在通过 Favicons.page 获取图标…");
+    let source_label = if data.source_is_google { "Google" } else { "Favicons.page" };
+    (*state).ui.set_add_dialog_hint(&format!("正在通过 {} 获取图标…", source_label));
     InvalidateRect((*state).hwnd, null(), 0);
 
     match web_icons::fetch_website_icon(&(*state).app_data.paths, &path, data.source_is_google) {

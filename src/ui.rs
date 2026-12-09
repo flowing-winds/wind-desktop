@@ -151,6 +151,7 @@ pub struct AddDialogData {
 
 #[derive(Clone, Copy)]
 pub struct AddDialogEditRects {
+    pub scale: f32,
     pub path: RECT,
     pub name: RECT,
     pub icon_text: RECT,
@@ -159,6 +160,7 @@ pub struct AddDialogEditRects {
 #[derive(Clone)]
 struct AddDialogLayout {
     panel: RECT,
+    scale: f32,
     close: RECT,
     path_edit: RECT,
     path_action: RECT,
@@ -635,28 +637,36 @@ impl LauncherUi {
     }
 
     fn add_dialog_layout(&self, kind: AddItemKind, client: RECT) -> AddDialogLayout {
-        let client_w = (client.right - client.left).max(1);
-        let client_h = (client.bottom - client.top).max(1);
-        let desired_w = self.px(620);
-        let desired_h = self.px(640);
-        let panel_w = desired_w.min((client_w - self.px(24)).max(self.px(420)));
-        let panel_h = desired_h.min((client_h - self.px(24)).max(self.px(420)));
-        let panel_left = client.left + (client_w - panel_w) / 2;
-        let panel_top = client.top + (client_h - panel_h) / 2;
+        const BASE_WIDTH: f32 = 620.0;
+        const BASE_HEIGHT: f32 = 640.0;
+
+        let client_w = (client.right - client.left).max(1) as f32;
+        let client_h = (client.bottom - client.top).max(1) as f32;
+        let dpi_scale = self.dpi as f32 / 96.0;
+        let available_w = (client_w - 24.0 * dpi_scale).max(1.0);
+        let available_h = (client_h - 24.0 * dpi_scale).max(1.0);
+        let scale = dpi_scale
+            .min(available_w / BASE_WIDTH)
+            .min(available_h / BASE_HEIGHT)
+            .max(0.01);
+        let panel_w = (BASE_WIDTH * scale).round().max(1.0) as i32;
+        let panel_h = (BASE_HEIGHT * scale).round().max(1.0) as i32;
+        let panel_left = client.left + (client_w.round() as i32 - panel_w) / 2;
+        let panel_top = client.top + (client_h.round() as i32 - panel_h) / 2;
         let panel = RECT {
             left: panel_left,
             top: panel_top,
             right: panel_left + panel_w,
             bottom: panel_top + panel_h,
         };
-        let y_scale = panel_h as f32 / desired_h.max(1) as f32;
-        let y = |value: i32| panel_top + (value as f32 * y_scale).round() as i32;
-        let margin = self.px(28);
+        let px = |value: i32| (value as f32 * scale).round() as i32;
+        let y = |value: i32| panel_top + px(value);
+        let margin = px(28);
         let content_left = panel.left + margin;
         let content_right = panel.right - margin;
         let content_width = (content_right - content_left).max(1);
-        let action_width = self.px(92);
-        let gap = self.px(10);
+        let action_width = px(92);
+        let gap = px(10);
         let path_top = y(102);
         let path_bottom = y(142);
         let path_action = RECT {
@@ -665,7 +675,7 @@ impl LauncherUi {
             right: content_right,
             bottom: path_bottom,
         };
-        let source_width = self.px(132);
+        let source_width = px(132);
         let source_button = if kind == AddItemKind::Url {
             RECT {
                 left: path_action.left - gap - source_width,
@@ -691,14 +701,14 @@ impl LauncherUi {
             left: content_left,
             top: name_top,
             right: content_right,
-            bottom: name_top + self.px(40),
+            bottom: y(224),
         };
         let color_top = y(266);
         let swatch_count = ADD_DIALOG_COLORS.len() + 1;
-        let max_swatch = self.px(28);
-        let swatch_gap = self.px(8);
+        let max_swatch = px(28);
+        let swatch_gap = px(8);
         let fitted = (content_width - swatch_gap * (swatch_count as i32 - 1)) / swatch_count as i32;
-        let swatch = fitted.clamp(self.px(20), max_swatch);
+        let swatch = fitted.clamp(px(20), max_swatch);
         let total_width = swatch * swatch_count as i32 + swatch_gap * (swatch_count as i32 - 1);
         let swatch_left = content_left + (content_width - total_width).max(0) / 2;
         let mut color_swatches = Vec::with_capacity(swatch_count);
@@ -716,19 +726,19 @@ impl LauncherUi {
             left: content_left,
             top: icon_text_top,
             right: content_right,
-            bottom: icon_text_top + self.px(40),
+            bottom: y(376),
         };
         let slider_top = y(430);
-        let value_width = self.px(72);
+        let value_width = px(72);
         let slider = RECT {
             left: content_left,
             top: slider_top,
             right: content_right - value_width - gap,
-            bottom: slider_top + self.px(18),
+            bottom: slider_top + px(18),
         };
         let choice_top = y(476);
         let choice_bottom = y(552);
-        let tile_gap = self.px(10);
+        let tile_gap = px(10);
         let tile_width = (content_width - tile_gap * 2) / 3;
         let mut choice_tiles = Vec::with_capacity(3);
         for index in 0..3 {
@@ -743,7 +753,7 @@ impl LauncherUi {
         let footer_line_y = y(588);
         let button_top = y(600);
         let button_bottom = y(632);
-        let button_width = self.px(104);
+        let button_width = px(104);
         let save = RECT {
             left: content_right - button_width,
             top: button_top,
@@ -756,16 +766,17 @@ impl LauncherUi {
             right: save.left - gap,
             bottom: button_bottom,
         };
-        let close_size = self.px(34);
+        let close_size = px(34);
         let close = RECT {
             left: panel.right - margin - close_size,
-            top: panel.top + self.px(20),
+            top: panel.top + px(20),
             right: panel.right - margin,
-            bottom: panel.top + self.px(20) + close_size,
+            bottom: panel.top + px(20) + close_size,
         };
 
         AddDialogLayout {
             panel,
+            scale,
             close,
             path_edit,
             path_action,
@@ -795,7 +806,7 @@ impl LauncherUi {
         };
         let layout = self.add_dialog_layout(kind, client);
         let ui_face = self.ui_face.clone();
-        let dpi = self.dpi;
+        let dpi = (layout.scale * 96.0).round().max(1.0) as u32;
         let Some(dialog) = self.add_dialog.as_mut() else {
             return;
         };
@@ -1028,9 +1039,9 @@ impl LauncherUi {
                 stroke_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, px(11),
                     argb(99, 102, 241, 255), 1.6 * dpi as f32 / 96.0);
             }
-            let icon_size = px(34);
+            let icon_size = px(30);
             let icon_left = (rect.left + rect.right - icon_size) / 2;
-            let icon_top = rect.top + px(11);
+            let icon_top = rect.top + px(10);
             let icon_rect = RECT { left: icon_left, top: icon_top, right: icon_left + icon_size, bottom: icon_top + icon_size };
             match index {
                 0 => {
@@ -1044,7 +1055,7 @@ impl LauncherUi {
                 1 => {
                     fill_round_rect(graphics, icon_rect.left, icon_rect.top, icon_rect.right, icon_rect.bottom,
                         px(9), argb(224, 231, 255, 255));
-                    draw_category_icon(graphics, "globe", icon_rect, argb(99, 102, 241, 255), false, dpi);
+                    draw_globe_choice_icon(graphics, icon_rect, argb(99, 102, 241, 255), dpi);
                 }
                 _ => {
                     fill_round_rect(graphics, icon_rect.left, icon_rect.top, icon_rect.right, icon_rect.bottom,
@@ -1058,8 +1069,8 @@ impl LauncherUi {
                 }
             }
             draw_text_cached(graphics, &ui_face, px(12), selected, choice_labels[index],
-                RectF { X: (rect.left + px(4)) as f32, Y: (rect.bottom - px(27)) as f32,
-                    Width: (rect.right - rect.left - px(8)) as f32, Height: px(19) as f32 },
+                RectF { X: (rect.left + px(4)) as f32, Y: (rect.bottom - px(24)) as f32,
+                    Width: (rect.right - rect.left - px(8)) as f32, Height: px(18) as f32 },
                 if selected { argb(67, 56, 202, 255) } else { argb(100, 116, 139, 255) },
                 StringAlignmentCenter, StringAlignmentCenter, true);
             if index == 2 && dialog.custom_icon.is_some() {
@@ -1116,6 +1127,7 @@ impl LauncherUi {
         let kind = self.add_dialog.as_ref()?.kind;
         let layout = self.add_dialog_layout(kind, client);
         Some(AddDialogEditRects {
+            scale: layout.scale,
             path: layout.path_edit,
             name: layout.name_edit,
             icon_text: layout.icon_text_edit,
@@ -1613,6 +1625,28 @@ unsafe fn draw_text_face(graphics: *mut GpGraphics, face_wide: &[u16], size: i32
     GdipDeleteStringFormat(format);
     GdipDeleteFont(font);
     GdipDeleteFontFamily(family);
+}
+fn draw_globe_choice_icon(graphics: *mut GpGraphics, rect: RECT, color: u32, dpi: u32) {
+    let inset = scale_px(6, dpi);
+    let left = rect.left + inset;
+    let top = rect.top + inset;
+    let right = rect.right - inset;
+    let bottom = rect.bottom - inset;
+    if right <= left || bottom <= top {
+        return;
+    }
+    let center_x = (left + right) / 2;
+    let center_y = (top + bottom) / 2;
+    let width = 1.8 * dpi as f32 / 96.0;
+    let radius = (right - left).min(bottom - top) / 2;
+    let band_inset = ((right - left) as f32 * 0.16).round() as i32;
+    let upper_y = top + (bottom - top) / 4;
+    let lower_y = top + (bottom - top) * 3 / 4;
+    stroke_round_rect(graphics, left, top, right, bottom, radius, color, width);
+    draw_line(graphics, center_x, top, center_x, bottom, color, width);
+    draw_line(graphics, left, center_y, right, center_y, color, width);
+    draw_line(graphics, left + band_inset, upper_y, right - band_inset, upper_y, color, width);
+    draw_line(graphics, left + band_inset, lower_y, right - band_inset, lower_y, color, width);
 }
 fn draw_category_icon(
     graphics: *mut GpGraphics,
