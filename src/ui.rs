@@ -37,6 +37,7 @@ const SIDEBAR_TOP: i32 = 28;
 const SIDEBAR_GAP: i32 = 14;
 const CONTENT_MARGIN: i32 = 24;
 const CONTENT_TOP: i32 = 36;
+const CACHE_ICON_PIXELS: i32 = 256;
 const TRANSPARENT: u32 = 0x00000000;
 
 #[derive(Clone)]
@@ -397,7 +398,7 @@ impl LauncherUi {
                     radius, argb(255,255,255,20));
             }
 
-            if let Some(icon) = self.shell_icons.icon_for(item, icon_size + self.px(6)) {
+            if let Some(icon) = self.shell_icons.icon_for(item, CACHE_ICON_PIXELS) {
                 draw_shell_icon(graphics, icon, tile, item.icon_scale);
             } else {
                 fill_round_rect(graphics, tile.left, tile.top+self.px(3), tile.right,
