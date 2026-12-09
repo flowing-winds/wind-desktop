@@ -672,7 +672,7 @@ unsafe fn fetch_dialog_icon(state: *mut AppState) {
     if let Some(controls) = (*state).dialog_controls.as_ref() {
         SetWindowTextW(controls.path, wide(&path).as_ptr());
     }
-    (*state).ui.update_add_dialog_text(path.clone(), name.clone(), icon_text);
+    (*state).ui.update_add_dialog_text(path.clone(), name.clone(), icon_text.clone());
     (*state).ui.set_add_dialog_hint("正在通过 Favicons.page 获取图标…");
     InvalidateRect((*state).hwnd, null(), 0);
 
