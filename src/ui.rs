@@ -807,7 +807,7 @@ impl LauncherUi {
             client.top,
             client.right,
             client.bottom,
-            argb(0, 15, 23, 42, 118),
+            argb(15, 23, 42, 118),
         );
         let shadow = px(10);
         fill_round_rect(
@@ -817,7 +817,7 @@ impl LauncherUi {
             layout.panel.right + shadow,
             layout.panel.bottom + shadow,
             px(20),
-            argb(20, 15, 23, 42, 255),
+            argb(15, 23, 42, 20),
         );
         fill_round_rect(
             graphics,
@@ -834,7 +834,7 @@ impl LauncherUi {
             layout.divider_y,
             layout.panel.right - px(1),
             layout.divider_y,
-            argb(255, 226, 232, 240, 255),
+            argb(226, 232, 240, 255),
             dpi as f32 / 96.0,
         );
 
@@ -851,7 +851,7 @@ impl LauncherUi {
                 Width: px(230) as f32,
                 Height: px(38) as f32,
             },
-            argb(255, 15, 23, 42, 255),
+            argb(15, 23, 42, 255),
             StringAlignmentNear,
             StringAlignmentCenter,
             false,
@@ -870,7 +870,7 @@ impl LauncherUi {
             badge.right,
             badge.bottom,
             px(10),
-            argb(255, 238, 242, 255, 255),
+            argb(238, 242, 255, 255),
         );
         draw_text_cached(
             graphics,
@@ -884,15 +884,15 @@ impl LauncherUi {
                 Width: (badge.right - badge.left) as f32,
                 Height: (badge.bottom - badge.top) as f32,
             },
-            argb(255, 79, 70, 229, 255),
+            argb(79, 70, 229, 255),
             StringAlignmentCenter,
             StringAlignmentCenter,
             false,
         );
         let close_color = if dialog.hovered == Some(AddDialogTarget::Close) {
-            argb(255, 71, 85, 105, 255)
+            argb(71, 85, 105, 255)
         } else {
-            argb(255, 100, 116, 139, 255)
+            argb(100, 116, 139, 255)
         };
         let close_inset = px(10);
         draw_line(
@@ -914,7 +914,7 @@ impl LauncherUi {
             px(2) as f32,
         );
 
-        let label_color = argb(255, 51, 65, 85, 255);
+        let label_color = argb(51, 65, 85, 255);
         draw_text_cached(graphics, &ui_face, px(12), true, kind.path_label(),
             RectF { X: layout.path_edit.left as f32, Y: (layout.path_label_y - px(2)) as f32,
                 Width: (layout.path_edit.right - layout.path_edit.left) as f32, Height: px(20) as f32 },
@@ -932,20 +932,20 @@ impl LauncherUi {
 
         if kind == AddItemKind::Url {
             fill_round_rect(graphics, layout.source_button.left, layout.source_button.top,
-                layout.source_button.right, layout.source_button.bottom, px(8), argb(255, 248, 250, 252, 255));
+                layout.source_button.right, layout.source_button.bottom, px(8), argb(248, 250, 252, 255));
             stroke_round_rect(graphics, layout.source_button.left, layout.source_button.top,
-                layout.source_button.right, layout.source_button.bottom, px(8), argb(255, 226, 232, 240, 255),
+                layout.source_button.right, layout.source_button.bottom, px(8), argb(226, 232, 240, 255),
                 dpi as f32 / 96.0);
             let source_label = if dialog.source_is_google { "Google" } else { "Favicons.page" };
             draw_text_cached(graphics, &ui_face, px(13), false, source_label,
                 RectF { X: (layout.source_button.left + px(14)) as f32, Y: layout.source_button.top as f32,
                     Width: (layout.source_button.right - layout.source_button.left - px(38)) as f32,
                     Height: (layout.source_button.bottom - layout.source_button.top) as f32 },
-                argb(255, 51, 65, 85, 255), StringAlignmentNear, StringAlignmentCenter, false);
+                argb(51, 65, 85, 255), StringAlignmentNear, StringAlignmentCenter, false);
             draw_text_cached(graphics, &ui_face, px(12), false, "⌄",
                 RectF { X: (layout.source_button.right - px(30)) as f32, Y: layout.source_button.top as f32,
                     Width: px(18) as f32, Height: (layout.source_button.bottom - layout.source_button.top) as f32 },
-                argb(255, 100, 116, 139, 255), StringAlignmentCenter, StringAlignmentCenter, false);
+                argb(100, 116, 139, 255), StringAlignmentCenter, StringAlignmentCenter, false);
         }
 
         draw_text_cached(graphics, &ui_face, px(12), true, "名称",
@@ -967,24 +967,24 @@ impl LauncherUi {
             let hovered = dialog.hovered == Some(AddDialogTarget::Color(index));
             if index == 0 {
                 fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom,
-                    (rect.right - rect.left) / 2, argb(255, 248, 250, 252, 255));
+                    (rect.right - rect.left) / 2, argb(248, 250, 252, 255));
                 stroke_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom,
-                    (rect.right - rect.left) / 2, argb(255, 203, 213, 225, 255), dpi as f32 / 96.0);
+                    (rect.right - rect.left) / 2, argb(203, 213, 225, 255), dpi as f32 / 96.0);
                 draw_line(graphics, rect.left + px(8), rect.top + px(8), rect.right - px(8),
-                    rect.bottom - px(8), argb(255, 148, 163, 184, 255), px(1) as f32);
+                    rect.bottom - px(8), argb(148, 163, 184, 255), px(1) as f32);
             } else {
                 fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom,
                     (rect.right - rect.left) / 2,
-                    parse_hex_argb(ADD_DIALOG_COLORS[index - 1]).unwrap_or(argb(255, 148, 163, 184, 255)));
+                    parse_hex_argb(ADD_DIALOG_COLORS[index - 1]).unwrap_or(argb(148, 163, 184, 255)));
             }
             if selected {
                 stroke_round_rect(graphics, rect.left - px(3), rect.top - px(3), rect.right + px(3),
                     rect.bottom + px(3), (rect.right - rect.left) / 2 + px(3),
-                    argb(255, 99, 102, 241, 255), 2.0 * dpi as f32 / 96.0);
+                    argb(99, 102, 241, 255), 2.0 * dpi as f32 / 96.0);
             } else if hovered {
                 stroke_round_rect(graphics, rect.left - px(2), rect.top - px(2), rect.right + px(2),
                     rect.bottom + px(2), (rect.right - rect.left) / 2 + px(2),
-                    argb(150, 148, 163, 184, 255), dpi as f32 / 96.0);
+                    argb(148, 163, 184, 150), dpi as f32 / 96.0);
             }
         }
 
@@ -999,19 +999,19 @@ impl LauncherUi {
                 Width: px(220) as f32, Height: px(20) as f32 },
             label_color, StringAlignmentNear, StringAlignmentCenter, false);
         let track = RECT { top: layout.slider.top + px(7), bottom: layout.slider.top + px(11), ..layout.slider };
-        fill_round_rect(graphics, track.left, track.top, track.right, track.bottom, px(2), argb(255, 226, 232, 240, 255));
+        fill_round_rect(graphics, track.left, track.top, track.right, track.bottom, px(2), argb(226, 232, 240, 255));
         let ratio = (dialog.icon_scale.clamp(20, 100) - 20) as f32 / 80.0;
         let knob_x = layout.slider.left + (ratio * (layout.slider.right - layout.slider.left) as f32) as i32;
-        fill_round_rect(graphics, track.left, track.top, knob_x, track.bottom, px(2), argb(255, 99, 102, 241, 255));
+        fill_round_rect(graphics, track.left, track.top, knob_x, track.bottom, px(2), argb(99, 102, 241, 255));
         fill_round_rect(graphics, knob_x - px(9), layout.slider.top, knob_x + px(9),
-            layout.slider.top + px(18), px(9), argb(255, 99, 102, 241, 255));
+            layout.slider.top + px(18), px(9), argb(99, 102, 241, 255));
         let value_left = layout.slider.right + px(10);
         fill_round_rect(graphics, value_left, layout.slider.top - px(3), layout.name_edit.right,
-            layout.slider.bottom + px(3), px(6), argb(255, 248, 250, 252, 255));
+            layout.slider.bottom + px(3), px(6), argb(248, 250, 252, 255));
         draw_text_cached(graphics, &ui_face, px(12), true, &format!("{}  %", dialog.icon_scale),
             RectF { X: value_left as f32, Y: (layout.slider.top - px(3)) as f32,
                 Width: (layout.name_edit.right - value_left) as f32, Height: (layout.slider.bottom - layout.slider.top + px(6)) as f32 },
-            argb(255, 51, 65, 85, 255), StringAlignmentCenter, StringAlignmentCenter, false);
+            argb(51, 65, 85, 255), StringAlignmentCenter, StringAlignmentCenter, false);
 
         draw_text_cached(graphics, &ui_face, px(12), true, "选择图标",
             RectF { X: layout.choice_tiles[0].left as f32, Y: (layout.choice_label_y - px(2)) as f32,
@@ -1023,10 +1023,10 @@ impl LauncherUi {
             let selected = dialog.icon_choice == choices[index];
             let hovered = dialog.hovered == Some(AddDialogTarget::IconChoice(index));
             fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, px(11),
-                if selected { argb(255, 238, 242, 255, 255) } else if hovered { argb(255, 248, 250, 252, 255) } else { argb(255, 250, 251, 253, 255) });
+                if selected { argb(238, 242, 255, 255) } else if hovered { argb(248, 250, 252, 255) } else { argb(250, 251, 253, 255) });
             if selected {
                 stroke_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, px(11),
-                    argb(255, 99, 102, 241, 255), 1.6 * dpi as f32 / 96.0);
+                    argb(99, 102, 241, 255), 1.6 * dpi as f32 / 96.0);
             }
             let icon_size = px(34);
             let icon_left = (rect.left + rect.right - icon_size) / 2;
@@ -1035,7 +1035,7 @@ impl LauncherUi {
             match index {
                 0 => {
                     fill_round_rect(graphics, icon_rect.left, icon_rect.top, icon_rect.right, icon_rect.bottom,
-                        px(9), argb(255, 59, 130, 246, 255));
+                        px(9), argb(59, 130, 246, 255));
                     draw_text_cached(graphics, &ui_face, px(22), true, "?",
                         RectF { X: icon_rect.left as f32, Y: icon_rect.top as f32,
                             Width: icon_size as f32, Height: icon_size as f32 },
@@ -1043,12 +1043,12 @@ impl LauncherUi {
                 }
                 1 => {
                     fill_round_rect(graphics, icon_rect.left, icon_rect.top, icon_rect.right, icon_rect.bottom,
-                        px(9), argb(255, 224, 231, 255, 255));
-                    draw_category_icon(graphics, "globe", icon_rect, argb(255, 99, 102, 241, 255), false, dpi);
+                        px(9), argb(224, 231, 255, 255));
+                    draw_category_icon(graphics, "globe", icon_rect, argb(99, 102, 241, 255), false, dpi);
                 }
                 _ => {
                     fill_round_rect(graphics, icon_rect.left, icon_rect.top, icon_rect.right, icon_rect.bottom,
-                        px(9), argb(255, 59, 130, 246, 255));
+                        px(9), argb(59, 130, 246, 255));
                     let cx = (icon_rect.left + icon_rect.right) / 2;
                     let bottom = icon_rect.bottom - px(8);
                     draw_line(graphics, cx, icon_rect.top + px(17), cx, bottom, argb(255, 255, 255, 255), px(2) as f32);
@@ -1060,11 +1060,11 @@ impl LauncherUi {
             draw_text_cached(graphics, &ui_face, px(12), selected, choice_labels[index],
                 RectF { X: (rect.left + px(4)) as f32, Y: (rect.bottom - px(27)) as f32,
                     Width: (rect.right - rect.left - px(8)) as f32, Height: px(19) as f32 },
-                if selected { argb(255, 67, 56, 202, 255) } else { argb(255, 100, 116, 139, 255) },
+                if selected { argb(67, 56, 202, 255) } else { argb(100, 116, 139, 255) },
                 StringAlignmentCenter, StringAlignmentCenter, true);
             if index == 2 && dialog.custom_icon.is_some() {
                 fill_round_rect(graphics, rect.right - px(22), rect.top + px(8), rect.right - px(8),
-                    rect.top + px(22), px(7), argb(255, 34, 197, 94, 255));
+                    rect.top + px(22), px(7), argb(34, 197, 94, 255));
             }
         }
 
@@ -1072,11 +1072,11 @@ impl LauncherUi {
         draw_text_cached(graphics, &ui_face, px(11), false, hint,
             RectF { X: layout.path_edit.left as f32, Y: layout.hint_y as f32,
                 Width: (layout.name_edit.right - layout.name_edit.left) as f32, Height: px(20) as f32 },
-            if dialog.error.is_empty() { argb(255, 148, 163, 184, 255) } else { argb(255, 220, 38, 38, 255) },
+            if dialog.error.is_empty() { argb(148, 163, 184, 255) } else { argb(220, 38, 38, 255) },
             StringAlignmentNear, StringAlignmentCenter, true);
 
         draw_line(graphics, layout.panel.left + px(28), layout.footer_line_y,
-            layout.panel.right - px(28), layout.footer_line_y, argb(255, 226, 232, 240, 255),
+            layout.panel.right - px(28), layout.footer_line_y, argb(226, 232, 240, 255),
             dpi as f32 / 96.0);
         paint_dialog_button(graphics, &ui_face, layout.cancel, "取消", false,
             dialog.hovered == Some(AddDialogTarget::Cancel), dpi);
@@ -1320,7 +1320,7 @@ fn paint_dialog_field(graphics: *mut GpGraphics, rect: RECT, hovered: bool, dpi:
         rect.right,
         rect.bottom,
         scale_px(8, dpi),
-        argb(255, 248, 250, 252, 255),
+        argb(248, 250, 252, 255),
     );
     stroke_round_rect(
         graphics,
@@ -1329,7 +1329,7 @@ fn paint_dialog_field(graphics: *mut GpGraphics, rect: RECT, hovered: bool, dpi:
         rect.right,
         rect.bottom,
         scale_px(8, dpi),
-        if hovered { argb(255, 191, 219, 254, 255) } else { argb(255, 226, 232, 240, 255) },
+        if hovered { argb(191, 219, 254, 255) } else { argb(226, 232, 240, 255) },
         scale,
     );
 }
@@ -1345,11 +1345,11 @@ fn paint_dialog_action(
 ) {
     let radius = scale_px(8, dpi);
     let background = if primary {
-        if hovered { argb(255, 224, 231, 255, 255) } else { argb(255, 238, 242, 255, 255) }
+        if hovered { argb(224, 231, 255, 255) } else { argb(238, 242, 255, 255) }
     } else if hovered {
-        argb(255, 241, 245, 249, 255)
+        argb(241, 245, 249, 255)
     } else {
-        argb(255, 248, 250, 252, 255)
+        argb(248, 250, 252, 255)
     };
     fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, radius, background);
     stroke_round_rect(
@@ -1359,7 +1359,7 @@ fn paint_dialog_action(
         rect.right,
         rect.bottom,
         radius,
-        if primary { argb(255, 199, 210, 254, 255) } else { argb(255, 226, 232, 240, 255) },
+        if primary { argb(199, 210, 254, 255) } else { argb(226, 232, 240, 255) },
         dpi as f32 / 96.0,
     );
     draw_text_cached(
@@ -1374,7 +1374,7 @@ fn paint_dialog_action(
             Width: (rect.right - rect.left) as f32,
             Height: (rect.bottom - rect.top) as f32,
         },
-        if primary { argb(255, 67, 56, 202, 255) } else { argb(255, 71, 85, 105, 255) },
+        if primary { argb(67, 56, 202, 255) } else { argb(71, 85, 105, 255) },
         StringAlignmentCenter,
         StringAlignmentCenter,
         false,
@@ -1399,7 +1399,7 @@ fn paint_dialog_button(
             rect.right,
             rect.bottom,
             radius,
-            if hovered { argb(255, 79, 70, 229, 255) } else { argb(255, 99, 102, 241, 255) },
+            if hovered { argb(79, 70, 229, 255) } else { argb(99, 102, 241, 255) },
         );
     } else {
         fill_round_rect(
@@ -1409,7 +1409,7 @@ fn paint_dialog_button(
             rect.right,
             rect.bottom,
             radius,
-            if hovered { argb(255, 248, 250, 252, 255) } else { argb(255, 255, 255, 255) },
+            if hovered { argb(248, 250, 252, 255) } else { argb(255, 255, 255, 255) },
         );
         stroke_round_rect(
             graphics,
@@ -1418,7 +1418,7 @@ fn paint_dialog_button(
             rect.right,
             rect.bottom,
             radius,
-            argb(255, 203, 213, 225, 255),
+            argb(203, 213, 225, 255),
             dpi as f32 / 96.0,
         );
     }
@@ -1434,7 +1434,7 @@ fn paint_dialog_button(
             Width: (rect.right - rect.left) as f32,
             Height: (rect.bottom - rect.top) as f32,
         },
-        if primary { argb(255, 255, 255, 255) } else { argb(255, 51, 65, 85, 255) },
+        if primary { argb(255, 255, 255, 255) } else { argb(51, 65, 85, 255) },
         StringAlignmentCenter,
         StringAlignmentCenter,
         false,
