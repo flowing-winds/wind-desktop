@@ -96,6 +96,10 @@ const ID_TRAY_EXIT: usize = 1002;
 const ID_MENU_ADD_FILE: usize = 2001;
 const ID_MENU_ADD_FOLDER: usize = 2002;
 const ID_MENU_ADD_URL: usize = 2003;
+const ID_ITEM_OPEN: usize = 2101;
+const ID_ITEM_REVEAL: usize = 2102;
+const ID_ITEM_EDIT: usize = 2103;
+const ID_ITEM_DELETE: usize = 2104;
 const EDIT_PATH_ID: usize = 3001;
 const EDIT_NAME_ID: usize = 3002;
 const EDIT_ICON_TEXT_ID: usize = 3003;
@@ -103,6 +107,8 @@ const EN_CHANGE: u16 = 0x0300;
 const ES_AUTOHSCROLL: u32 = 0x0080;
 const BIF_RETURNONLYFSDIRS: u32 = 0x0000_0001;
 const BIF_NEWDIALOGSTYLE: u32 = 0x0000_0040;
+const MB_YES_NO_WARNING_DEFAULT_NO: u32 = 0x0000_0134;
+const IDYES: i32 = 6;
 
 struct ComApartment(bool);
 
@@ -464,27 +470,49 @@ unsafe fn sync_dialog_control_positions(state: *mut AppState) {
     }
 }
 
-unsafe fn open_add_dialog_window(state: *mut AppState, kind: ui::AddItemKind) {
+unsafe fn open_item_dialog_window(
+    state: *mut AppState,
+    kind: ui::AddItemKind,
+    editing_item: Option<models::Item>,
+) {
     if state.is_null() {
         return;
     }
     (*state).dialog_controls = None;
-    (*state).ui.open_add_dialog(kind);
     let dpi = (*state).ui.dpi();
     let Some(controls) = AddDialogControls::create((*state).hwnd, dpi) else {
-        (*state).ui.close_add_dialog();
-        show_error((*state).hwnd, "无法打开添加窗口", "创建输入控件失败。");
+        show_error(
+            (*state).hwnd,
+            if editing_item.is_some() { "无法打开编辑窗口" } else { "无法打开添加窗口" },
+            "创建输入控件失败。",
+        );
         return;
     };
-    SetWindowTextW(controls.path, wide("").as_ptr());
-    SetWindowTextW(controls.name, wide("").as_ptr());
-    SetWindowTextW(controls.icon_text, wide("").as_ptr());
+    if let Some(item) = editing_item.as_ref() {
+        (*state).ui.open_edit_dialog(item);
+    } else {
+        (*state).ui.open_add_dialog(kind);
+    }
+    SetWindowTextW(controls.path, wide(editing_item.as_ref().map(|item| item.path.as_str()).unwrap_or("")).as_ptr());
+    SetWindowTextW(controls.name, wide(editing_item.as_ref().map(|item| item.name.as_str()).unwrap_or("")).as_ptr());
+    SetWindowTextW(
+        controls.icon_text,
+        wide(editing_item.as_ref().and_then(|item| item.icon_text.as_deref()).unwrap_or("")).as_ptr(),
+    );
     (*state).dialog_controls = Some(controls);
     sync_dialog_control_positions(state);
     if let Some(controls) = (*state).dialog_controls.as_ref() {
         SetFocus(controls.path);
     }
     InvalidateRect((*state).hwnd, null(), 0);
+}
+
+unsafe fn open_add_dialog_window(state: *mut AppState, kind: ui::AddItemKind) {
+    open_item_dialog_window(state, kind, None);
+}
+
+unsafe fn open_edit_dialog_window(state: *mut AppState, item: &models::Item) {
+    open_item_dialog_window(state, ui::AddItemKind::from_item(item), Some(item.clone()));
 }
 
 unsafe fn close_add_dialog_window(state: *mut AppState) {
@@ -534,6 +562,131 @@ unsafe fn show_launcher_menu(state: *mut AppState) {
         ID_MENU_ADD_URL => open_add_dialog_window(state, ui::AddItemKind::Url),
         _ => {}
     }
+}
+
+unsafe fn show_item_menu(state: *mut AppState, item_id: &str) {
+    if state.is_null() || (*state).ui.add_dialog_active() {
+        return;
+    }
+    let Some(item) = (*state)
+        .app_data
+        .library
+        .items
+        .iter()
+        .find(|item| item.id == item_id)
+        .cloned()
+    else {
+        return;
+    };
+    let hwnd = (*state).hwnd;
+    let mut cursor: POINT = zeroed();
+    if GetCursorPos(&mut cursor) == 0 {
+        return;
+    }
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return;
+    }
+
+    let open = wide("打开");
+    let reveal = wide("打开所在位置");
+    let edit = wide("编辑");
+    let delete = wide("删除");
+    AppendMenuW(menu, MF_STRING, ID_ITEM_OPEN, open.as_ptr());
+    if item.kind != "url" {
+        AppendMenuW(menu, MF_STRING, ID_ITEM_REVEAL, reveal.as_ptr());
+    }
+    AppendMenuW(menu, MF_SEPARATOR, 0, null());
+    AppendMenuW(menu, MF_STRING, ID_ITEM_EDIT, edit.as_ptr());
+    AppendMenuW(menu, MF_STRING, ID_ITEM_DELETE, delete.as_ptr());
+
+    SetForegroundWindow(hwnd);
+    let command = TrackPopupMenu(
+        menu,
+        TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY,
+        cursor.x,
+        cursor.y,
+        0,
+        hwnd,
+        null(),
+    );
+    PostMessageW(hwnd, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+
+    match command as usize {
+        ID_ITEM_OPEN => open_item(hwnd, &(*state).app_data, &item.id),
+        ID_ITEM_REVEAL => reveal_item(hwnd, &item),
+        ID_ITEM_EDIT => open_edit_dialog_window(state, &item),
+        ID_ITEM_DELETE => {
+            let _ = delete_item(state, &item.id, true);
+        }
+        _ => {}
+    }
+}
+
+unsafe fn reveal_item(hwnd: HWND, item: &models::Item) {
+    if item.kind == "url" {
+        return;
+    }
+    if !Path::new(&item.path).exists() {
+        show_error(hwnd, "无法打开所在位置", "文件或文件夹不存在，可能已被移动或删除。");
+        return;
+    }
+    let operation = wide("open");
+    let explorer = wide("explorer.exe");
+    let parameters = wide(&format!("/select,\"{}\"", item.path));
+    let result = ShellExecuteW(
+        hwnd,
+        operation.as_ptr(),
+        explorer.as_ptr(),
+        parameters.as_ptr(),
+        null(),
+        SW_SHOWNORMAL,
+    );
+    if result as isize <= 32 {
+        show_error(hwnd, "无法打开所在位置", "Windows Explorer 启动失败。");
+    }
+}
+
+unsafe fn delete_item(state: *mut AppState, item_id: &str, confirm: bool) -> bool {
+    let Some(item) = (*state)
+        .app_data
+        .library
+        .items
+        .iter()
+        .find(|item| item.id == item_id)
+        .cloned()
+    else {
+        return false;
+    };
+    if confirm {
+        let message = wide(&format!(
+            "确定要删除“{}”吗？\n\n只会从 Wind Desktop 移除，不会删除原始文件。",
+            item.name
+        ));
+        let title = wide("删除项目");
+        let answer = MessageBoxW(
+            (*state).hwnd,
+            message.as_ptr(),
+            title.as_ptr(),
+            MB_YES_NO_WARNING_DEFAULT_NO,
+        );
+        if answer != IDYES {
+            return false;
+        }
+    }
+
+    let previous_library = (*state).app_data.library.clone();
+    (*state).app_data.library.items.retain(|item| item.id != item_id);
+    (*state).app_data.library.item_order.retain(|id| id != item_id);
+    if let Err(error) = (*state).app_data.save_library() {
+        (*state).app_data.library = previous_library;
+        show_error((*state).hwnd, "删除失败", &format!("无法保存项目数据：{error}"));
+        return false;
+    }
+    (*state).ui.remove_item(item_id);
+    InvalidateRect((*state).hwnd, null(), 0);
+    true
 }
 
 unsafe fn control_text(hwnd: HWND) -> String {
@@ -773,31 +926,49 @@ unsafe fn save_dialog_item(state: *mut AppState) -> bool {
         ui::AddIconChoice::Auto => data.icon_url,
         ui::AddIconChoice::Text => None,
     };
-    let item = models::Item {
+    let editing = data.editing_item.is_some();
+    let mut item = data.editing_item.unwrap_or_else(|| models::Item {
         id: new_item_id(),
-        name: name.clone(),
-        path: path.clone(),
-        kind: data.kind.kind_str().to_string(),
-        icon_url,
-        icon_text: if data.icon_choice == ui::AddIconChoice::Text {
-            Some(icon_text.trim().trim_matches('"').chars().take(4).collect())
-                .filter(|value: &String| !value.is_empty())
-        } else {
-            None
-        },
-        icon_scale: data.icon_scale,
-        color: data.color,
         category: (*state).ui.current_category().to_string(),
-        extra: serde_json::Map::new(),
-    };
+        ..models::Item::default()
+    });
     let item_id = item.id.clone();
-    let item_len = (*state).app_data.library.items.len();
-    let order_len = (*state).app_data.library.item_order.len();
-    (*state).app_data.library.items.push(item);
-    (*state).app_data.library.item_order.push(item_id);
+    item.name = name.clone();
+    item.path = path.clone();
+    item.kind = data.kind.kind_str().to_string();
+    item.icon_url = icon_url;
+    item.icon_text = if data.icon_choice == ui::AddIconChoice::Text {
+        Some(icon_text.trim().trim_matches('"').chars().take(4).collect())
+            .filter(|value: &String| !value.is_empty())
+    } else {
+        None
+    };
+    item.icon_scale = data.icon_scale;
+    item.color = data.color;
+
+    let previous_library = (*state).app_data.library.clone();
+    if editing {
+        let Some(existing) = (*state)
+            .app_data
+            .library
+            .items
+            .iter_mut()
+            .find(|existing| existing.id == item_id)
+        else {
+            (*state).ui.set_add_dialog_error("要编辑的项目已不存在");
+            InvalidateRect((*state).hwnd, null(), 0);
+            return false;
+        };
+        *existing = item;
+        if !(*state).app_data.library.item_order.iter().any(|id| id == &item_id) {
+            (*state).app_data.library.item_order.push(item_id);
+        }
+    } else {
+        (*state).app_data.library.items.push(item);
+        (*state).app_data.library.item_order.push(item_id);
+    }
     if let Err(error) = (*state).app_data.save_library() {
-        (*state).app_data.library.items.truncate(item_len);
-        (*state).app_data.library.item_order.truncate(order_len);
+        (*state).app_data.library = previous_library;
         (*state).ui.set_add_dialog_error(&format!("保存失败：{error}"));
         InvalidateRect((*state).hwnd, null(), 0);
         return false;
@@ -1018,7 +1189,17 @@ unsafe extern "system" fn window_proc(
         }
         WM_RBUTTONUP => {
             if !state.is_null() {
-                show_launcher_menu(state);
+                if (*state).ui.add_dialog_active() {
+                    return 0;
+                }
+                let (x, y) = point_from_lparam(lparam);
+                if let Some(item_id) = (*state).ui.item_at(x, y) {
+                    (*state).ui.select_item(&item_id);
+                    InvalidateRect(hwnd, null(), 0);
+                    show_item_menu(state, &item_id);
+                } else {
+                    show_launcher_menu(state);
+                }
             }
             0
         }

@@ -74,6 +74,14 @@ impl AddItemKind {
         }
     }
 
+    pub fn from_item(item: &Item) -> Self {
+        match item.kind.as_str() {
+            "folder" => Self::Folder,
+            "url" => Self::Url,
+            _ => Self::File,
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::File => "文件",
@@ -148,6 +156,7 @@ pub struct AddDialogData {
     pub icon_url: Option<String>,
     pub custom_icon: Option<String>,
     pub source: WebIconSource,
+    pub editing_item: Option<Item>,
 }
 
 #[derive(Clone, Copy)]
@@ -192,6 +201,7 @@ struct AddDialogState {
     source: WebIconSource,
     icon_url: Option<String>,
     custom_icon: Option<String>,
+    editing_item: Option<Item>,
     error: String,
     hint: String,
     hovered: Option<AddDialogTarget>,
@@ -214,11 +224,48 @@ impl AddDialogState {
             source,
             icon_url: None,
             custom_icon: None,
+            editing_item: None,
             error: String::new(),
             hint: hint.to_string(),
             hovered: None,
             hits: Vec::new(),
         }
+    }
+
+    fn from_item(item: &Item) -> Self {
+        let kind = AddItemKind::from_item(item);
+        let is_web_icon = item.icon_url.as_deref().is_some_and(|path| {
+            item.kind == "url"
+                && Path::new(path)
+                    .file_name()
+                    .and_then(|value| value.to_str())
+                    .is_some_and(|name| name.starts_with("web-"))
+        });
+        let is_custom_icon = item.icon_url.is_some() && !is_web_icon;
+        let icon_choice = if item.icon_text.is_some() {
+            AddIconChoice::Text
+        } else if is_custom_icon {
+            AddIconChoice::Custom
+        } else {
+            AddIconChoice::Auto
+        };
+        let mut dialog = Self::new(kind);
+        dialog.icon_choice = icon_choice;
+        dialog.color = item.color.clone();
+        dialog.icon_scale = item.icon_scale.clamp(20, 100);
+        dialog.icon_url = if is_web_icon || item.icon_url.is_none() {
+            item.icon_url.clone()
+        } else {
+            None
+        };
+        dialog.custom_icon = if is_custom_icon {
+            item.icon_url.clone()
+        } else {
+            None
+        };
+        dialog.editing_item = Some(item.clone());
+        dialog.hint = "修改后会更新当前项目，原始文件不会被移动".to_string();
+        dialog
     }
 }
 
@@ -851,7 +898,11 @@ impl LauncherUi {
             dpi as f32 / 96.0,
         );
 
-        let title = format!("添加{}", kind.label());
+        let title = if dialog.editing_item.is_some() {
+            format!("编辑{}", kind.label())
+        } else {
+            format!("添加{}", kind.label())
+        };
         draw_text_cached(
             graphics,
             &ui_face,
@@ -1121,6 +1172,10 @@ impl LauncherUi {
         self.add_dialog = Some(AddDialogState::new(kind));
     }
 
+    pub fn open_edit_dialog(&mut self, item: &Item) {
+        self.add_dialog = Some(AddDialogState::from_item(item));
+    }
+
     pub fn close_add_dialog(&mut self) {
         self.add_dialog = None;
     }
@@ -1248,6 +1303,7 @@ impl LauncherUi {
             icon_url: dialog.icon_url.clone(),
             custom_icon: dialog.custom_icon.clone(),
             source: dialog.source,
+            editing_item: dialog.editing_item.clone(),
         })
     }
 
@@ -1291,9 +1347,33 @@ impl LauncherUi {
         if selected != self.selected_item { self.selected_item = selected; true } else { false }
     }
 
+    pub fn item_at(&self, x: i32, y: i32) -> Option<String> {
+        if y < self.grid_top || y >= self.grid_bottom {
+            return None;
+        }
+        self.card_hits
+            .iter()
+            .rev()
+            .find(|hit| point_in_rect(x, y, hit.rect))
+            .map(|hit| hit.item_id.clone())
+    }
+
+    pub fn select_item(&mut self, item_id: &str) {
+        self.selected_item = Some(item_id.to_string());
+    }
+
+    pub fn remove_item(&mut self, item_id: &str) {
+        self.card_hits.retain(|hit| hit.item_id != item_id);
+        if self.selected_item.as_deref() == Some(item_id) {
+            self.selected_item = None;
+        }
+        if self.hovered_item.as_deref() == Some(item_id) {
+            self.hovered_item = None;
+        }
+    }
+
     pub fn double_click(&self, x: i32, y: i32) -> Option<String> {
-        if y < self.grid_top || y >= self.grid_bottom { return None; }
-        self.card_hits.iter().rev().find(|hit| point_in_rect(x,y,hit.rect)).map(|hit| hit.item_id.clone())
+        self.item_at(x, y)
     }
 
     pub fn wheel(&mut self, delta: i32) -> bool {
