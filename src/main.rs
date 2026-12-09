@@ -155,9 +155,18 @@ unsafe fn show_window(hwnd: HWND) {
     SetFocus(hwnd);
 }
 
+unsafe fn hide_window(hwnd: HWND) {
+    let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState;
+    if !state.is_null() {
+        (*state).back_buffer = None;
+        (*state).ui.release_resources();
+    }
+    ShowWindow(hwnd, SW_HIDE);
+}
+
 unsafe fn toggle_window(hwnd: HWND) {
     if IsWindowVisible(hwnd) != 0 {
-        ShowWindow(hwnd, SW_HIDE);
+        hide_window(hwnd);
     } else {
         show_window(hwnd);
     }
@@ -326,7 +335,7 @@ unsafe extern "system" fn window_proc(
             if !state.is_null() {
                 match wparam as u16 {
                     VK_ESCAPE => {
-                        ShowWindow(hwnd, SW_HIDE);
+                        hide_window(hwnd);
                     }
                     VK_RETURN => {
                         let selected = (*state).ui.selected_item().map(str::to_owned);
@@ -387,7 +396,7 @@ unsafe extern "system" fn window_proc(
         }
         WM_CLOSE => {
             if !state.is_null() && (*state).tray_added {
-                ShowWindow(hwnd, SW_HIDE);
+                hide_window(hwnd);
             } else {
                 DestroyWindow(hwnd);
             }
@@ -441,7 +450,7 @@ unsafe fn open_item(hwnd: HWND, app_data: &storage::AppData, item_id: &str) {
     if result as isize <= 32 {
         show_error(hwnd, "无法打开项目", "系统未能启动该项目。");
     } else {
-        ShowWindow(hwnd, SW_HIDE);
+        hide_window(hwnd);
     }
 }
 

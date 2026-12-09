@@ -124,6 +124,16 @@ impl LauncherUi {
         scale_px(value, self.dpi)
     }
 
+    pub fn release_resources(&mut self) {
+        if !self.background_image.is_null() {
+            unsafe { GdipDisposeImage(self.background_image) };
+            self.background_image = null_mut();
+        }
+        self.background_key.clear();
+        self.background_size = (0, 0);
+        self.shell_icons.clear();
+    }
+
     pub fn paint(&mut self, hdc: *mut c_void, client: RECT, app_data: &AppData) {
         if self.gdiplus_token == 0 {
             return;
@@ -387,7 +397,7 @@ impl LauncherUi {
                     radius, argb(255,255,255,20));
             }
 
-            if let Some(icon) = self.shell_icons.icon_for(item) {
+            if let Some(icon) = self.shell_icons.icon_for(item, icon_size + self.px(6)) {
                 draw_shell_icon(graphics, icon, tile, item.icon_scale);
             } else {
                 fill_round_rect(graphics, tile.left, tile.top+self.px(3), tile.right,
