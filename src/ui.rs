@@ -120,7 +120,7 @@ pub enum AddIconChoice {
     Custom,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub enum AddDialogEvent {
     Close,
     BrowsePath,

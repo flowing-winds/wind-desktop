@@ -294,10 +294,11 @@ mod tests {
     }
 
     #[test]
-    fn cycles_icon_sources() {
-        assert_eq!(WebIconSource::FaviconsPage.next(), WebIconSource::TwentyIcons);
-        assert_eq!(WebIconSource::TwentyIcons.next(), WebIconSource::Google);
-        assert_eq!(WebIconSource::Google.next(), WebIconSource::FaviconsPage);
+    fn lists_icon_sources_in_dropdown_order() {
+        assert_eq!(
+            WebIconSource::ALL,
+            [WebIconSource::FaviconsPage, WebIconSource::TwentyIcons, WebIconSource::Google]
+        );
     }
 
     #[test]
