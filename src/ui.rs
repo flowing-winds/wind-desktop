@@ -71,6 +71,7 @@ pub struct LauncherUi {
     grid_top: i32,
     grid_bottom: i32,
     scrollbar_x: i32,
+    shell_icons: ShellIconCache,
 }
 
 impl LauncherUi {
@@ -113,6 +114,7 @@ impl LauncherUi {
             grid_top: 0,
             grid_bottom: 0,
             scrollbar_x: 0,
+            shell_icons: ShellIconCache::new(),
         }
     }
 
