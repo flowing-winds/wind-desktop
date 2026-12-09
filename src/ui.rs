@@ -72,10 +72,11 @@ pub struct LauncherUi {
     grid_bottom: i32,
     scrollbar_x: i32,
     shell_icons: ShellIconCache,
+    dpi: u32,
 }
 
 impl LauncherUi {
-    pub fn new(app_data: &AppData) -> Self {
+    pub fn new(app_data: &AppData, dpi: u32) -> Self {
         let current_category = if app_data.library.categories.iter().any(|category| category.id == "General") {
             "General".to_string()
         } else {
@@ -115,7 +116,12 @@ impl LauncherUi {
             grid_bottom: 0,
             scrollbar_x: 0,
             shell_icons: ShellIconCache::new(),
+            dpi: dpi.max(96),
         }
+    }
+
+    fn px(&self, value: i32) -> i32 {
+        scale_px(value, self.dpi)
     }
 
     pub fn paint(&mut self, hdc: *mut c_void, client: RECT, app_data: &AppData) {
@@ -242,28 +248,34 @@ impl LauncherUi {
     }
 
     fn paint_sidebar(&mut self, graphics: *mut GpGraphics, client: RECT, app_data: &AppData) {
-        fill_rect(graphics, 0, 0, SIDEBAR_WIDTH, client.bottom, argb(0, 0, 0, 150));
-        draw_line(graphics, SIDEBAR_WIDTH - 1, 0, SIDEBAR_WIDTH - 1, client.bottom,
-            argb(255, 255, 255, 26), 1.0);
+        let sidebar_width = self.px(SIDEBAR_WIDTH);
+        let button_size = self.px(SIDEBAR_BUTTON);
+        let margin = self.px(SIDEBAR_MARGIN);
+        let top_base = self.px(SIDEBAR_TOP);
+        let gap = self.px(SIDEBAR_GAP);
+        let line_width = self.dpi as f32 / 96.0;
+        fill_rect(graphics, 0, 0, sidebar_width, client.bottom, argb(0, 0, 0, 150));
+        draw_line(graphics, sidebar_width - 1, 0, sidebar_width - 1, client.bottom,
+            argb(255, 255, 255, 26), line_width);
 
         self.category_hits.clear();
-        let available = (client.bottom - SIDEBAR_TOP - 24).max(SIDEBAR_BUTTON);
-        let visible_count = ((available + SIDEBAR_GAP) / (SIDEBAR_BUTTON + SIDEBAR_GAP)).max(1) as usize;
+        let available = (client.bottom - top_base - self.px(24)).max(button_size);
+        let visible_count = ((available + gap) / (button_size + gap)).max(1) as usize;
         for (index, category) in app_data.library.categories.iter().take(visible_count).enumerate() {
-            let top = SIDEBAR_TOP + index as i32 * (SIDEBAR_BUTTON + SIDEBAR_GAP);
-            let rect = RECT { left: SIDEBAR_MARGIN, top, right: SIDEBAR_MARGIN + SIDEBAR_BUTTON, bottom: top + SIDEBAR_BUTTON };
+            let top = top_base + index as i32 * (button_size + gap);
+            let rect = RECT { left: margin, top, right: margin + button_size, bottom: top + button_size };
             let selected = category.id == self.current_category;
             let hovered = self.hovered_category.as_deref() == Some(category.id.as_str());
             if selected {
-                fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, 20, argb(14, 165, 233, 255));
+                fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, self.px(20), argb(14, 165, 233, 255));
             } else if hovered {
-                fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, 20, argb(255, 255, 255, 24));
+                fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, self.px(20), argb(255, 255, 255, 24));
             }
             let icon_color = if selected { argb(255,255,255,255) } else if hovered { argb(241,245,249,255) } else { argb(148,163,184,255) };
-            draw_category_icon(graphics, &category.icon, rect, icon_color, selected);
-            draw_text_cached(graphics, &self.ui_face, 12, selected, &category.label,
-                RectF { X: rect.left as f32 + 4.0, Y: rect.top as f32 + 47.0,
-                    Width: (rect.right - rect.left) as f32 - 8.0, Height: 25.0 },
+            draw_category_icon(graphics, &category.icon, rect, icon_color, selected, self.dpi);
+            draw_text_cached(graphics, &self.ui_face, self.px(12), selected, &category.label,
+                RectF { X: rect.left as f32 + self.px(4) as f32, Y: rect.top as f32 + self.px(47) as f32,
+                    Width: (rect.right - rect.left) as f32 - self.px(8) as f32, Height: self.px(25) as f32 },
                 if selected { argb(255,255,255,255) } else { argb(148,163,184,255) },
                 StringAlignmentCenter, StringAlignmentCenter, true);
             self.category_hits.push(CategoryHit { category_id: category.id.clone(), rect });
@@ -273,52 +285,64 @@ impl LauncherUi {
     fn paint_clock(&self, graphics: *mut GpGraphics, client: RECT, app_data: &AppData) {
         let theme = &app_data.settings.theme;
         if !theme.clock.show { return; }
-        let content_left = SIDEBAR_WIDTH + CONTENT_MARGIN;
-        let content_right = client.right - CONTENT_MARGIN;
+        let content_left = self.px(SIDEBAR_WIDTH) + self.px(CONTENT_MARGIN);
+        let content_right = client.right - self.px(CONTENT_MARGIN);
         let now = Local::now();
         let time = now.format("%H:%M").to_string();
         let date = now.format("%Y年%m月%d日").to_string();
-        let clock_size = ((theme.clock.size * 16.0) as i32).clamp(32, 150);
+        let logical_clock_size = ((theme.clock.size * 16.0) as i32).clamp(32, 150);
+        let clock_size = self.px(logical_clock_size);
         let clock_color = parse_hex_argb(&theme.clock.color).unwrap_or_else(|| argb(255,255,255,255));
         let shadow_color = if theme.clock.shadow && theme.clock.shadow_opacity > 0 {
             argb(0, 0, 0, theme.clock.shadow_opacity.clamp(0,100) as u8)
         } else { TRANSPARENT };
-        let clock_rect = RectF { X: content_left as f32, Y: CONTENT_TOP as f32,
-            Width: (content_right - content_left).max(1) as f32, Height: clock_size as f32 + 18.0 };
+        let clock_rect = RectF { X: content_left as f32, Y: self.px(CONTENT_TOP) as f32,
+            Width: (content_right - content_left).max(1) as f32, Height: clock_size as f32 + self.px(18) as f32 };
         if theme.clock.shadow && theme.clock.shadow_opacity > 0 {
             draw_text_cached(graphics, &self.clock_face, clock_size, true, &time,
-                RectF { Y: clock_rect.Y + theme.clock.shadow_y.max(1) as f32, ..clock_rect },
+                RectF { Y: clock_rect.Y + self.px(theme.clock.shadow_y.max(1)) as f32, ..clock_rect },
                 shadow_color, StringAlignmentCenter, StringAlignmentCenter, false);
         }
         draw_text_cached(graphics, &self.clock_face, clock_size, true, &time, clock_rect,
             clock_color, StringAlignmentCenter, StringAlignmentCenter, false);
-        draw_text_cached(graphics, &self.ui_face, 13, false, &date,
-            RectF { X: content_left as f32, Y: CONTENT_TOP as f32 + clock_size as f32 + 14.0,
-                Width: (content_right - content_left).max(1) as f32, Height: 24.0 },
+        draw_text_cached(graphics, &self.ui_face, self.px(13), false, &date,
+            RectF { X: content_left as f32, Y: self.px(CONTENT_TOP) as f32 + clock_size as f32 + self.px(14) as f32,
+                Width: (content_right - content_left).max(1) as f32, Height: self.px(24) as f32 },
             argb(255,255,255,185), StringAlignmentCenter, StringAlignmentCenter, false);
     }
 
     fn paint_cards(&mut self, graphics: *mut GpGraphics, client: RECT, theme: &Theme, items: &[&Item]) {
-        let content_left = SIDEBAR_WIDTH + CONTENT_MARGIN;
-        let content_right = (client.right - CONTENT_MARGIN).max(content_left + 1);
+        let content_left = self.px(SIDEBAR_WIDTH) + self.px(CONTENT_MARGIN);
+        let content_right = (client.right - self.px(CONTENT_MARGIN)).max(content_left + 1);
         let content_width = content_right - content_left;
-        let usable_width = (content_width * theme.icon.max_width.clamp(40,100) / 100).max(320).min(content_width);
+        let usable_width = (content_width * theme.icon.max_width.clamp(40,100) / 100)
+            .max(self.px(320))
+            .min(content_width);
         let usable_left = content_left + (content_width - usable_width) / 2;
         let usable_right = usable_left + usable_width;
-        let clock_size = if theme.clock.show { ((theme.clock.size * 16.0) as i32).clamp(32,150) } else { 0 };
-        let grid_top = if theme.clock.show { CONTENT_TOP + clock_size + 62 } else { CONTENT_TOP };
-        let grid_bottom = client.bottom - CONTENT_MARGIN;
+        let clock_size = if theme.clock.show {
+            self.px(((theme.clock.size * 16.0) as i32).clamp(32, 150))
+        } else {
+            0
+        };
+        let grid_top = if theme.clock.show {
+            self.px(CONTENT_TOP) + clock_size + self.px(62)
+        } else {
+            self.px(CONTENT_TOP)
+        };
+        let grid_bottom = client.bottom - self.px(CONTENT_MARGIN);
         let viewport_height = (grid_bottom - grid_top).max(1);
         self.grid_top = grid_top;
         self.grid_bottom = grid_bottom;
-        self.scrollbar_x = usable_right + 4;
+        self.scrollbar_x = usable_right + self.px(4);
 
-        let icon_size = theme.icon.size.clamp(20,160);
-        let name_size = theme.icon.name_size.clamp(8,32);
+        let icon_size = self.px(theme.icon.size.clamp(20, 160));
+        let name_size = self.px(theme.icon.name_size.clamp(8, 32));
         let show_name = theme.icon.show_name;
-        let card_width = icon_size + 32;
-        let card_height = icon_size + 16 + if show_name { name_size + 14 } else { 0 };
-        let gap = theme.icon.gap.clamp(0,240);
+        let card_width = icon_size + self.px(32);
+        let card_height = icon_size + self.px(16)
+            + if show_name { name_size + self.px(14) } else { 0 };
+        let gap = self.px(theme.icon.gap.clamp(0, 240));
         let columns = (((usable_width + gap) / (card_width + gap)).max(1)) as usize;
         let rows = (items.len() + columns - 1) / columns.max(1);
         let total_height = if items.is_empty() { 0 } else {
@@ -344,17 +368,20 @@ impl LauncherUi {
             let Some(visible_card) = intersect_rect(card, viewport) else { continue; };
             let selected = self.selected_item.as_deref() == Some(item.id.as_str());
             let hovered = self.hovered_item.as_deref() == Some(item.id.as_str());
-            let tile_size = icon_size + if hovered && !selected { 6 } else { 0 };
-            let tile_top = card.top + 8 - if hovered && !selected { 3 } else { 0 };
+            let hover_extra = self.px(6);
+            let tile_size = icon_size + if hovered && !selected { hover_extra } else { 0 };
+            let tile_top = card.top + self.px(8) - if hovered && !selected { self.px(3) } else { 0 };
             let tile = RECT { left: card.left + (card_width - tile_size)/2, top: tile_top,
                 right: card.left + (card_width + tile_size)/2, bottom: tile_top + tile_size };
-            let radius = theme.icon.radius.clamp(0,100);
+            let radius = self.px(theme.icon.radius.clamp(0,100));
+            let edge = self.px(5);
 
             if selected {
-                fill_round_rect(graphics, tile.left-5, tile.top-5, tile.right+5, tile.bottom+5,
-                    radius+5, argb(99,102,241,46));
-                stroke_round_rect(graphics, tile.left-3, tile.top-3, tile.right+3, tile.bottom+3,
-                    radius+3, argb(129,140,248,255), 2.0);
+                fill_round_rect(graphics, tile.left-edge, tile.top-edge, tile.right+edge, tile.bottom+edge,
+                    radius+edge, argb(99,102,241,46));
+                stroke_round_rect(graphics, tile.left-self.px(3), tile.top-self.px(3),
+                    tile.right+self.px(3), tile.bottom+self.px(3), radius+self.px(3),
+                    argb(129,140,248,255), 2.0 * self.dpi as f32 / 96.0);
             } else if hovered {
                 fill_round_rect(graphics, tile.left, tile.top, tile.right, tile.bottom,
                     radius, argb(255,255,255,20));
@@ -363,13 +390,14 @@ impl LauncherUi {
             if let Some(icon) = self.shell_icons.icon_for(item) {
                 draw_shell_icon(graphics, icon, tile, item.icon_scale);
             } else {
-                fill_round_rect(graphics, tile.left, tile.top+3, tile.right, tile.bottom+3, radius, argb(0,0,0,70));
+                fill_round_rect(graphics, tile.left, tile.top+self.px(3), tile.right,
+                    tile.bottom+self.px(3), radius, argb(0,0,0,70));
                 fill_round_rect(graphics, tile.left, tile.top, tile.right, tile.bottom, radius, item_tile_color(item));
 
                 let letter = item.icon_text.as_deref()
                     .or_else(|| item.name.chars().next().map(|_| item.name.as_str()))
                     .unwrap_or("?").chars().next().unwrap_or('?').to_uppercase().to_string();
-                let letter_size = ((tile_size as f32 * 0.7) as i32).max(10);
+                let letter_size = ((tile_size as f32 * 0.7) as i32).max(self.px(10));
                 draw_text_cached(graphics, &self.text_face, letter_size, true, &letter,
                     RectF { X: tile.left as f32, Y: tile.top as f32,
                         Width: (tile.right-tile.left) as f32, Height: (tile.bottom-tile.top) as f32 },
@@ -378,34 +406,38 @@ impl LauncherUi {
 
             if show_name {
                 draw_text_cached(graphics, &self.text_face, name_size, true, &item.name,
-                    RectF { X: card.left as f32 + 2.0, Y: tile.bottom as f32 + 8.0,
-                        Width: card_width as f32 - 4.0, Height: 24.0 },
+                    RectF { X: card.left as f32 + self.px(2) as f32,
+                        Y: tile.bottom as f32 + self.px(8) as f32,
+                        Width: card_width as f32 - self.px(4) as f32,
+                        Height: self.px(24) as f32 },
                     name_color, StringAlignmentCenter, StringAlignmentNear, true);
             }
             if item.kind != "url" && !Path::new(&item.path).exists() {
-                stroke_round_rect(graphics, tile.left+2, tile.top+2, tile.right-2, tile.bottom-2,
-                    (radius-2).max(2), argb(245,158,11,255), 2.0);
+                let inset = self.px(2);
+                stroke_round_rect(graphics, tile.left+inset, tile.top+inset, tile.right-inset, tile.bottom-inset,
+                    (radius-inset).max(self.px(2)), argb(245,158,11,255), 2.0 * self.dpi as f32 / 96.0);
             }
             self.card_hits.push(CardHit { item_id: item.id.clone(), rect: visible_card });
         }
 
         if items.is_empty() {
-            draw_text_cached(graphics, &self.ui_face, 14, false, "把文件拖到这里，或右键添加",
-                RectF { X: usable_left as f32, Y: grid_top as f32 + 40.0,
-                    Width: usable_width as f32, Height: 40.0 },
+            draw_text_cached(graphics, &self.ui_face, self.px(14), false, "把文件拖到这里，或右键添加",
+                RectF { X: usable_left as f32, Y: grid_top as f32 + self.px(40) as f32,
+                    Width: usable_width as f32, Height: self.px(40) as f32 },
                 argb(148,163,184,255), StringAlignmentCenter, StringAlignmentCenter, false);
         }
         unsafe { GdipResetClip(graphics); }
 
         if self.max_scroll > 0 {
-            let track_top = grid_top + 8;
-            let track_height = (viewport_height - 16).max(24);
+            let track_top = grid_top + self.px(8);
+            let min_thumb = self.px(24);
+            let track_height = (viewport_height - self.px(16)).max(min_thumb);
             let thumb_height = ((track_height as f32 * viewport_height as f32 / total_height as f32) as i32)
-                .clamp(24, track_height);
+                .clamp(min_thumb, track_height);
             let travel = (track_height - thumb_height).max(0);
             let thumb_top = track_top + (self.scroll_offset as f32 / self.max_scroll as f32 * travel as f32) as i32;
-            fill_round_rect(graphics, self.scrollbar_x, thumb_top, self.scrollbar_x+8,
-                thumb_top+thumb_height, 4, argb(148,163,184,150));
+            fill_round_rect(graphics, self.scrollbar_x, thumb_top, self.scrollbar_x+self.px(8),
+                thumb_top+thumb_height, self.px(4), argb(148,163,184,150));
         }
     }
 
@@ -447,7 +479,7 @@ impl LauncherUi {
     pub fn wheel(&mut self, delta: i32) -> bool {
         if self.max_scroll <= 0 || delta == 0 { return false; }
         let steps = delta / 120;
-        let next = (self.scroll_offset - steps * 72).clamp(0, self.max_scroll);
+        let next = (self.scroll_offset - steps * self.px(72)).clamp(0, self.max_scroll);
         if next == self.scroll_offset { false } else { self.scroll_offset = next; true }
     }
 
@@ -642,41 +674,53 @@ unsafe fn draw_text_face(graphics: *mut GpGraphics, face_wide: &[u16], size: i32
     GdipDeleteFont(font);
     GdipDeleteFontFamily(family);
 }
-fn draw_category_icon(graphics: *mut GpGraphics, kind: &str, rect: RECT, color: u32, selected: bool) {
+fn draw_category_icon(
+    graphics: *mut GpGraphics,
+    kind: &str,
+    rect: RECT,
+    color: u32,
+    selected: bool,
+    dpi: u32,
+) {
+    let scale = dpi as f32 / 96.0;
+    let p = |value: i32| (value as f32 * scale).round() as i32;
     let center_x = (rect.left + rect.right) / 2;
-    let top = rect.top + 15;
-    let width = if selected { 2.5 } else { 2.0 };
-    let left = center_x - 15;
-    let right = center_x + 15;
-    {
-        match kind {
-            "home" => {
-                draw_line(graphics, left+2, top+14, center_x, top+3, color, width);
-                draw_line(graphics, center_x, top+3, right-2, top+14, color, width);
-                draw_line(graphics, left+5, top+13, left+5, top+27, color, width);
-                draw_line(graphics, right-5, top+13, right-5, top+27, color, width);
-                draw_line(graphics, left+5, top+27, right-5, top+27, color, width);
-                draw_line(graphics, center_x-3, top+27, center_x-3, top+18, color, width);
-                draw_line(graphics, center_x-3, top+18, center_x+4, top+18, color, width);
-                draw_line(graphics, center_x+4, top+18, center_x+4, top+27, color, width);
+    let top = rect.top + p(15);
+    let width = if selected { 2.5 * scale } else { 2.0 * scale };
+    let left = center_x - p(15);
+    let right = center_x + p(15);
+    match kind {
+        "home" => {
+            draw_line(graphics, left+p(2), top+p(14), center_x, top+p(3), color, width);
+            draw_line(graphics, center_x, top+p(3), right-p(2), top+p(14), color, width);
+            draw_line(graphics, left+p(5), top+p(13), left+p(5), top+p(27), color, width);
+            draw_line(graphics, right-p(5), top+p(13), right-p(5), top+p(27), color, width);
+            draw_line(graphics, left+p(5), top+p(27), right-p(5), top+p(27), color, width);
+            draw_line(graphics, center_x-p(3), top+p(27), center_x-p(3), top+p(18), color, width);
+            draw_line(graphics, center_x-p(3), top+p(18), center_x+p(4), top+p(18), color, width);
+            draw_line(graphics, center_x+p(4), top+p(18), center_x+p(4), top+p(27), color, width);
+        }
+        "globe" => {
+            stroke_round_rect(graphics, left+p(2), top+p(2), right-p(2), top+p(28), p(13), color, width);
+            draw_line(graphics, left+p(2), top+p(15), right-p(2), top+p(15), color, width);
+            draw_line(graphics, center_x, top+p(2), center_x, top+p(28), color, width);
+            draw_line(graphics, left+p(8), top+p(8), right-p(8), top+p(8), color, width);
+            draw_line(graphics, left+p(8), top+p(22), right-p(8), top+p(22), color, width);
+        }
+        _ => {
+            let points = [
+                (center_x, top+p(2)),
+                (right-p(3), top+p(10)),
+                (center_x, top+p(18)),
+                (left+p(3), top+p(10)),
+            ];
+            for index in 0..4 {
+                let (x1,y1)=points[index]; let (x2,y2)=points[(index+1)%4];
+                draw_line(graphics,x1,y1,x2,y2,color,width);
             }
-            "globe" => {
-                stroke_round_rect(graphics, left+2, top+2, right-2, top+28, 13, color, width);
-                draw_line(graphics, left+2, top+15, right-2, top+15, color, width);
-                draw_line(graphics, center_x, top+2, center_x, top+28, color, width);
-                draw_line(graphics, left+8, top+8, right-8, top+8, color, width);
-                draw_line(graphics, left+8, top+22, right-8, top+22, color, width);
-            }
-            _ => {
-                let points = [(center_x,top+2),(right-3,top+10),(center_x,top+18),(left+3,top+10)];
-                for index in 0..4 {
-                    let (x1,y1)=points[index]; let (x2,y2)=points[(index+1)%4];
-                    draw_line(graphics,x1,y1,x2,y2,color,width);
-                }
-                draw_line(graphics,left+8,top+17,right-8,top+25,color,width);
-                draw_line(graphics,right-8,top+25,center_x,top+31,color,width);
-                draw_line(graphics,center_x,top+31,left+8,top+25,color,width);
-            }
+            draw_line(graphics,left+p(8),top+p(17),right-p(8),top+p(25),color,width);
+            draw_line(graphics,right-p(8),top+p(25),center_x,top+p(31),color,width);
+            draw_line(graphics,center_x,top+p(31),left+p(8),top+p(25),color,width);
         }
     }
 }
@@ -711,6 +755,10 @@ fn parse_hex_argb(value: &str) -> Option<u32> {
     if value.len() != 6 { return None; }
     let number = u32::from_str_radix(value,16).ok()?;
     Some(argb(((number>>16)&0xFF) as u8, ((number>>8)&0xFF) as u8, (number&0xFF) as u8, 255))
+}
+
+fn scale_px(value: i32, dpi: u32) -> i32 {
+    (value as f64 * dpi as f64 / 96.0).round() as i32
 }
 
 fn wide(value: &str) -> Vec<u16> { value.encode_utf16().chain(std::iter::once(0)).collect() }

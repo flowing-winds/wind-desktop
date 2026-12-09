@@ -21,6 +21,9 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::UI::HiDpi::{
+    GetDpiForSystem, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, SetFocus, UnregisterHotKey, MOD_ALT, MOD_NOREPEAT, VK_ESCAPE, VK_Q, VK_RETURN,
 };
@@ -136,6 +139,10 @@ impl Drop for BackBuffer {
             }
         }
     }
+}
+
+fn scale_px(value: i32, dpi: u32) -> i32 {
+    (value as f64 * dpi as f64 / 96.0).round() as i32
 }
 
 fn wide(value: &str) -> Vec<u16> {
@@ -462,6 +469,9 @@ fn wheel_delta_from_wparam(wparam: WPARAM) -> i32 {
 
 fn run() -> Result<(), String> {
     unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let system_dpi = GetDpiForSystem().max(96);
+
         let instance = GetModuleHandleW(null());
         if instance.is_null() {
             return Err("GetModuleHandleW failed".into());
@@ -484,7 +494,7 @@ fn run() -> Result<(), String> {
         }
 
         let app_data = storage::AppData::load()?;
-        let launcher_ui = ui::LauncherUi::new(&app_data);
+        let launcher_ui = ui::LauncherUi::new(&app_data, system_dpi);
 
         let title = wide(WINDOW_TITLE);
         let mut window_class: WNDCLASSW = zeroed();
@@ -501,8 +511,16 @@ fn run() -> Result<(), String> {
 
         let screen_width = GetSystemMetrics(SM_CXSCREEN);
         let screen_height = GetSystemMetrics(SM_CYSCREEN);
-        let width = (screen_width - 300).clamp(760, 1200);
-        let height = (screen_height - 240).clamp(520, 820);
+        let width_margin = scale_px(300, system_dpi);
+        let height_margin = scale_px(240, system_dpi);
+        let width = (screen_width - width_margin).clamp(
+            scale_px(760, system_dpi),
+            scale_px(1200, system_dpi),
+        );
+        let height = (screen_height - height_margin).clamp(
+            scale_px(520, system_dpi),
+            scale_px(820, system_dpi),
+        );
         let x = (screen_width - width) / 2;
         let y = (screen_height - height) / 2;
 

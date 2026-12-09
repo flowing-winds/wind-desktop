@@ -14,9 +14,10 @@ use windows_sys::Win32::Graphics::GdiPlus::{
 
 use crate::models::Item;
 
-const ICON_PIXELS: i32 = 128;
+const ICON_PIXELS: i32 = 256;
 const CACHE_LIMIT: usize = 128;
 const PIXEL_FORMAT_32BPP_PARGB: i32 = 0x000E_200B;
+const SIIGBF_BIGGERSIZEOK: u32 = 0x1;
 const SIIGBF_ICONONLY: u32 = 0x4;
 const SHGFI_ICON: u32 = 0x0000_0100;
 const SHGFI_USEFILEATTRIBUTES: u32 = 0x0000_0010;
@@ -256,7 +257,7 @@ unsafe fn shell_item_bitmap(path: &str) -> Option<HBitmap> {
             cx: ICON_PIXELS,
             cy: ICON_PIXELS,
         },
-        SIIGBF_ICONONLY,
+        SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK,
         &mut bitmap,
     );
     release_shell_item(shell_item);
