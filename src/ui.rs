@@ -29,6 +29,7 @@ use windows_sys::Win32::Graphics::GdiPlus::{
 use crate::models::{Item, Library, Theme};
 use crate::shell_icons::{ShellIcon, ShellIconCache};
 use crate::storage::AppData;
+use crate::web_icons::WebIconSource;
 
 const SIDEBAR_WIDTH: i32 = 112;
 const SIDEBAR_BUTTON: i32 = 80;
@@ -146,7 +147,7 @@ pub struct AddDialogData {
     pub icon_scale: i32,
     pub icon_url: Option<String>,
     pub custom_icon: Option<String>,
-    pub source_is_google: bool,
+    pub source: WebIconSource,
 }
 
 #[derive(Clone, Copy)]
@@ -188,7 +189,7 @@ struct AddDialogState {
     icon_choice: AddIconChoice,
     color: Option<String>,
     icon_scale: i32,
-    source_is_google: bool,
+    source: WebIconSource,
     icon_url: Option<String>,
     custom_icon: Option<String>,
     error: String,
@@ -199,17 +200,18 @@ struct AddDialogState {
 
 impl AddDialogState {
     fn new(kind: AddItemKind) -> Self {
+        let source = WebIconSource::FaviconsPage;
         let hint = match kind {
             AddItemKind::File => "选择文件后会优先显示 Windows 系统图标",
             AddItemKind::Folder => "选择文件夹后会优先显示 Windows 系统图标",
-            AddItemKind::Url => "Favicons.page 开源图标，无需 API Key",
+            AddItemKind::Url => source.hint(),
         };
         Self {
             kind,
             icon_choice: AddIconChoice::Auto,
             color: None,
             icon_scale: 100,
-            source_is_google: false,
+            source,
             icon_url: None,
             custom_icon: None,
             error: String::new(),
@@ -947,7 +949,7 @@ impl LauncherUi {
             stroke_round_rect(graphics, layout.source_button.left, layout.source_button.top,
                 layout.source_button.right, layout.source_button.bottom, px(8), argb(226, 232, 240, 255),
                 dpi as f32 / 96.0);
-            let source_label = if dialog.source_is_google { "Google" } else { "Favicons.page" };
+            let source_label = dialog.source.label();
             draw_text_cached(graphics, &ui_face, px(13), false, source_label,
                 RectF { X: (layout.source_button.left + px(14)) as f32, Y: layout.source_button.top as f32,
                     Width: (layout.source_button.right - layout.source_button.left - px(38)) as f32,
@@ -1166,12 +1168,8 @@ impl LauncherUi {
                 });
             }
             AddDialogTarget::Source => {
-                dialog.source_is_google = !dialog.source_is_google;
-                dialog.hint = if dialog.source_is_google {
-                    "Google 图标在部分网络环境下可能无法访问".to_string()
-                } else {
-                    "Favicons.page 开源、无需 API Key".to_string()
-                };
+                dialog.source = dialog.source.next();
+                dialog.hint = dialog.source.hint().to_string();
                 dialog.error.clear();
             }
             AddDialogTarget::Color(index) => {
@@ -1249,7 +1247,7 @@ impl LauncherUi {
             icon_scale: dialog.icon_scale,
             icon_url: dialog.icon_url.clone(),
             custom_icon: dialog.custom_icon.clone(),
-            source_is_google: dialog.source_is_google,
+            source: dialog.source,
         })
     }
 

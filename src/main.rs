@@ -672,11 +672,11 @@ unsafe fn fetch_dialog_icon(state: *mut AppState) {
         SetWindowTextW(controls.path, wide(&path).as_ptr());
     }
     (*state).ui.update_add_dialog_text(path.clone(), name.clone(), icon_text.clone());
-    let source_label = if data.source_is_google { "Google" } else { "Favicons.page" };
+    let source_label = data.source.label();
     (*state).ui.set_add_dialog_hint(&format!("正在通过 {} 获取图标…", source_label));
     InvalidateRect((*state).hwnd, null(), 0);
 
-    match web_icons::fetch_website_icon(&(*state).app_data.paths, &path, data.source_is_google) {
+    match web_icons::fetch_website_icon(&(*state).app_data.paths, &path, data.source) {
         Ok(icon) => {
             let final_name = if name.trim().is_empty() { icon.name.clone() } else { name };
             if let Some(controls) = (*state).dialog_controls.as_ref() {

@@ -9,10 +9,42 @@ use resvg::{tiny_skia, usvg};
 use crate::storage::StoragePaths;
 
 const MAX_ICON_BYTES: u64 = 4 * 1024 * 1024;
-const MAX_WEB_ICON_PIXELS: f32 = 192.0;
-// Google only honors fixed buckets; sz=192 falls back to a 16 px icon, while 256 keeps the largest source.
-const GOOGLE_ICON_REQUEST_PX: u32 = 256;
+const FAVICONS_PAGE_RENDER_PIXELS: f32 = 256.0;
 const FAVICONS_PAGE_API: &str = "https://favicons.page/color/";
+const TWENTY_ICONS_API: &str = "https://twenty-icons.com/";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WebIconSource {
+    FaviconsPage,
+    TwentyIcons,
+    Google,
+}
+
+impl WebIconSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::FaviconsPage => "Favicons.page",
+            Self::TwentyIcons => "Twenty Icons",
+            Self::Google => "Google",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::FaviconsPage => "Favicons.page 开源图标，无需 API Key",
+            Self::TwentyIcons => "Twenty Icons 自动获取站点最高 192 px 可用图标",
+            Self::Google => "Google 图标在部分网络环境下可能无法访问",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::FaviconsPage => Self::TwentyIcons,
+            Self::TwentyIcons => Self::Google,
+            Self::Google => Self::FaviconsPage,
+        }
+    }
+}
 
 #[link(name = "urlmon")]
 extern "system" {
@@ -35,16 +67,24 @@ pub struct FetchedWebsiteIcon {
 pub fn fetch_website_icon(
     paths: &StoragePaths,
     raw_url: &str,
-    source_is_google: bool,
+    source: WebIconSource,
 ) -> Result<FetchedWebsiteIcon, String> {
     let url = normalize_site_url(raw_url)?;
     let host = url_host(&url).ok_or_else(|| "无法识别网站域名".to_string())?;
     let favicons_url = format!("{FAVICONS_PAGE_API}{host}");
+    let twenty_url = twenty_icons_url(&host);
     let google_url = google_icon_url(&host);
-    let candidates = if source_is_google {
-        vec![google_url, favicons_url, site_favicon_url(&url).unwrap_or_default()]
-    } else {
-        vec![favicons_url, site_favicon_url(&url).unwrap_or_default(), google_url]
+    let site_favicon = site_favicon_url(&url).unwrap_or_default();
+    let candidates = match source {
+        WebIconSource::FaviconsPage => {
+            vec![favicons_url, site_favicon, google_url]
+        }
+        WebIconSource::TwentyIcons => {
+            vec![twenty_url, favicons_url, site_favicon, google_url]
+        }
+        WebIconSource::Google => {
+            vec![google_url, favicons_url, site_favicon]
+        }
     };
 
     let mut last_error = "未找到可用的网站图标".to_string();
@@ -121,7 +161,7 @@ fn render_svg(bytes: &[u8], destination: &Path) -> Result<(), String> {
         .map_err(|error| format!("favicons.page 返回的 SVG 无法解析: {error}"))?;
     let source_width = tree.size().width().max(1.0);
     let source_height = tree.size().height().max(1.0);
-    let scale = MAX_WEB_ICON_PIXELS / source_width.max(source_height);
+    let scale = FAVICONS_PAGE_RENDER_PIXELS / source_width.max(source_height);
     let width = (source_width * scale).round().max(1.0) as u32;
     let height = (source_height * scale).round().max(1.0) as u32;
     let mut pixmap = tiny_skia::Pixmap::new(width, height)
@@ -180,10 +220,13 @@ fn icon_suffix(bytes: &[u8]) -> Option<&'static str> {
 
 fn google_icon_url(host: &str) -> String {
     format!(
-        "https://www.google.com/s2/favicons?domain={}&sz={}",
-        percent_encode(host),
-        GOOGLE_ICON_REQUEST_PX
+        "https://www.google.com/s2/favicons?domain={}&sz=128",
+        percent_encode(host)
     )
+}
+
+fn twenty_icons_url(host: &str) -> String {
+    format!("{TWENTY_ICONS_API}{host}")
 }
 
 fn site_favicon_url(url: &str) -> Option<String> {
@@ -256,19 +299,31 @@ mod tests {
     }
 
     #[test]
-    fn requests_google_largest_supported_bucket() {
-        assert!(google_icon_url("example.com").ends_with("sz=256"));
+    fn cycles_icon_sources() {
+        assert_eq!(WebIconSource::FaviconsPage.next(), WebIconSource::TwentyIcons);
+        assert_eq!(WebIconSource::TwentyIcons.next(), WebIconSource::Google);
+        assert_eq!(WebIconSource::Google.next(), WebIconSource::FaviconsPage);
     }
 
     #[test]
-    fn renders_favicons_page_svg_to_192_png() {
+    fn requests_twenty_icons_highest_available() {
+        assert_eq!(twenty_icons_url("airbnb.com"), "https://twenty-icons.com/airbnb.com");
+    }
+
+    #[test]
+    fn uses_google_default_bucket() {
+        assert!(google_icon_url("example.com").ends_with("sz=128"));
+    }
+
+    #[test]
+    fn renders_favicons_page_svg_to_256_png() {
         let path = std::env::temp_dir().join(format!("wind-favicons-{}.png", unique_suffix()));
         let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" rx="8" fill="#6366f1"/></svg>"##;
         render_svg(svg, &path).unwrap();
         let bytes = fs::read(&path).unwrap();
         assert!(bytes.starts_with(b"\x89PNG"));
-        assert_eq!(u32::from_be_bytes(bytes[16..20].try_into().unwrap()), 192);
-        assert_eq!(u32::from_be_bytes(bytes[20..24].try_into().unwrap()), 192);
+        assert_eq!(u32::from_be_bytes(bytes[16..20].try_into().unwrap()), 256);
+        assert_eq!(u32::from_be_bytes(bytes[20..24].try_into().unwrap()), 256);
         let _ = fs::remove_file(path);
     }
 }
