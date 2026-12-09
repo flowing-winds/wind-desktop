@@ -21,6 +21,8 @@ pub enum WebIconSource {
 }
 
 impl WebIconSource {
+    pub const ALL: [Self; 3] = [Self::FaviconsPage, Self::TwentyIcons, Self::Google];
+
     pub fn label(self) -> &'static str {
         match self {
             Self::FaviconsPage => "Favicons.page",
@@ -37,13 +39,6 @@ impl WebIconSource {
         }
     }
 
-    pub fn next(self) -> Self {
-        match self {
-            Self::FaviconsPage => Self::TwentyIcons,
-            Self::TwentyIcons => Self::Google,
-            Self::Google => Self::FaviconsPage,
-        }
-    }
 }
 
 #[link(name = "urlmon")]

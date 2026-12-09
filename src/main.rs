@@ -40,7 +40,7 @@ use windows_sys::Win32::UI::Shell::{
     NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
+    AppendMenuW, ClientToScreen, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
     DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect, GetCursorPos, GetMessageW,
     GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsWindowVisible,
     LoadCursorW, LoadIconW, MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW,
@@ -69,6 +69,19 @@ struct BrowseInfoW {
     image: i32,
 }
 
+#[repr(C)]
+struct ChooseColorW {
+    struct_size: u32,
+    owner: HWND,
+    instance: HWND,
+    result: u32,
+    custom_colors: *mut u32,
+    flags: u32,
+    custom_data: LPARAM,
+    hook: *mut c_void,
+    template_name: *const u16,
+}
+
 #[link(name = "comctl32")]
 extern "system" {
     fn SetWindowSubclass(hwnd: HWND, subclass: SubclassProc, id: usize, data: usize) -> i32;
@@ -79,6 +92,11 @@ extern "system" {
 extern "system" {
     fn SHBrowseForFolderW(info: *mut BrowseInfoW) -> *mut c_void;
     fn SHGetPathFromIDListW(pidl: *const c_void, path: *mut u16) -> i32;
+}
+
+#[link(name = "comdlg32")]
+extern "system" {
+    fn ChooseColorW(dialog: *mut ChooseColorW) -> i32;
 }
 
 const TIMER_ID: usize = 1;
@@ -100,6 +118,7 @@ const ID_ITEM_OPEN: usize = 2101;
 const ID_ITEM_REVEAL: usize = 2102;
 const ID_ITEM_EDIT: usize = 2103;
 const ID_ITEM_DELETE: usize = 2104;
+const ID_ICON_SOURCE_BASE: usize = 4001;
 const EDIT_PATH_ID: usize = 3001;
 const EDIT_NAME_ID: usize = 3002;
 const EDIT_ICON_TEXT_ID: usize = 3003;
@@ -109,6 +128,9 @@ const BIF_RETURNONLYFSDIRS: u32 = 0x0000_0001;
 const BIF_NEWDIALOGSTYLE: u32 = 0x0000_0040;
 const MB_YES_NO_WARNING_DEFAULT_NO: u32 = 0x0000_0134;
 const IDYES: i32 = 6;
+const CC_RGBINIT: u32 = 0x0000_0001;
+const CC_FULLOPEN: u32 = 0x0000_0002;
+const CC_ANYCOLOR: u32 = 0x0000_0100;
 
 struct ComApartment(bool);
 
@@ -500,6 +522,7 @@ unsafe fn open_item_dialog_window(
         wide(editing_item.as_ref().and_then(|item| item.icon_text.as_deref()).unwrap_or("")).as_ptr(),
     );
     (*state).dialog_controls = Some(controls);
+    sync_dialog_texts(state);
     sync_dialog_control_positions(state);
     if let Some(controls) = (*state).dialog_controls.as_ref() {
         SetFocus(controls.path);
@@ -710,6 +733,41 @@ unsafe fn dialog_texts(state: *mut AppState) -> (String, String, String) {
     )
 }
 
+fn colorref_from_hex(value: &str) -> Option<u32> {
+    let value = value.trim().trim_start_matches('#');
+    if value.len() != 6 {
+        return None;
+    }
+    let rgb = u32::from_str_radix(value, 16).ok()?;
+    Some(((rgb & 0x0000_00FF) << 16) | (rgb & 0x0000_FF00) | ((rgb & 0x00FF_0000) >> 16))
+}
+
+fn hex_from_colorref(value: u32) -> String {
+    format!("#{:02x}{:02x}{:02x}", value & 0xFF, (value >> 8) & 0xFF, (value >> 16) & 0xFF)
+}
+
+unsafe fn pick_icon_color(hwnd: HWND, current: Option<&str>) -> Option<String> {
+    let palette = [
+        "#ef4444", "#f97316", "#f59e0b", "#84cc16", "#10b981", "#06b6d4",
+        "#3b82f6", "#6366f1", "#8b5cf6", "#d946ef", "#ec4899", "#64748b",
+    ];
+    let mut custom_colors = [0u32; 16];
+    for (index, color) in palette.iter().enumerate() {
+        custom_colors[index] = colorref_from_hex(color).unwrap_or(0);
+    }
+    let mut dialog: ChooseColorW = zeroed();
+    dialog.struct_size = size_of::<ChooseColorW>() as u32;
+    dialog.owner = hwnd;
+    dialog.result = current.and_then(colorref_from_hex).unwrap_or(0x00FF_0000);
+    dialog.custom_colors = custom_colors.as_mut_ptr();
+    dialog.flags = CC_RGBINIT | CC_FULLOPEN | CC_ANYCOLOR;
+    if ChooseColorW(&mut dialog) == 0 {
+        None
+    } else {
+        Some(hex_from_colorref(dialog.result))
+    }
+}
+
 unsafe fn sync_dialog_texts(state: *mut AppState) {
     if state.is_null() {
         return;
@@ -861,6 +919,41 @@ unsafe fn pick_custom_dialog_icon(state: *mut AppState) {
     InvalidateRect((*state).hwnd, null(), 0);
 }
 
+unsafe fn show_icon_source_menu(state: *mut AppState, anchor: RECT) {
+    let hwnd = (*state).hwnd;
+    let mut point = POINT { x: anchor.left, y: anchor.bottom + 2 };
+    if ClientToScreen(hwnd, &mut point) == 0 {
+        return;
+    }
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return;
+    }
+    for (index, source) in web_icons::WebIconSource::ALL.iter().enumerate() {
+        let label = wide(source.label());
+        AppendMenuW(menu, MF_STRING, ID_ICON_SOURCE_BASE + index, label.as_ptr());
+    }
+    SetForegroundWindow(hwnd);
+    let command = TrackPopupMenu(
+        menu,
+        TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
+        point.x,
+        point.y,
+        0,
+        hwnd,
+        null(),
+    ) as usize;
+    PostMessageW(hwnd, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+    if let Some(source) = command
+        .checked_sub(ID_ICON_SOURCE_BASE)
+        .and_then(|index| web_icons::WebIconSource::ALL.get(index).copied())
+    {
+        (*state).ui.set_add_dialog_source(source);
+        InvalidateRect(hwnd, null(), 0);
+    }
+}
+
 fn new_item_id() -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -997,7 +1090,15 @@ unsafe fn handle_add_dialog_event(state: *mut AppState, event: ui::AddDialogEven
             }
         }
         ui::AddDialogEvent::FetchIcon => fetch_dialog_icon(state),
+        ui::AddDialogEvent::OpenSourceMenu(anchor) => show_icon_source_menu(state, anchor),
         ui::AddDialogEvent::PickCustomIcon => pick_custom_dialog_icon(state),
+        ui::AddDialogEvent::PickCustomColor => {
+            let current = (*state).ui.add_dialog_data().and_then(|data| data.color);
+            if let Some(color) = pick_icon_color((*state).hwnd, current.as_deref()) {
+                (*state).ui.set_add_dialog_color(color);
+            }
+            InvalidateRect((*state).hwnd, null(), 0);
+        }
         ui::AddDialogEvent::Save => {
             let _ = save_dialog_item(state);
         }
@@ -1422,5 +1523,18 @@ fn main() {
             );
         }
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{colorref_from_hex, hex_from_colorref};
+
+    #[test]
+    fn colorref_round_trip_preserves_rgb() {
+        for color in ["#ef4444", "#3b82f6", "#10b981", "#64748b"] {
+            let colorref = colorref_from_hex(color).expect("valid color");
+            assert_eq!(hex_from_colorref(colorref), color);
+        }
     }
 }
