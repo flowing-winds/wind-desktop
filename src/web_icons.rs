@@ -254,7 +254,7 @@ mod tests {
     #[test]
     fn renders_favicons_page_svg_to_png() {
         let path = std::env::temp_dir().join(format!("wind-favicons-{}.png", unique_suffix()));
-        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" rx="8" fill="#6366f1"/></svg>"#;
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" rx="8" fill="#6366f1"/></svg>"##;
         render_svg(svg, &path).unwrap();
         let bytes = fs::read(&path).unwrap();
         assert!(bytes.starts_with(b"\x89PNG"));

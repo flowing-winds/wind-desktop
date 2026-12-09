@@ -36,9 +36,8 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OPENFILENAMEW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST,
 };
 use windows_sys::Win32::UI::Shell::{
-    ShellExecuteW, Shell_NotifyIconW, BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW,
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, SHBrowseForFolderW,
-    SHGetPathFromIDListW,
+    ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
+    NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
@@ -56,11 +55,30 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 type SubclassProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM, usize, usize) -> LRESULT;
+type BrowseCallback = unsafe extern "system" fn(HWND, u32, LPARAM, LPARAM) -> i32;
+
+#[repr(C)]
+struct BrowseInfoW {
+    hwnd_owner: HWND,
+    pidl_root: *const c_void,
+    display_name: *mut u16,
+    title: *const u16,
+    flags: u32,
+    callback: Option<BrowseCallback>,
+    callback_data: LPARAM,
+    image: i32,
+}
 
 #[link(name = "comctl32")]
 extern "system" {
     fn SetWindowSubclass(hwnd: HWND, subclass: SubclassProc, id: usize, data: usize) -> i32;
     fn DefSubclassProc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT;
+}
+
+#[link(name = "shell32")]
+extern "system" {
+    fn SHBrowseForFolderW(info: *mut BrowseInfoW) -> *mut c_void;
+    fn SHGetPathFromIDListW(pidl: *const c_void, path: *mut u16) -> i32;
 }
 
 const TIMER_ID: usize = 1;
@@ -83,6 +101,8 @@ const EDIT_NAME_ID: usize = 3002;
 const EDIT_ICON_TEXT_ID: usize = 3003;
 const EN_CHANGE: u16 = 0x0300;
 const ES_AUTOHSCROLL: u32 = 0x0080;
+const BIF_RETURNONLYFSDIRS: u32 = 0x0000_0001;
+const BIF_NEWDIALOGSTYLE: u32 = 0x0000_0040;
 
 struct ComApartment(bool);
 
@@ -615,10 +635,10 @@ unsafe fn pick_file(hwnd: HWND, title: &str, filter: &str) -> Option<String> {
 
 unsafe fn pick_folder(hwnd: HWND) -> Option<String> {
     let title = wide("选择文件夹");
-    let mut browse: BROWSEINFOW = zeroed();
-    browse.hwndOwner = hwnd;
-    browse.lpszTitle = title.as_ptr();
-    browse.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+    let mut browse: BrowseInfoW = zeroed();
+    browse.hwnd_owner = hwnd;
+    browse.title = title.as_ptr();
+    browse.flags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
     let item = SHBrowseForFolderW(&mut browse);
     if item.is_null() {
         return None;
