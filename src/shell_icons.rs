@@ -8,8 +8,8 @@ use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, DIB_RGB_COLORS,
 };
 use windows_sys::Win32::Graphics::GdiPlus::{
-    GdipCreateBitmapFromHICON, GdipCreateBitmapFromScan0, GdipDisposeImage, GdipGetImageHeight,
-    GdipGetImageWidth, GpBitmap, GpImage,
+    GdipCreateBitmapFromFile, GdipCreateBitmapFromHICON, GdipCreateBitmapFromScan0,
+    GdipDisposeImage, GdipGetImageHeight, GdipGetImageWidth, GpBitmap, GpImage,
 };
 
 use crate::models::Item;
@@ -216,20 +216,16 @@ impl ShellIconCache {
         }
     }
 
-    pub fn icon_for(&mut self, item: &Item, target_px: i32) -> Option<ShellIcon> {
-        if item.kind == "url" {
-            return None;
-        }
-
+    pub fn icon_for(&mut self, item: &Item, target_px: i32, assets_dir: &Path) -> Option<ShellIcon> {
         let target_px = normalize_icon_pixels(target_px);
-        let key = icon_cache_key(item, target_px);
+        let key = icon_cache_key(item, target_px, assets_dir);
         match self.entries.get(&key) {
             Some(Some(icon)) => return Some(icon.render()),
             Some(None) => return None,
             None => {}
         }
 
-        let loaded = load_icon(item, target_px);
+        let loaded = load_icon(item, target_px, assets_dir);
         let rendered = loaded.as_ref().map(CachedIcon::render);
         self.insert(key, loaded);
         rendered
@@ -257,13 +253,36 @@ fn normalize_icon_pixels(value: i32) -> i32 {
     rounded.clamp(64, MAX_ICON_PIXELS)
 }
 
-fn icon_cache_key(item: &Item, target_px: i32) -> String {
+fn icon_cache_key(item: &Item, target_px: i32, assets_dir: &Path) -> String {
     let kind = if item.kind == "folder" { "folder" } else { "file" };
     let path = item.path.replace('/', "\\").to_lowercase();
-    format!("{kind}:{path}:{target_px}")
+    let icon = item
+        .icon_url
+        .as_deref()
+        .map(|value| local_icon_path(value, assets_dir).unwrap_or_default().to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    format!("{kind}:{path}:{icon}:{target_px}")
 }
 
-fn load_icon(item: &Item, target_px: i32) -> Option<CachedIcon> {
+fn load_icon(item: &Item, target_px: i32, assets_dir: &Path) -> Option<CachedIcon> {
+    if let Some(path) = item
+        .icon_url
+        .as_deref()
+        .and_then(|value| local_icon_path(value, assets_dir))
+    {
+        let path_wide = wide(&path.to_string_lossy());
+        let mut image: *mut GpBitmap = null_mut();
+        if unsafe { GdipCreateBitmapFromFile(path_wide.as_ptr(), &mut image) } == 0 {
+            if let Some(icon) = CachedIcon::from_image(image as *mut GpImage) {
+                return Some(icon);
+            }
+        }
+    }
+
+    if item.kind == "url" {
+        return None;
+    }
+
     if item.kind == "folder" {
         return shell_file_icon(&item.path, true);
     }
@@ -279,6 +298,20 @@ fn load_icon(item: &Item, target_px: i32) -> Option<CachedIcon> {
             .or_else(|| shell_file_icon(&item.path, false)),
         _ => shell_file_icon(&item.path, false),
     }
+}
+
+fn local_icon_path(value: &str, assets_dir: &Path) -> Option<std::path::PathBuf> {
+    let value = value.trim();
+    if value.is_empty()
+        || value.starts_with("http://")
+        || value.starts_with("https://")
+        || value.starts_with("//")
+    {
+        return None;
+    }
+    let path = Path::new(value);
+    let resolved = if path.is_absolute() { path.to_path_buf() } else { assets_dir.join(path) };
+    resolved.is_file().then_some(resolved)
 }
 
 fn extract_icon_file(path: &str, icon_index: i32, target_px: i32) -> Option<CachedIcon> {
@@ -674,7 +707,7 @@ mod tests {
             path: r"C:\Apps/Test.EXE".to_string(),
             ..Item::default()
         };
-        assert_eq!(icon_cache_key(&item, 96), r"file:c:\apps\test.exe:96");
+        assert_eq!(icon_cache_key(&item, 96, Path::new(r"C:\assets")), r"file:c:\apps\test.exe::96");
     }
 
     #[test]
@@ -707,6 +740,6 @@ mod tests {
             ..Item::default()
         };
         let mut cache = ShellIconCache::new();
-        assert!(cache.icon_for(&item, 96).is_none());
+        assert!(cache.icon_for(&item, 96, Path::new(r"C:\assets")).is_none());
     }
 }

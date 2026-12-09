@@ -52,6 +52,172 @@ struct CategoryHit {
     rect: RECT,
 }
 
+const ADD_DIALOG_COLORS: [&str; 12] = [
+    "#ef4444", "#f97316", "#f59e0b", "#84cc16", "#10b981", "#06b6d4",
+    "#3b82f6", "#6366f1", "#8b5cf6", "#d946ef", "#ec4899", "#64748b",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AddItemKind {
+    File,
+    Folder,
+    Url,
+}
+
+impl AddItemKind {
+    pub fn kind_str(self) -> &'static str {
+        match self {
+            Self::File => "file",
+            Self::Folder => "folder",
+            Self::Url => "url",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::File => "文件",
+            Self::Folder => "文件夹",
+            Self::Url => "网址",
+        }
+    }
+
+    fn path_label(self) -> &'static str {
+        match self {
+            Self::File => "文件路径",
+            Self::Folder => "文件夹路径",
+            Self::Url => "官网地址（用于获取图标）",
+        }
+    }
+
+    fn path_action(self) -> &'static str {
+        match self {
+            Self::File | Self::Folder => "浏览",
+            Self::Url => "获取",
+        }
+    }
+
+    fn auto_icon_label(self) -> &'static str {
+        match self {
+            Self::File | Self::Folder => "系统图标",
+            Self::Url => "官方图标",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AddIconChoice {
+    Auto,
+    Text,
+    Custom,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AddDialogEvent {
+    Close,
+    BrowsePath,
+    FetchIcon,
+    PickCustomIcon,
+    Save,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AddDialogTarget {
+    Close,
+    PathAction,
+    Source,
+    Color(usize),
+    Slider,
+    IconChoice(usize),
+    Cancel,
+    Save,
+}
+
+#[derive(Clone, Copy)]
+struct AddDialogHit {
+    target: AddDialogTarget,
+    rect: RECT,
+}
+
+#[derive(Clone, Debug)]
+pub struct AddDialogData {
+    pub kind: AddItemKind,
+    pub icon_choice: AddIconChoice,
+    pub color: Option<String>,
+    pub icon_scale: i32,
+    pub icon_url: Option<String>,
+    pub custom_icon: Option<String>,
+    pub source_is_google: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct AddDialogEditRects {
+    pub path: RECT,
+    pub name: RECT,
+    pub icon_text: RECT,
+}
+
+#[derive(Clone)]
+struct AddDialogLayout {
+    panel: RECT,
+    close: RECT,
+    path_edit: RECT,
+    path_action: RECT,
+    source_button: RECT,
+    name_edit: RECT,
+    color_swatches: Vec<RECT>,
+    icon_text_edit: RECT,
+    slider: RECT,
+    choice_tiles: Vec<RECT>,
+    cancel: RECT,
+    save: RECT,
+    divider_y: i32,
+    path_label_y: i32,
+    name_label_y: i32,
+    color_label_y: i32,
+    icon_text_label_y: i32,
+    size_label_y: i32,
+    choice_label_y: i32,
+    hint_y: i32,
+    footer_line_y: i32,
+}
+
+struct AddDialogState {
+    kind: AddItemKind,
+    icon_choice: AddIconChoice,
+    color: Option<String>,
+    icon_scale: i32,
+    source_is_google: bool,
+    icon_url: Option<String>,
+    custom_icon: Option<String>,
+    error: String,
+    hint: String,
+    hovered: Option<AddDialogTarget>,
+    hits: Vec<AddDialogHit>,
+}
+
+impl AddDialogState {
+    fn new(kind: AddItemKind) -> Self {
+        let hint = match kind {
+            AddItemKind::File => "选择文件后会优先显示 Windows 系统图标",
+            AddItemKind::Folder => "选择文件夹后会优先显示 Windows 系统图标",
+            AddItemKind::Url => "Favicons.page 开源图标，无需 API Key",
+        };
+        Self {
+            kind,
+            icon_choice: AddIconChoice::Auto,
+            color: None,
+            icon_scale: 100,
+            source_is_google: false,
+            icon_url: None,
+            custom_icon: None,
+            error: String::new(),
+            hint: hint.to_string(),
+            hovered: None,
+            hits: Vec::new(),
+        }
+    }
+}
+
 pub struct LauncherUi {
     current_category: String,
     selected_item: Option<String>,
@@ -74,6 +240,7 @@ pub struct LauncherUi {
     scrollbar_x: i32,
     shell_icons: ShellIconCache,
     dpi: u32,
+    add_dialog: Option<AddDialogState>,
 }
 
 impl LauncherUi {
@@ -118,6 +285,7 @@ impl LauncherUi {
             scrollbar_x: 0,
             shell_icons: ShellIconCache::new(),
             dpi: dpi.max(96),
+            add_dialog: None,
         }
     }
 
@@ -158,7 +326,14 @@ impl LauncherUi {
         self.paint_sidebar(graphics, client, app_data);
         self.paint_clock(graphics, client, app_data);
         let items = visible_items(&app_data.library, &self.current_category);
-        self.paint_cards(graphics, client, &app_data.settings.theme, &items);
+        self.paint_cards(
+            graphics,
+            client,
+            &app_data.settings.theme,
+            &items,
+            &app_data.paths.assets_dir,
+        );
+        self.paint_add_dialog(graphics, client);
 
         unsafe { GdipDeleteGraphics(graphics); }
     }
@@ -322,7 +497,14 @@ impl LauncherUi {
             argb(255,255,255,185), StringAlignmentCenter, StringAlignmentCenter, false);
     }
 
-    fn paint_cards(&mut self, graphics: *mut GpGraphics, client: RECT, theme: &Theme, items: &[&Item]) {
+    fn paint_cards(
+        &mut self,
+        graphics: *mut GpGraphics,
+        client: RECT,
+        theme: &Theme,
+        items: &[&Item],
+        assets_dir: &Path,
+    ) {
         let content_left = self.px(SIDEBAR_WIDTH) + self.px(CONTENT_MARGIN);
         let content_right = (client.right - self.px(CONTENT_MARGIN)).max(content_left + 1);
         let content_width = content_right - content_left;
@@ -398,7 +580,7 @@ impl LauncherUi {
                     radius, argb(255,255,255,20));
             }
 
-            if let Some(icon) = self.shell_icons.icon_for(item, CACHE_ICON_PIXELS) {
+            if let Some(icon) = self.shell_icons.icon_for(item, CACHE_ICON_PIXELS, assets_dir) {
                 draw_shell_icon(graphics, icon, tile, item.icon_scale);
             } else {
                 fill_round_rect(graphics, tile.left, tile.top+self.px(3), tile.right,
@@ -452,7 +634,623 @@ impl LauncherUi {
         }
     }
 
+    fn add_dialog_layout(&self, kind: AddItemKind, client: RECT) -> AddDialogLayout {
+        let client_w = (client.right - client.left).max(1);
+        let client_h = (client.bottom - client.top).max(1);
+        let desired_w = self.px(620);
+        let desired_h = self.px(640);
+        let panel_w = desired_w.min((client_w - self.px(24)).max(self.px(420)));
+        let panel_h = desired_h.min((client_h - self.px(24)).max(self.px(420)));
+        let panel_left = client.left + (client_w - panel_w) / 2;
+        let panel_top = client.top + (client_h - panel_h) / 2;
+        let panel = RECT {
+            left: panel_left,
+            top: panel_top,
+            right: panel_left + panel_w,
+            bottom: panel_top + panel_h,
+        };
+        let y_scale = panel_h as f32 / desired_h.max(1) as f32;
+        let y = |value: i32| panel_top + (value as f32 * y_scale).round() as i32;
+        let margin = self.px(28);
+        let content_left = panel.left + margin;
+        let content_right = panel.right - margin;
+        let content_width = (content_right - content_left).max(1);
+        let action_width = self.px(92);
+        let gap = self.px(10);
+        let path_top = y(102);
+        let path_bottom = y(142);
+        let path_action = RECT {
+            left: content_right - action_width,
+            top: path_top,
+            right: content_right,
+            bottom: path_bottom,
+        };
+        let source_width = self.px(132);
+        let source_button = if kind == AddItemKind::Url {
+            RECT {
+                left: path_action.left - gap - source_width,
+                top: path_top,
+                right: path_action.left - gap,
+                bottom: path_bottom,
+            }
+        } else {
+            RECT { left: path_action.left, top: path_top, right: path_action.left, bottom: path_bottom }
+        };
+        let path_edit = RECT {
+            left: content_left,
+            top: path_top,
+            right: if kind == AddItemKind::Url {
+                source_button.left - gap
+            } else {
+                path_action.left - gap
+            },
+            bottom: path_bottom,
+        };
+        let name_top = y(184);
+        let name_edit = RECT {
+            left: content_left,
+            top: name_top,
+            right: content_right,
+            bottom: name_top + self.px(40),
+        };
+        let color_top = y(266);
+        let swatch_count = ADD_DIALOG_COLORS.len() + 1;
+        let max_swatch = self.px(28);
+        let swatch_gap = self.px(8);
+        let fitted = (content_width - swatch_gap * (swatch_count as i32 - 1)) / swatch_count as i32;
+        let swatch = fitted.clamp(self.px(20), max_swatch);
+        let total_width = swatch * swatch_count as i32 + swatch_gap * (swatch_count as i32 - 1);
+        let swatch_left = content_left + (content_width - total_width).max(0) / 2;
+        let mut color_swatches = Vec::with_capacity(swatch_count);
+        for index in 0..swatch_count {
+            let left = swatch_left + index as i32 * (swatch + swatch_gap);
+            color_swatches.push(RECT {
+                left,
+                top: color_top,
+                right: left + swatch,
+                bottom: color_top + swatch,
+            });
+        }
+        let icon_text_top = y(336);
+        let icon_text_edit = RECT {
+            left: content_left,
+            top: icon_text_top,
+            right: content_right,
+            bottom: icon_text_top + self.px(40),
+        };
+        let slider_top = y(430);
+        let value_width = self.px(72);
+        let slider = RECT {
+            left: content_left,
+            top: slider_top,
+            right: content_right - value_width - gap,
+            bottom: slider_top + self.px(18),
+        };
+        let choice_top = y(476);
+        let choice_bottom = y(552);
+        let tile_gap = self.px(10);
+        let tile_width = (content_width - tile_gap * 2) / 3;
+        let mut choice_tiles = Vec::with_capacity(3);
+        for index in 0..3 {
+            let left = content_left + index as i32 * (tile_width + tile_gap);
+            choice_tiles.push(RECT {
+                left,
+                top: choice_top,
+                right: if index == 2 { content_right } else { left + tile_width },
+                bottom: choice_bottom,
+            });
+        }
+        let footer_line_y = y(588);
+        let button_top = y(600);
+        let button_bottom = y(632);
+        let button_width = self.px(104);
+        let save = RECT {
+            left: content_right - button_width,
+            top: button_top,
+            right: content_right,
+            bottom: button_bottom,
+        };
+        let cancel = RECT {
+            left: save.left - gap - button_width,
+            top: button_top,
+            right: save.left - gap,
+            bottom: button_bottom,
+        };
+        let close_size = self.px(34);
+        let close = RECT {
+            left: panel.right - margin - close_size,
+            top: panel.top + self.px(20),
+            right: panel.right - margin,
+            bottom: panel.top + self.px(20) + close_size,
+        };
+
+        AddDialogLayout {
+            panel,
+            close,
+            path_edit,
+            path_action,
+            source_button,
+            name_edit,
+            color_swatches,
+            icon_text_edit,
+            slider,
+            choice_tiles,
+            cancel,
+            save,
+            divider_y: y(66),
+            path_label_y: y(76),
+            name_label_y: y(160),
+            color_label_y: y(240),
+            icon_text_label_y: y(312),
+            size_label_y: y(396),
+            choice_label_y: y(454),
+            hint_y: y(560),
+            footer_line_y,
+        }
+    }
+
+    fn paint_add_dialog(&mut self, graphics: *mut GpGraphics, client: RECT) {
+        let Some(kind) = self.add_dialog.as_ref().map(|dialog| dialog.kind) else {
+            return;
+        };
+        let layout = self.add_dialog_layout(kind, client);
+        let ui_face = self.ui_face.clone();
+        let dpi = self.dpi;
+        let Some(dialog) = self.add_dialog.as_mut() else {
+            return;
+        };
+        let px = |value: i32| scale_px(value, dpi);
+
+        fill_rect(
+            graphics,
+            client.left,
+            client.top,
+            client.right,
+            client.bottom,
+            argb(0, 15, 23, 42, 118),
+        );
+        let shadow = px(10);
+        fill_round_rect(
+            graphics,
+            layout.panel.left + shadow,
+            layout.panel.top + shadow,
+            layout.panel.right + shadow,
+            layout.panel.bottom + shadow,
+            px(20),
+            argb(20, 15, 23, 42, 255),
+        );
+        fill_round_rect(
+            graphics,
+            layout.panel.left,
+            layout.panel.top,
+            layout.panel.right,
+            layout.panel.bottom,
+            px(18),
+            argb(255, 255, 255, 255),
+        );
+        draw_line(
+            graphics,
+            layout.panel.left + px(1),
+            layout.divider_y,
+            layout.panel.right - px(1),
+            layout.divider_y,
+            argb(255, 226, 232, 240, 255),
+            dpi as f32 / 96.0,
+        );
+
+        let title = format!("添加{}", kind.label());
+        draw_text_cached(
+            graphics,
+            &ui_face,
+            px(22),
+            true,
+            &title,
+            RectF {
+                X: (layout.panel.left + px(28)) as f32,
+                Y: (layout.panel.top + px(15)) as f32,
+                Width: px(230) as f32,
+                Height: px(38) as f32,
+            },
+            argb(255, 15, 23, 42, 255),
+            StringAlignmentNear,
+            StringAlignmentCenter,
+            false,
+        );
+        let badge_width = px(60);
+        let badge = RECT {
+            left: layout.close.left - px(12) - badge_width,
+            top: layout.panel.top + px(23),
+            right: layout.close.left - px(12),
+            bottom: layout.panel.top + px(43),
+        };
+        fill_round_rect(
+            graphics,
+            badge.left,
+            badge.top,
+            badge.right,
+            badge.bottom,
+            px(10),
+            argb(255, 238, 242, 255, 255),
+        );
+        draw_text_cached(
+            graphics,
+            &ui_face,
+            px(11),
+            true,
+            kind.label(),
+            RectF {
+                X: badge.left as f32,
+                Y: badge.top as f32,
+                Width: (badge.right - badge.left) as f32,
+                Height: (badge.bottom - badge.top) as f32,
+            },
+            argb(255, 79, 70, 229, 255),
+            StringAlignmentCenter,
+            StringAlignmentCenter,
+            false,
+        );
+        let close_color = if dialog.hovered == Some(AddDialogTarget::Close) {
+            argb(255, 71, 85, 105, 255)
+        } else {
+            argb(255, 100, 116, 139, 255)
+        };
+        let close_inset = px(10);
+        draw_line(
+            graphics,
+            layout.close.left + close_inset,
+            layout.close.top + close_inset,
+            layout.close.right - close_inset,
+            layout.close.bottom - close_inset,
+            close_color,
+            px(2) as f32,
+        );
+        draw_line(
+            graphics,
+            layout.close.right - close_inset,
+            layout.close.top + close_inset,
+            layout.close.left + close_inset,
+            layout.close.bottom - close_inset,
+            close_color,
+            px(2) as f32,
+        );
+
+        let label_color = argb(255, 51, 65, 85, 255);
+        draw_text_cached(graphics, &ui_face, px(12), true, kind.path_label(),
+            RectF { X: layout.path_edit.left as f32, Y: (layout.path_label_y - px(2)) as f32,
+                Width: (layout.path_edit.right - layout.path_edit.left) as f32, Height: px(20) as f32 },
+            label_color, StringAlignmentNear, StringAlignmentCenter, false);
+        paint_dialog_field(graphics, layout.path_edit, false, dpi);
+        paint_dialog_action(
+            graphics,
+            &ui_face,
+            layout.path_action,
+            kind.path_action(),
+            kind == AddItemKind::Url,
+            dialog.hovered == Some(AddDialogTarget::PathAction),
+            dpi,
+        );
+
+        if kind == AddItemKind::Url {
+            fill_round_rect(graphics, layout.source_button.left, layout.source_button.top,
+                layout.source_button.right, layout.source_button.bottom, px(8), argb(255, 248, 250, 252, 255));
+            stroke_round_rect(graphics, layout.source_button.left, layout.source_button.top,
+                layout.source_button.right, layout.source_button.bottom, px(8), argb(255, 226, 232, 240, 255),
+                dpi as f32 / 96.0);
+            let source_label = if dialog.source_is_google { "Google" } else { "Favicons.page" };
+            draw_text_cached(graphics, &ui_face, px(13), false, source_label,
+                RectF { X: (layout.source_button.left + px(14)) as f32, Y: layout.source_button.top as f32,
+                    Width: (layout.source_button.right - layout.source_button.left - px(38)) as f32,
+                    Height: (layout.source_button.bottom - layout.source_button.top) as f32 },
+                argb(255, 51, 65, 85, 255), StringAlignmentNear, StringAlignmentCenter, false);
+            draw_text_cached(graphics, &ui_face, px(12), false, "⌄",
+                RectF { X: (layout.source_button.right - px(30)) as f32, Y: layout.source_button.top as f32,
+                    Width: px(18) as f32, Height: (layout.source_button.bottom - layout.source_button.top) as f32 },
+                argb(255, 100, 116, 139, 255), StringAlignmentCenter, StringAlignmentCenter, false);
+        }
+
+        draw_text_cached(graphics, &ui_face, px(12), true, "名称",
+            RectF { X: layout.name_edit.left as f32, Y: (layout.name_label_y - px(2)) as f32,
+                Width: (layout.name_edit.right - layout.name_edit.left) as f32, Height: px(20) as f32 },
+            label_color, StringAlignmentNear, StringAlignmentCenter, false);
+        paint_dialog_field(graphics, layout.name_edit, false, dpi);
+
+        draw_text_cached(graphics, &ui_face, px(12), true, "图标背景颜色",
+            RectF { X: layout.path_edit.left as f32, Y: (layout.color_label_y - px(2)) as f32,
+                Width: (layout.name_edit.right - layout.name_edit.left) as f32, Height: px(20) as f32 },
+            label_color, StringAlignmentNear, StringAlignmentCenter, false);
+        for (index, rect) in layout.color_swatches.iter().enumerate() {
+            let selected = if index == 0 {
+                dialog.color.is_none()
+            } else {
+                dialog.color.as_deref().map(|value| value.eq_ignore_ascii_case(ADD_DIALOG_COLORS[index - 1])).unwrap_or(false)
+            };
+            let hovered = dialog.hovered == Some(AddDialogTarget::Color(index));
+            if index == 0 {
+                fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom,
+                    (rect.right - rect.left) / 2, argb(255, 248, 250, 252, 255));
+                stroke_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom,
+                    (rect.right - rect.left) / 2, argb(255, 203, 213, 225, 255), dpi as f32 / 96.0);
+                draw_line(graphics, rect.left + px(8), rect.top + px(8), rect.right - px(8),
+                    rect.bottom - px(8), argb(255, 148, 163, 184, 255), px(1) as f32);
+            } else {
+                fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom,
+                    (rect.right - rect.left) / 2,
+                    parse_hex_argb(ADD_DIALOG_COLORS[index - 1]).unwrap_or(argb(255, 148, 163, 184, 255)));
+            }
+            if selected {
+                stroke_round_rect(graphics, rect.left - px(3), rect.top - px(3), rect.right + px(3),
+                    rect.bottom + px(3), (rect.right - rect.left) / 2 + px(3),
+                    argb(255, 99, 102, 241, 255), 2.0 * dpi as f32 / 96.0);
+            } else if hovered {
+                stroke_round_rect(graphics, rect.left - px(2), rect.top - px(2), rect.right + px(2),
+                    rect.bottom + px(2), (rect.right - rect.left) / 2 + px(2),
+                    argb(150, 148, 163, 184, 255), dpi as f32 / 96.0);
+            }
+        }
+
+        draw_text_cached(graphics, &ui_face, px(12), true, "图标文字（仅用于文字图标）",
+            RectF { X: layout.icon_text_edit.left as f32, Y: (layout.icon_text_label_y - px(2)) as f32,
+                Width: (layout.icon_text_edit.right - layout.icon_text_edit.left) as f32, Height: px(20) as f32 },
+            label_color, StringAlignmentNear, StringAlignmentCenter, false);
+        paint_dialog_field(graphics, layout.icon_text_edit, false, dpi);
+
+        draw_text_cached(graphics, &ui_face, px(12), true, "图标/文字大小",
+            RectF { X: layout.slider.left as f32, Y: (layout.size_label_y - px(2)) as f32,
+                Width: px(220) as f32, Height: px(20) as f32 },
+            label_color, StringAlignmentNear, StringAlignmentCenter, false);
+        let track = RECT { top: layout.slider.top + px(7), bottom: layout.slider.top + px(11), ..layout.slider };
+        fill_round_rect(graphics, track.left, track.top, track.right, track.bottom, px(2), argb(255, 226, 232, 240, 255));
+        let ratio = (dialog.icon_scale.clamp(20, 100) - 20) as f32 / 80.0;
+        let knob_x = layout.slider.left + (ratio * (layout.slider.right - layout.slider.left) as f32) as i32;
+        fill_round_rect(graphics, track.left, track.top, knob_x, track.bottom, px(2), argb(255, 99, 102, 241, 255));
+        fill_round_rect(graphics, knob_x - px(9), layout.slider.top, knob_x + px(9),
+            layout.slider.top + px(18), px(9), argb(255, 99, 102, 241, 255));
+        let value_left = layout.slider.right + px(10);
+        fill_round_rect(graphics, value_left, layout.slider.top - px(3), layout.name_edit.right,
+            layout.slider.bottom + px(3), px(6), argb(255, 248, 250, 252, 255));
+        draw_text_cached(graphics, &ui_face, px(12), true, &format!("{}  %", dialog.icon_scale),
+            RectF { X: value_left as f32, Y: (layout.slider.top - px(3)) as f32,
+                Width: (layout.name_edit.right - value_left) as f32, Height: (layout.slider.bottom - layout.slider.top + px(6)) as f32 },
+            argb(255, 51, 65, 85, 255), StringAlignmentCenter, StringAlignmentCenter, false);
+
+        draw_text_cached(graphics, &ui_face, px(12), true, "选择图标",
+            RectF { X: layout.choice_tiles[0].left as f32, Y: (layout.choice_label_y - px(2)) as f32,
+                Width: (layout.name_edit.right - layout.name_edit.left) as f32, Height: px(20) as f32 },
+            label_color, StringAlignmentNear, StringAlignmentCenter, false);
+        let choice_labels = ["文字图标", kind.auto_icon_label(), "上传/自定义"];
+        let choices = [AddIconChoice::Text, AddIconChoice::Auto, AddIconChoice::Custom];
+        for (index, rect) in layout.choice_tiles.iter().enumerate() {
+            let selected = dialog.icon_choice == choices[index];
+            let hovered = dialog.hovered == Some(AddDialogTarget::IconChoice(index));
+            fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, px(11),
+                if selected { argb(255, 238, 242, 255, 255) } else if hovered { argb(255, 248, 250, 252, 255) } else { argb(255, 250, 251, 253, 255) });
+            if selected {
+                stroke_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, px(11),
+                    argb(255, 99, 102, 241, 255), 1.6 * dpi as f32 / 96.0);
+            }
+            let icon_size = px(34);
+            let icon_left = (rect.left + rect.right - icon_size) / 2;
+            let icon_top = rect.top + px(11);
+            let icon_rect = RECT { left: icon_left, top: icon_top, right: icon_left + icon_size, bottom: icon_top + icon_size };
+            match index {
+                0 => {
+                    fill_round_rect(graphics, icon_rect.left, icon_rect.top, icon_rect.right, icon_rect.bottom,
+                        px(9), argb(255, 59, 130, 246, 255));
+                    draw_text_cached(graphics, &ui_face, px(22), true, "?",
+                        RectF { X: icon_rect.left as f32, Y: icon_rect.top as f32,
+                            Width: icon_size as f32, Height: icon_size as f32 },
+                        argb(255, 255, 255, 255), StringAlignmentCenter, StringAlignmentCenter, false);
+                }
+                1 => {
+                    fill_round_rect(graphics, icon_rect.left, icon_rect.top, icon_rect.right, icon_rect.bottom,
+                        px(9), argb(255, 224, 231, 255, 255));
+                    draw_category_icon(graphics, "globe", icon_rect, argb(255, 99, 102, 241, 255), false, dpi);
+                }
+                _ => {
+                    fill_round_rect(graphics, icon_rect.left, icon_rect.top, icon_rect.right, icon_rect.bottom,
+                        px(9), argb(255, 59, 130, 246, 255));
+                    let cx = (icon_rect.left + icon_rect.right) / 2;
+                    let bottom = icon_rect.bottom - px(8);
+                    draw_line(graphics, cx, icon_rect.top + px(17), cx, bottom, argb(255, 255, 255, 255), px(2) as f32);
+                    draw_line(graphics, cx, icon_rect.top + px(9), cx - px(5), icon_rect.top + px(15), argb(255, 255, 255, 255), px(2) as f32);
+                    draw_line(graphics, cx, icon_rect.top + px(9), cx + px(5), icon_rect.top + px(15), argb(255, 255, 255, 255), px(2) as f32);
+                    draw_line(graphics, cx - px(7), bottom, cx + px(7), bottom, argb(255, 255, 255, 255), px(2) as f32);
+                }
+            }
+            draw_text_cached(graphics, &ui_face, px(12), selected, choice_labels[index],
+                RectF { X: (rect.left + px(4)) as f32, Y: (rect.bottom - px(27)) as f32,
+                    Width: (rect.right - rect.left - px(8)) as f32, Height: px(19) as f32 },
+                if selected { argb(255, 67, 56, 202, 255) } else { argb(255, 100, 116, 139, 255) },
+                StringAlignmentCenter, StringAlignmentCenter, true);
+            if index == 2 && dialog.custom_icon.is_some() {
+                fill_round_rect(graphics, rect.right - px(22), rect.top + px(8), rect.right - px(8),
+                    rect.top + px(22), px(7), argb(255, 34, 197, 94, 255));
+            }
+        }
+
+        let hint = if dialog.error.is_empty() { dialog.hint.as_str() } else { dialog.error.as_str() };
+        draw_text_cached(graphics, &ui_face, px(11), false, hint,
+            RectF { X: layout.path_edit.left as f32, Y: layout.hint_y as f32,
+                Width: (layout.name_edit.right - layout.name_edit.left) as f32, Height: px(20) as f32 },
+            if dialog.error.is_empty() { argb(255, 148, 163, 184, 255) } else { argb(255, 220, 38, 38, 255) },
+            StringAlignmentNear, StringAlignmentCenter, true);
+
+        draw_line(graphics, layout.panel.left + px(28), layout.footer_line_y,
+            layout.panel.right - px(28), layout.footer_line_y, argb(255, 226, 232, 240, 255),
+            dpi as f32 / 96.0);
+        paint_dialog_button(graphics, &ui_face, layout.cancel, "取消", false,
+            dialog.hovered == Some(AddDialogTarget::Cancel), dpi);
+        paint_dialog_button(graphics, &ui_face, layout.save, "保存", true,
+            dialog.hovered == Some(AddDialogTarget::Save), dpi);
+
+        dialog.hits.clear();
+        dialog.hits.push(AddDialogHit { target: AddDialogTarget::Close, rect: layout.close });
+        dialog.hits.push(AddDialogHit { target: AddDialogTarget::PathAction, rect: layout.path_action });
+        if kind == AddItemKind::Url {
+            dialog.hits.push(AddDialogHit { target: AddDialogTarget::Source, rect: layout.source_button });
+        }
+        for (index, rect) in layout.color_swatches.iter().enumerate() {
+            dialog.hits.push(AddDialogHit { target: AddDialogTarget::Color(index), rect: *rect });
+        }
+        dialog.hits.push(AddDialogHit { target: AddDialogTarget::Slider, rect: layout.slider });
+        for (index, rect) in layout.choice_tiles.iter().enumerate() {
+            dialog.hits.push(AddDialogHit { target: AddDialogTarget::IconChoice(index), rect: *rect });
+        }
+        dialog.hits.push(AddDialogHit { target: AddDialogTarget::Cancel, rect: layout.cancel });
+        dialog.hits.push(AddDialogHit { target: AddDialogTarget::Save, rect: layout.save });
+    }
+
+    pub fn add_dialog_active(&self) -> bool {
+        self.add_dialog.is_some()
+    }
+
+    pub fn open_add_dialog(&mut self, kind: AddItemKind) {
+        self.add_dialog = Some(AddDialogState::new(kind));
+    }
+
+    pub fn close_add_dialog(&mut self) {
+        self.add_dialog = None;
+    }
+
+    pub fn add_dialog_edit_rects(&self, client: RECT) -> Option<AddDialogEditRects> {
+        let kind = self.add_dialog.as_ref()?.kind;
+        let layout = self.add_dialog_layout(kind, client);
+        Some(AddDialogEditRects {
+            path: layout.path_edit,
+            name: layout.name_edit,
+            icon_text: layout.icon_text_edit,
+        })
+    }
+
+    pub fn add_dialog_mouse_move(&mut self, x: i32, y: i32, client: RECT) -> bool {
+        let Some(kind) = self.add_dialog.as_ref().map(|dialog| dialog.kind) else {
+            return false;
+        };
+        let layout = self.add_dialog_layout(kind, client);
+        let Some(dialog) = self.add_dialog.as_mut() else {
+            return false;
+        };
+        let hovered = dialog.hits.iter().rev().find(|hit| point_in_rect(x, y, hit.rect))
+            .map(|hit| hit.target);
+        let changed = dialog.hovered != hovered;
+        dialog.hovered = hovered;
+        changed
+    }
+
+    pub fn add_dialog_click(&mut self, x: i32, y: i32, client: RECT) -> Option<AddDialogEvent> {
+        let kind = self.add_dialog.as_ref()?.kind;
+        let layout = self.add_dialog_layout(kind, client);
+        let target = self.add_dialog.as_ref()?.hits.iter().rev()
+            .find(|hit| point_in_rect(x, y, hit.rect)).map(|hit| hit.target)?;
+        let dialog = self.add_dialog.as_mut()?;
+        match target {
+            AddDialogTarget::Close | AddDialogTarget::Cancel => return Some(AddDialogEvent::Close),
+            AddDialogTarget::Save => return Some(AddDialogEvent::Save),
+            AddDialogTarget::PathAction => {
+                return Some(if kind == AddItemKind::Url {
+                    AddDialogEvent::FetchIcon
+                } else {
+                    AddDialogEvent::BrowsePath
+                });
+            }
+            AddDialogTarget::Source => {
+                dialog.source_is_google = !dialog.source_is_google;
+                dialog.hint = if dialog.source_is_google {
+                    "Google 图标在部分网络环境下可能无法访问".to_string()
+                } else {
+                    "Favicons.page 开源、无需 API Key".to_string()
+                };
+                dialog.error.clear();
+            }
+            AddDialogTarget::Color(index) => {
+                dialog.color = if index == 0 { None } else { Some(ADD_DIALOG_COLORS[index - 1].to_string()) };
+                dialog.error.clear();
+            }
+            AddDialogTarget::Slider => {
+                let width = (layout.slider.right - layout.slider.left).max(1);
+                let ratio = ((x - layout.slider.left) as f32 / width as f32).clamp(0.0, 1.0);
+                dialog.icon_scale = (20.0 + ratio * 80.0).round() as i32;
+            }
+            AddDialogTarget::IconChoice(index) => {
+                dialog.icon_choice = match index {
+                    0 => AddIconChoice::Text,
+                    1 => AddIconChoice::Auto,
+                    _ => AddIconChoice::Custom,
+                };
+                dialog.error.clear();
+                if index == 2 {
+                    return Some(AddDialogEvent::PickCustomIcon);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn update_add_dialog_text(&mut self, _path: String, _name: String, _icon_text: String) {
+        if let Some(dialog) = self.add_dialog.as_mut() {
+            dialog.error.clear();
+        }
+    }
+
+    pub fn set_add_dialog_error(&mut self, message: &str) {
+        if let Some(dialog) = self.add_dialog.as_mut() {
+            dialog.error = message.to_string();
+        }
+    }
+
+    pub fn set_add_dialog_hint(&mut self, message: &str) {
+        if let Some(dialog) = self.add_dialog.as_mut() {
+            dialog.hint = message.to_string();
+            dialog.error.clear();
+        }
+    }
+
+    pub fn set_add_dialog_custom_icon(&mut self, path: String) {
+        if let Some(dialog) = self.add_dialog.as_mut() {
+            dialog.custom_icon = Some(path);
+            dialog.icon_choice = AddIconChoice::Custom;
+            dialog.hint = "已选择自定义图标".to_string();
+            dialog.error.clear();
+        }
+    }
+
+    pub fn set_add_dialog_fetched_icon(&mut self, path: String, _name: &str, color: Option<&str>) {
+        if let Some(dialog) = self.add_dialog.as_mut() {
+            dialog.icon_url = Some(path);
+            dialog.icon_choice = AddIconChoice::Auto;
+            dialog.hint = "已获取网站图标并保存到本地".to_string();
+            dialog.error.clear();
+            if let Some(color) = color.map(str::trim).filter(|value| !value.is_empty()) {
+                if parse_hex_argb(color).is_some() {
+                    dialog.color = Some(color.to_string());
+                }
+            }
+        }
+    }
+
+    pub fn add_dialog_data(&self) -> Option<AddDialogData> {
+        let dialog = self.add_dialog.as_ref()?;
+        Some(AddDialogData {
+            kind: dialog.kind,
+            icon_choice: dialog.icon_choice,
+            color: dialog.color.clone(),
+            icon_scale: dialog.icon_scale,
+            icon_url: dialog.icon_url.clone(),
+            custom_icon: dialog.custom_icon.clone(),
+            source_is_google: dialog.source_is_google,
+        })
+    }
+
+    pub fn current_category(&self) -> &str {
+        &self.current_category
+    }
+
+    pub fn dpi(&self) -> u32 {
+        self.dpi
+    }
+
     pub fn mouse_move(&mut self, x: i32, y: i32) -> bool {
+        if self.add_dialog.is_some() { return false; }
         let hovered_item = if y >= self.grid_top && y < self.grid_bottom {
             self.card_hits.iter().rev().find(|hit| point_in_rect(x,y,hit.rect)).map(|hit| hit.item_id.clone())
         } else { None };
@@ -465,6 +1263,7 @@ impl LauncherUi {
     }
 
     pub fn click(&mut self, x: i32, y: i32) -> bool {
+        if self.add_dialog.is_some() { return false; }
         if let Some(category) = self.category_hits.iter().find(|hit| point_in_rect(x,y,hit.rect)).cloned() {
             if category.category_id != self.current_category {
                 self.current_category = category.category_id;
@@ -510,6 +1309,136 @@ impl Drop for LauncherUi {
             if self.gdiplus_token != 0 { GdiplusShutdown(self.gdiplus_token); self.gdiplus_token = 0; }
         }
     }
+}
+
+fn paint_dialog_field(graphics: *mut GpGraphics, rect: RECT, hovered: bool, dpi: u32) {
+    let scale = dpi as f32 / 96.0;
+    fill_round_rect(
+        graphics,
+        rect.left,
+        rect.top,
+        rect.right,
+        rect.bottom,
+        scale_px(8, dpi),
+        argb(255, 248, 250, 252, 255),
+    );
+    stroke_round_rect(
+        graphics,
+        rect.left,
+        rect.top,
+        rect.right,
+        rect.bottom,
+        scale_px(8, dpi),
+        if hovered { argb(255, 191, 219, 254, 255) } else { argb(255, 226, 232, 240, 255) },
+        scale,
+    );
+}
+
+fn paint_dialog_action(
+    graphics: *mut GpGraphics,
+    face: &[u16],
+    rect: RECT,
+    label: &str,
+    primary: bool,
+    hovered: bool,
+    dpi: u32,
+) {
+    let radius = scale_px(8, dpi);
+    let background = if primary {
+        if hovered { argb(255, 224, 231, 255, 255) } else { argb(255, 238, 242, 255, 255) }
+    } else if hovered {
+        argb(255, 241, 245, 249, 255)
+    } else {
+        argb(255, 248, 250, 252, 255)
+    };
+    fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, radius, background);
+    stroke_round_rect(
+        graphics,
+        rect.left,
+        rect.top,
+        rect.right,
+        rect.bottom,
+        radius,
+        if primary { argb(255, 199, 210, 254, 255) } else { argb(255, 226, 232, 240, 255) },
+        dpi as f32 / 96.0,
+    );
+    draw_text_cached(
+        graphics,
+        face,
+        scale_px(13, dpi),
+        true,
+        label,
+        RectF {
+            X: rect.left as f32,
+            Y: rect.top as f32,
+            Width: (rect.right - rect.left) as f32,
+            Height: (rect.bottom - rect.top) as f32,
+        },
+        if primary { argb(255, 67, 56, 202, 255) } else { argb(255, 71, 85, 105, 255) },
+        StringAlignmentCenter,
+        StringAlignmentCenter,
+        false,
+    );
+}
+
+fn paint_dialog_button(
+    graphics: *mut GpGraphics,
+    face: &[u16],
+    rect: RECT,
+    label: &str,
+    primary: bool,
+    hovered: bool,
+    dpi: u32,
+) {
+    let radius = scale_px(9, dpi);
+    if primary {
+        fill_round_rect(
+            graphics,
+            rect.left,
+            rect.top,
+            rect.right,
+            rect.bottom,
+            radius,
+            if hovered { argb(255, 79, 70, 229, 255) } else { argb(255, 99, 102, 241, 255) },
+        );
+    } else {
+        fill_round_rect(
+            graphics,
+            rect.left,
+            rect.top,
+            rect.right,
+            rect.bottom,
+            radius,
+            if hovered { argb(255, 248, 250, 252, 255) } else { argb(255, 255, 255, 255) },
+        );
+        stroke_round_rect(
+            graphics,
+            rect.left,
+            rect.top,
+            rect.right,
+            rect.bottom,
+            radius,
+            argb(255, 203, 213, 225, 255),
+            dpi as f32 / 96.0,
+        );
+    }
+    draw_text_cached(
+        graphics,
+        face,
+        scale_px(13, dpi),
+        true,
+        label,
+        RectF {
+            X: rect.left as f32,
+            Y: rect.top as f32,
+            Width: (rect.right - rect.left) as f32,
+            Height: (rect.bottom - rect.top) as f32,
+        },
+        if primary { argb(255, 255, 255, 255) } else { argb(255, 51, 65, 85, 255) },
+        StringAlignmentCenter,
+        StringAlignmentCenter,
+        false,
+    );
 }
 
 fn visible_items<'a>(library: &'a Library, category: &str) -> Vec<&'a Item> {

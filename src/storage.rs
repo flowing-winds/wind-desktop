@@ -249,6 +249,27 @@ impl AppData {
     }
 }
 
+pub fn import_icon(source: &Path, paths: &StoragePaths) -> Result<String, String> {
+    if !source.is_file() {
+        return Err("请选择有效的图标文件".to_string());
+    }
+    let file_name = source
+        .file_name()
+        .ok_or_else(|| "图标文件缺少文件名".to_string())?;
+    let destination = unique_destination(&paths.icons_dir, file_name);
+    fs::copy(source, &destination).map_err(|error| {
+        format!(
+            "复制图标到资源目录失败 {}: {error}",
+            destination.display()
+        )
+    })?;
+    let stored_name = destination
+        .file_name()
+        .and_then(|value| value.to_str())
+        .ok_or_else(|| "图标文件名不是有效 Unicode".to_string())?;
+    Ok(format!("icons/{stored_name}"))
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct LegacyState {
