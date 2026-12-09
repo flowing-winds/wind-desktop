@@ -3,9 +3,12 @@ use std::ffi::c_void;
 use std::path::Path;
 use std::ptr::{null, null_mut};
 
-use windows_sys::Win32::Graphics::Gdi::DeleteObject;
+use windows_sys::Win32::Graphics::Gdi::{
+    DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER,
+    BI_RGB, DIB_RGB_COLORS,
+};
 use windows_sys::Win32::Graphics::GdiPlus::{
-    GdipCreateBitmapFromHBITMAP, GdipCreateBitmapFromHICON, GdipDisposeImage, GdipGetImageHeight,
+    GdipCreateBitmapFromHICON, GdipCreateBitmapFromScan0, GdipDisposeImage, GdipGetImageHeight,
     GdipGetImageWidth, GpBitmap, GpImage,
 };
 
@@ -13,6 +16,7 @@ use crate::models::Item;
 
 const ICON_PIXELS: i32 = 128;
 const CACHE_LIMIT: usize = 128;
+const PIXEL_FORMAT_32BPP_PARGB: i32 = 0x000E_200B;
 const SIIGBF_ICONONLY: u32 = 0x4;
 const SHGFI_ICON: u32 = 0x0000_0100;
 const SHGFI_USEFILEATTRIBUTES: u32 = 0x0000_0010;
@@ -87,10 +91,37 @@ struct CachedIcon {
     image: *mut GpImage,
     width: i32,
     height: i32,
+    _pixels: Option<Vec<u8>>,
 }
 
 impl CachedIcon {
     fn from_image(image: *mut GpImage) -> Option<Self> {
+        Self::from_image_with_pixels(image, None)
+    }
+
+    fn from_scan0(width: i32, height: i32, pixels: Vec<u8>) -> Option<Self> {
+        if width <= 0 || height <= 0 {
+            return None;
+        }
+        let stride = width.checked_mul(4)?;
+        let mut image: *mut GpBitmap = null_mut();
+        let result = unsafe {
+            GdipCreateBitmapFromScan0(
+                width,
+                height,
+                stride,
+                PIXEL_FORMAT_32BPP_PARGB,
+                pixels.as_ptr(),
+                &mut image,
+            )
+        };
+        if result != 0 {
+            return None;
+        }
+        Self::from_image_with_pixels(image as *mut GpImage, Some(pixels))
+    }
+
+    fn from_image_with_pixels(image: *mut GpImage, pixels: Option<Vec<u8>>) -> Option<Self> {
         if image.is_null() {
             return None;
         }
@@ -108,6 +139,7 @@ impl CachedIcon {
             image,
             width: width.min(i32::MAX as u32) as i32,
             height: height.min(i32::MAX as u32) as i32,
+            _pixels: pixels,
         })
     }
 
@@ -246,13 +278,111 @@ unsafe fn release_shell_item(shell_item: *mut c_void) {
 }
 
 fn bitmap_to_icon(bitmap: HBitmap) -> Option<CachedIcon> {
-    let mut image: *mut GpBitmap = null_mut();
-    let result = unsafe { GdipCreateBitmapFromHBITMAP(bitmap, null_mut(), &mut image) };
+    let pixels = read_bitmap_pixels(bitmap);
     unsafe { DeleteObject(bitmap) };
-    if result != 0 {
+    let (width, height, pixels) = pixels?;
+    CachedIcon::from_scan0(width, height, pixels)
+}
+
+fn read_bitmap_pixels(bitmap: HBitmap) -> Option<(i32, i32, Vec<u8>)> {
+    let mut description: BITMAP = unsafe { std::mem::zeroed() };
+    let result = unsafe {
+        GetObjectW(
+            bitmap,
+            std::mem::size_of::<BITMAP>() as i32,
+            &mut description as *mut BITMAP as *mut c_void,
+        )
+    };
+    if result == 0 || description.bmWidth <= 0 || description.bmHeight <= 0 {
         return None;
     }
-    CachedIcon::from_image(image as *mut GpImage)
+
+    let width = description.bmWidth;
+    let height = description.bmHeight;
+    let stride = width.checked_mul(4)?;
+    let pixel_len = stride.checked_mul(height)? as usize;
+    let mut pixels = vec![0u8; pixel_len];
+
+    let mut info: BITMAPINFO = unsafe { std::mem::zeroed() };
+    info.bmiHeader = BITMAPINFOHEADER {
+        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+        biWidth: width,
+        biHeight: height,
+        biPlanes: 1,
+        biBitCount: 32,
+        biCompression: BI_RGB,
+        biSizeImage: pixel_len as u32,
+        biXPelsPerMeter: 0,
+        biYPelsPerMeter: 0,
+        biClrUsed: 0,
+        biClrImportant: 0,
+    };
+
+    let hdc = unsafe { GetDC(null_mut()) };
+    if hdc.is_null() {
+        return None;
+    }
+    let copied = unsafe {
+        GetDIBits(
+            hdc,
+            bitmap,
+            0,
+            height as u32,
+            pixels.as_mut_ptr() as *mut c_void,
+            &mut info,
+            DIB_RGB_COLORS,
+        )
+    };
+    unsafe { ReleaseDC(null_mut(), hdc) };
+    if copied == 0 {
+        return None;
+    }
+
+    flip_rows(&mut pixels, stride as usize, height as usize);
+    let mut has_visible = false;
+    let mut has_transparency = false;
+    for pixel in pixels.chunks_exact(4) {
+        if pixel[3] > 0 {
+            has_visible = true;
+        }
+        if pixel[3] < 250 {
+            has_transparency = true;
+        }
+    }
+    if !has_visible || !has_transparency {
+        return None;
+    }
+
+    premultiply_straight_alpha(&mut pixels);
+    Some((width, height, pixels))
+}
+
+fn flip_rows(pixels: &mut [u8], stride: usize, height: usize) {
+    for row in 0..height / 2 {
+        let top = row * stride;
+        let bottom = (height - 1 - row) * stride;
+        let (head, tail) = pixels.split_at_mut(bottom);
+        head[top..top + stride].swap_with_slice(&mut tail[..stride]);
+    }
+}
+
+fn premultiply_straight_alpha(pixels: &mut [u8]) {
+    let straight_alpha = pixels.chunks_exact(4).any(|pixel| {
+        let alpha = pixel[3] as u32;
+        alpha > 0
+            && alpha < 255
+            && (pixel[0] as u32 > alpha || pixel[1] as u32 > alpha || pixel[2] as u32 > alpha)
+    });
+    if !straight_alpha {
+        return;
+    }
+
+    for pixel in pixels.chunks_exact_mut(4) {
+        let alpha = pixel[3] as u32;
+        pixel[0] = ((pixel[0] as u32 * alpha + 127) / 255) as u8;
+        pixel[1] = ((pixel[1] as u32 * alpha + 127) / 255) as u8;
+        pixel[2] = ((pixel[2] as u32 * alpha + 127) / 255) as u8;
+    }
 }
 
 fn fallback_file_icon(path: &str, is_dir: bool) -> Option<CachedIcon> {
@@ -314,6 +444,27 @@ mod tests {
             ..Item::default()
         };
         assert_eq!(icon_cache_key(&item), r"file:c:\apps\test.exe");
+    }
+
+    #[test]
+    fn straight_alpha_is_premultiplied() {
+        let mut pixels = [255u8, 128, 64, 128];
+        premultiply_straight_alpha(&mut pixels);
+        assert_eq!(pixels, [128, 64, 32, 128]);
+    }
+
+    #[test]
+    fn premultiplied_alpha_is_unchanged() {
+        let mut pixels = [128u8, 64, 32, 128];
+        premultiply_straight_alpha(&mut pixels);
+        assert_eq!(pixels, [128, 64, 32, 128]);
+    }
+
+    #[test]
+    fn bottom_up_rows_are_flipped() {
+        let mut pixels = [1u8, 2, 3, 4, 5, 6, 7, 8];
+        flip_rows(&mut pixels, 4, 2);
+        assert_eq!(pixels, [5, 6, 7, 8, 1, 2, 3, 4]);
     }
 
     #[test]
