@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod models;
+mod shell_icons;
 mod storage;
 mod ui;
 
@@ -17,6 +18,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
     EndPaint, InvalidateRect, SelectObject, PAINTSTRUCT, SRCCOPY,
 };
+use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -51,6 +53,23 @@ const WM_TRAYICON: u32 = WM_APP + 1;
 const WM_SHOW_INSTANCE: u32 = WM_APP + 2;
 const ID_TRAY_TOGGLE: usize = 1001;
 const ID_TRAY_EXIT: usize = 1002;
+
+struct ComApartment(bool);
+
+impl ComApartment {
+    fn init() -> Self {
+        let result = unsafe { CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) };
+        Self(result >= 0)
+    }
+}
+
+impl Drop for ComApartment {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { CoUninitialize() };
+        }
+    }
+}
 
 struct OwnedHandle(HANDLE);
 
@@ -447,6 +466,8 @@ fn run() -> Result<(), String> {
         if instance.is_null() {
             return Err("GetModuleHandleW failed".into());
         }
+
+        let _com = ComApartment::init();
 
         let class_name = wide(WINDOW_CLASS);
         let mutex_name = wide(MUTEX_NAME);

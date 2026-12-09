@@ -27,6 +27,7 @@ use windows_sys::Win32::Graphics::GdiPlus::{
 };
 
 use crate::models::{Item, Library, Theme};
+use crate::shell_icons::{ShellIcon, ShellIconCache};
 use crate::storage::AppData;
 
 const SIDEBAR_WIDTH: i32 = 112;
@@ -349,21 +350,29 @@ impl LauncherUi {
 
             if selected {
                 fill_round_rect(graphics, tile.left-5, tile.top-5, tile.right+5, tile.bottom+5,
-                    radius+5, argb(99,102,241,70));
+                    radius+5, argb(99,102,241,46));
                 stroke_round_rect(graphics, tile.left-3, tile.top-3, tile.right+3, tile.bottom+3,
                     radius+3, argb(129,140,248,255), 2.0);
+            } else if hovered {
+                fill_round_rect(graphics, tile.left, tile.top, tile.right, tile.bottom,
+                    radius, argb(255,255,255,20));
             }
-            fill_round_rect(graphics, tile.left, tile.top+3, tile.right, tile.bottom+3, radius, argb(0,0,0,70));
-            fill_round_rect(graphics, tile.left, tile.top, tile.right, tile.bottom, radius, item_tile_color(item));
 
-            let letter = item.icon_text.as_deref()
-                .or_else(|| item.name.chars().next().map(|_| item.name.as_str()))
-                .unwrap_or("?").chars().next().unwrap_or('?').to_uppercase().to_string();
-            let letter_size = ((tile_size as f32 * 0.7) as i32).max(10);
-            draw_text_cached(graphics, &self.text_face, letter_size, true, &letter,
-                RectF { X: tile.left as f32, Y: tile.top as f32,
-                    Width: (tile.right-tile.left) as f32, Height: (tile.bottom-tile.top) as f32 },
-                argb(255,255,255,255), StringAlignmentCenter, StringAlignmentCenter, false);
+            if let Some(icon) = self.shell_icons.icon_for(item) {
+                draw_shell_icon(graphics, icon, tile, item.icon_scale);
+            } else {
+                fill_round_rect(graphics, tile.left, tile.top+3, tile.right, tile.bottom+3, radius, argb(0,0,0,70));
+                fill_round_rect(graphics, tile.left, tile.top, tile.right, tile.bottom, radius, item_tile_color(item));
+
+                let letter = item.icon_text.as_deref()
+                    .or_else(|| item.name.chars().next().map(|_| item.name.as_str()))
+                    .unwrap_or("?").chars().next().unwrap_or('?').to_uppercase().to_string();
+                let letter_size = ((tile_size as f32 * 0.7) as i32).max(10);
+                draw_text_cached(graphics, &self.text_face, letter_size, true, &letter,
+                    RectF { X: tile.left as f32, Y: tile.top as f32,
+                        Width: (tile.right-tile.left) as f32, Height: (tile.bottom-tile.top) as f32 },
+                    argb(255,255,255,255), StringAlignmentCenter, StringAlignmentCenter, false);
+            }
 
             if show_name {
                 draw_text_cached(graphics, &self.text_face, name_size, true, &item.name,
@@ -450,6 +459,7 @@ impl LauncherUi {
 
 impl Drop for LauncherUi {
     fn drop(&mut self) {
+        self.shell_icons.clear();
         unsafe {
             if !self.background_image.is_null() { GdipDisposeImage(self.background_image); self.background_image = null_mut(); }
             if self.gdiplus_token != 0 { GdiplusShutdown(self.gdiplus_token); self.gdiplus_token = 0; }
@@ -507,6 +517,25 @@ fn fill_rect(graphics: *mut GpGraphics, left: i32, top: i32, right: i32, bottom:
         if brush.is_null() { return; }
         GdipFillRectangleI(graphics, brush as *mut GpBrush, left, top, right-left, bottom-top);
         GdipDeleteBrush(brush as *mut GpBrush);
+    }
+}
+
+fn draw_shell_icon(graphics: *mut GpGraphics, icon: ShellIcon, tile: RECT, scale_percent: i32) {
+    if icon.image.is_null() || icon.width <= 0 || icon.height <= 0 {
+        return;
+    }
+    let tile_width = (tile.right - tile.left).max(1);
+    let tile_height = (tile.bottom - tile.top).max(1);
+    let available = (tile_width.min(tile_height) as f32 * scale_percent.clamp(20, 100) as f32 / 100.0)
+        .round() as i32;
+    let available = available.clamp(1, tile_width.min(tile_height));
+    let ratio = available as f32 / icon.width.max(icon.height) as f32;
+    let width = (icon.width as f32 * ratio).round().max(1.0) as i32;
+    let height = (icon.height as f32 * ratio).round().max(1.0) as i32;
+    let left = tile.left + (tile_width - width) / 2;
+    let top = tile.top + (tile_height - height) / 2;
+    unsafe {
+        GdipDrawImageRectI(graphics, icon.image, left, top, width, height);
     }
 }
 
