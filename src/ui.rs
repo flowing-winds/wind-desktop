@@ -1992,7 +1992,8 @@ fn draw_item_letter(graphics: *mut GpGraphics, face: &[u16], rect: RECT, text: &
 fn item_tile_color(item: &Item) -> u32 {
     if let Some(color) = item.color.as_deref().and_then(parse_hex_argb) { return color; }
     let mut value = 0i64;
-    for ch in item.id.chars().chain(item.name.chars()) {
+    let seed = if item.id.is_empty() { item.name.as_str() } else { item.id.as_str() };
+    for ch in seed.chars() {
         value = (ch as i64).wrapping_add((value << 5).wrapping_sub(value));
     }
     hsl_to_argb((value.abs() % 360) as f32, 178.0/255.0, 128.0/255.0)
@@ -2031,4 +2032,18 @@ fn rect_intersects(left:RECT,right:RECT)->bool { left.left<right.right && left.r
 fn intersect_rect(left:RECT,right:RECT)->Option<RECT> {
     if !rect_intersects(left,right) { return None; }
     Some(RECT { left:left.left.max(right.left), top:left.top.max(right.top), right:left.right.min(right.right), bottom:left.bottom.min(right.bottom) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::item_tile_color;
+    use crate::models::Item;
+
+    #[test]
+    fn generated_tile_color_is_stable_when_name_changes() {
+        let mut item = Item { id: "stable-id".to_string(), ..Item::default() };
+        let before = item_tile_color(&item);
+        item.name = "renamed".to_string();
+        assert_eq!(item_tile_color(&item), before);
+    }
 }

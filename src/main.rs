@@ -41,7 +41,7 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
-    DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect, GetCursorPos, GetMessageW,
+    DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect, GetCursorPos, GetMessageW, KillTimer,
     GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsWindowVisible,
     LoadCursorW, LoadIconW, MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW,
     RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowTextW,
@@ -51,7 +51,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     TPM_RETURNCMD, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_ERASEBKGND, WM_HOTKEY,
     WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
     WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SETFONT, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD,
-    WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
+    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
 };
 
 type SubclassProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM, usize, usize) -> LRESULT;
@@ -100,6 +100,8 @@ extern "system" {
 }
 
 const TIMER_ID: usize = 1;
+const PREVIEW_TIMER_ID: usize = 2;
+const PREVIEW_REDRAW_DELAY_MS: u32 = 120;
 const HOTKEY_ID: i32 = 1;
 const TRAY_ICON_ID: u32 = 1;
 const WINDOW_CLASS: &str = "WindDesktop.Rust.Window";
@@ -307,7 +309,7 @@ unsafe fn create_dialog_edit(
 ) -> HWND {
     let class = wide("EDIT");
     let empty = wide("");
-    let mut style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL;
+    let mut style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPSIBLINGS | ES_AUTOHSCROLL;
     if centered {
         style |= 0x0001;
     }
@@ -500,6 +502,7 @@ unsafe fn open_item_dialog_window(
     if state.is_null() {
         return;
     }
+    KillTimer((*state).hwnd, PREVIEW_TIMER_ID);
     (*state).dialog_controls = None;
     let dpi = (*state).ui.dpi();
     let Some(controls) = AddDialogControls::create((*state).hwnd, dpi) else {
@@ -543,6 +546,7 @@ unsafe fn close_add_dialog_window(state: *mut AppState) {
         return;
     }
     (*state).dialog_controls = None;
+    KillTimer((*state).hwnd, PREVIEW_TIMER_ID);
     (*state).ui.close_add_dialog();
     SetFocus((*state).hwnd);
     InvalidateRect((*state).hwnd, null(), 0);
@@ -1140,17 +1144,21 @@ unsafe extern "system" fn window_proc(
                 }
                 if let Some(buffer) = (*state).back_buffer.as_ref() {
                     (*state).ui.paint(buffer.hdc, client, &(*state).app_data);
-                    BitBlt(
-                        hdc,
-                        0,
-                        0,
-                        width,
-                        height,
-                        buffer.hdc,
-                        0,
-                        0,
-                        SRCCOPY,
-                    );
+                    let dirty_width = paint.rcPaint.right - paint.rcPaint.left;
+                    let dirty_height = paint.rcPaint.bottom - paint.rcPaint.top;
+                    if dirty_width > 0 && dirty_height > 0 {
+                        BitBlt(
+                            hdc,
+                            paint.rcPaint.left,
+                            paint.rcPaint.top,
+                            dirty_width,
+                            dirty_height,
+                            buffer.hdc,
+                            paint.rcPaint.left,
+                            paint.rcPaint.top,
+                            SRCCOPY,
+                        );
+                    }
                 } else {
                     (*state).ui.paint(hdc, client, &(*state).app_data);
                 }
@@ -1178,7 +1186,9 @@ unsafe extern "system" fn window_proc(
                     && matches!(id, EDIT_PATH_ID | EDIT_NAME_ID | EDIT_ICON_TEXT_ID)
                 {
                     sync_dialog_texts(state);
-                    InvalidateRect(hwnd, null(), 0);
+                    if SetTimer(hwnd, PREVIEW_TIMER_ID, PREVIEW_REDRAW_DELAY_MS, None) == 0 {
+                        InvalidateRect(hwnd, null(), 0);
+                    }
                 }
             }
             0
@@ -1188,6 +1198,13 @@ unsafe extern "system" fn window_proc(
                 && IsWindowVisible(hwnd) != 0
                 && (*state).ui.clock_minute_changed()
             {
+                InvalidateRect(hwnd, null(), 0);
+            }
+            0
+        }
+        WM_TIMER if wparam == PREVIEW_TIMER_ID => {
+            KillTimer(hwnd, PREVIEW_TIMER_ID);
+            if !state.is_null() && (*state).ui.add_dialog_active() {
                 InvalidateRect(hwnd, null(), 0);
             }
             0
@@ -1460,7 +1477,7 @@ fn run() -> Result<(), String> {
             0,
             class_name.as_ptr(),
             title.as_ptr(),
-            WS_OVERLAPPEDWINDOW,
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             x,
             y,
             width,
