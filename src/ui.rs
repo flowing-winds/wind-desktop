@@ -754,9 +754,6 @@ impl LauncherUi {
                 stroke_round_rect(graphics, tile.left-self.px(3), tile.top-self.px(3),
                     tile.right+self.px(3), tile.bottom+self.px(3), radius+self.px(3),
                     argb(129,140,248,255), 2.0 * self.dpi as f32 / 96.0);
-            } else if hover > 0.0 {
-                fill_round_rect(graphics, tile.left, tile.top, tile.right, tile.bottom,
-                    radius, argb(255,255,255,(20.0 * hover).round() as u8));
             }
 
             let icon_background = item.color.as_deref().and_then(parse_hex_argb);
