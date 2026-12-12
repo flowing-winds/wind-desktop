@@ -30,7 +30,8 @@ use windows_sys::Win32::UI::HiDpi::{
     GetDpiForSystem, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, SetFocus, UnregisterHotKey, MOD_ALT, MOD_NOREPEAT, VK_ESCAPE, VK_Q, VK_RETURN,
+    RegisterHotKey, SetFocus, TrackMouseEvent, UnregisterHotKey, TRACKMOUSEEVENT, TME_LEAVE,
+    MOD_ALT, MOD_NOREPEAT, VK_ESCAPE, VK_Q, VK_RETURN,
 };
 use windows_sys::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OPENFILENAMEW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST,
@@ -49,7 +50,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWLP_USERDATA, IDC_ARROW, IDI_APPLICATION, MB_ICONERROR, MB_OK, MF_SEPARATOR, MF_STRING, MSG,
     SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RIGHTBUTTON,
     TPM_RETURNCMD, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_ERASEBKGND, WM_HOTKEY,
-    WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSELEAVE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
     WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SETFONT, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD,
     WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
 };
@@ -101,7 +102,9 @@ extern "system" {
 
 const TIMER_ID: usize = 1;
 const PREVIEW_TIMER_ID: usize = 2;
-const PREVIEW_REDRAW_DELAY_MS: u32 = 120;
+const HOVER_TIMER_ID: usize = 3;
+const PREVIEW_REDRAW_DELAY_MS: u32 = 32;
+const HOVER_FRAME_MS: u32 = 16;
 const HOTKEY_ID: i32 = 1;
 const TRAY_ICON_ID: u32 = 1;
 const WINDOW_CLASS: &str = "WindDesktop.Rust.Window";
@@ -125,6 +128,7 @@ const EDIT_PATH_ID: usize = 3001;
 const EDIT_NAME_ID: usize = 3002;
 const EDIT_ICON_TEXT_ID: usize = 3003;
 const EN_CHANGE: u16 = 0x0300;
+const EN_KILLFOCUS: u16 = 0x0200;
 const ES_AUTOHSCROLL: u32 = 0x0080;
 const BIF_RETURNONLYFSDIRS: u32 = 0x0000_0001;
 const BIF_NEWDIALOGSTYLE: u32 = 0x0000_0040;
@@ -169,6 +173,9 @@ struct AppState {
     app_data: storage::AppData,
     ui: ui::LauncherUi,
     back_buffer: Option<BackBuffer>,
+    scene_buffer: Option<BackBuffer>,
+    scene_dirty: bool,
+    hover_timer_running: bool,
     dialog_controls: Option<AddDialogControls>,
 }
 
@@ -368,6 +375,8 @@ fn wide(value: &str) -> Vec<u16> {
 }
 
 unsafe fn show_window(hwnd: HWND) {
+    let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState;
+    if !state.is_null() { (*state).ui.prepare_add_dialog_icon(&(*state).app_data); }
     ShowWindow(hwnd, SW_SHOW);
     SetForegroundWindow(hwnd);
     SetFocus(hwnd);
@@ -377,6 +386,11 @@ unsafe fn hide_window(hwnd: HWND) {
     let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState;
     if !state.is_null() {
         (*state).back_buffer = None;
+        (*state).scene_buffer = None;
+        (*state).scene_dirty = true;
+        KillTimer(hwnd, HOVER_TIMER_ID);
+        KillTimer(hwnd, PREVIEW_TIMER_ID);
+        (*state).hover_timer_running = false;
         (*state).ui.release_resources();
     }
     ShowWindow(hwnd, SW_HIDE);
@@ -481,6 +495,35 @@ unsafe fn dialog_client_rect(hwnd: HWND) -> RECT {
     client
 }
 
+unsafe fn invalidate_window(hwnd: HWND) {
+    let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState;
+    if !state.is_null() && !(*state).ui.add_dialog_active() {
+        (*state).scene_dirty = true;
+    }
+    InvalidateRect(hwnd, null(), 0);
+}
+
+unsafe fn invalidate_dialog_preview(state: *mut AppState) {
+    let hwnd = (*state).hwnd;
+    if let Some(rect) = (*state).ui.add_dialog_preview_rect(dialog_client_rect(hwnd)) {
+        InvalidateRect(hwnd, &rect, 0);
+    }
+}
+
+unsafe fn schedule_hover_frame(state: *mut AppState) {
+    for rect in (*state).ui.hover_dirty_rects() {
+        InvalidateRect((*state).hwnd, &rect, 0);
+    }
+    if (*state).ui.hover_animation_active() {
+        if !(*state).hover_timer_running {
+            (*state).hover_timer_running = SetTimer((*state).hwnd, HOVER_TIMER_ID, HOVER_FRAME_MS, None) != 0;
+        }
+    } else if (*state).hover_timer_running {
+        KillTimer((*state).hwnd, HOVER_TIMER_ID);
+        (*state).hover_timer_running = false;
+    }
+}
+
 unsafe fn sync_dialog_control_positions(state: *mut AppState) {
     if state.is_null() {
         return;
@@ -503,7 +546,10 @@ unsafe fn open_item_dialog_window(
         return;
     }
     KillTimer((*state).hwnd, PREVIEW_TIMER_ID);
-    (*state).dialog_controls = None;
+    KillTimer((*state).hwnd, HOVER_TIMER_ID);
+    (*state).hover_timer_running = false;
+    (*state).scene_dirty = true;
+    drop((*state).dialog_controls.take());
     let dpi = (*state).ui.dpi();
     let Some(controls) = AddDialogControls::create((*state).hwnd, dpi) else {
         show_error(
@@ -527,10 +573,11 @@ unsafe fn open_item_dialog_window(
     (*state).dialog_controls = Some(controls);
     sync_dialog_texts(state);
     sync_dialog_control_positions(state);
+    (*state).ui.prepare_add_dialog_icon(&(*state).app_data);
     if let Some(controls) = (*state).dialog_controls.as_ref() {
         SetFocus(controls.path);
     }
-    InvalidateRect((*state).hwnd, null(), 0);
+    invalidate_window((*state).hwnd);
 }
 
 unsafe fn open_add_dialog_window(state: *mut AppState, kind: ui::AddItemKind) {
@@ -545,11 +592,12 @@ unsafe fn close_add_dialog_window(state: *mut AppState) {
     if state.is_null() {
         return;
     }
-    (*state).dialog_controls = None;
+    let controls = (*state).dialog_controls.take();
     KillTimer((*state).hwnd, PREVIEW_TIMER_ID);
     (*state).ui.close_add_dialog();
+    drop(controls);
     SetFocus((*state).hwnd);
-    InvalidateRect((*state).hwnd, null(), 0);
+    invalidate_window((*state).hwnd);
 }
 
 unsafe fn show_launcher_menu(state: *mut AppState) {
@@ -712,7 +760,7 @@ unsafe fn delete_item(state: *mut AppState, item_id: &str, confirm: bool) -> boo
         return false;
     }
     (*state).ui.remove_item(item_id);
-    InvalidateRect((*state).hwnd, null(), 0);
+    invalidate_window((*state).hwnd);
     true
 }
 
@@ -823,7 +871,8 @@ unsafe fn apply_dialog_path(state: *mut AppState, path: &str) {
         ui::AddItemKind::Folder => "已选择文件夹，可以继续调整图标样式",
         ui::AddItemKind::Url => "网址已填写，点击获取图标",
     });
-    InvalidateRect((*state).hwnd, null(), 0);
+    (*state).ui.prepare_add_dialog_icon(&(*state).app_data);
+    invalidate_window((*state).hwnd);
 }
 
 unsafe fn pick_file(hwnd: HWND, title: &str, filter: &str) -> Option<String> {
@@ -879,7 +928,7 @@ unsafe fn fetch_dialog_icon(state: *mut AppState) {
         Ok(path) => path,
         Err(error) => {
             (*state).ui.set_add_dialog_error(&error);
-            InvalidateRect((*state).hwnd, null(), 0);
+            invalidate_window((*state).hwnd);
             return;
         }
     };
@@ -889,7 +938,7 @@ unsafe fn fetch_dialog_icon(state: *mut AppState) {
     (*state).ui.update_add_dialog_text(path.clone(), name.clone(), icon_text.clone());
     let source_label = data.source.label();
     (*state).ui.set_add_dialog_hint(&format!("正在通过 {} 获取图标…", source_label));
-    InvalidateRect((*state).hwnd, null(), 0);
+    invalidate_window((*state).hwnd);
 
     match web_icons::fetch_website_icon(&(*state).app_data.paths, &path, data.source) {
         Ok(icon) => {
@@ -908,7 +957,8 @@ unsafe fn fetch_dialog_icon(state: *mut AppState) {
             (*state).ui.set_add_dialog_error(&format!("获取失败：{error}"));
         }
     }
-    InvalidateRect((*state).hwnd, null(), 0);
+    (*state).ui.prepare_add_dialog_icon(&(*state).app_data);
+    invalidate_window((*state).hwnd);
 }
 
 unsafe fn pick_custom_dialog_icon(state: *mut AppState) {
@@ -920,7 +970,8 @@ unsafe fn pick_custom_dialog_icon(state: *mut AppState) {
         Ok(relative) => (*state).ui.set_add_dialog_custom_icon(relative),
         Err(error) => (*state).ui.set_add_dialog_error(&error),
     }
-    InvalidateRect((*state).hwnd, null(), 0);
+    (*state).ui.prepare_add_dialog_icon(&(*state).app_data);
+    invalidate_window((*state).hwnd);
 }
 
 unsafe fn show_icon_source_menu(state: *mut AppState, anchor: RECT) {
@@ -954,7 +1005,7 @@ unsafe fn show_icon_source_menu(state: *mut AppState, anchor: RECT) {
         .and_then(|index| web_icons::WebIconSource::ALL.get(index).copied())
     {
         (*state).ui.set_add_dialog_source(source);
-        InvalidateRect(hwnd, null(), 0);
+        invalidate_window(hwnd);
     }
 }
 
@@ -979,7 +1030,7 @@ unsafe fn save_dialog_item(state: *mut AppState) -> bool {
         } else {
             "请选择文件或文件夹"
         });
-        InvalidateRect((*state).hwnd, null(), 0);
+        invalidate_window((*state).hwnd);
         return false;
     }
 
@@ -988,7 +1039,7 @@ unsafe fn save_dialog_item(state: *mut AppState) -> bool {
             Ok(normalized) => path = normalized,
             Err(error) => {
                 (*state).ui.set_add_dialog_error(&error);
-                InvalidateRect((*state).hwnd, null(), 0);
+                invalidate_window((*state).hwnd);
                 return false;
             }
         }
@@ -1001,7 +1052,7 @@ unsafe fn save_dialog_item(state: *mut AppState) -> bool {
             } else {
                 "文件不存在，请重新选择"
             });
-            InvalidateRect((*state).hwnd, null(), 0);
+            invalidate_window((*state).hwnd);
             return false;
         }
     }
@@ -1010,7 +1061,7 @@ unsafe fn save_dialog_item(state: *mut AppState) -> bool {
     }
     if name.is_empty() {
         (*state).ui.set_add_dialog_error("请填写名称");
-        InvalidateRect((*state).hwnd, null(), 0);
+        invalidate_window((*state).hwnd);
         return false;
     }
     if let Some(controls) = (*state).dialog_controls.as_ref() {
@@ -1053,7 +1104,7 @@ unsafe fn save_dialog_item(state: *mut AppState) -> bool {
             .find(|existing| existing.id == item_id)
         else {
             (*state).ui.set_add_dialog_error("要编辑的项目已不存在");
-            InvalidateRect((*state).hwnd, null(), 0);
+            invalidate_window((*state).hwnd);
             return false;
         };
         *existing = item;
@@ -1067,7 +1118,7 @@ unsafe fn save_dialog_item(state: *mut AppState) -> bool {
     if let Err(error) = (*state).app_data.save_library() {
         (*state).app_data.library = previous_library;
         (*state).ui.set_add_dialog_error(&format!("保存失败：{error}"));
-        InvalidateRect((*state).hwnd, null(), 0);
+        invalidate_window((*state).hwnd);
         return false;
     }
     close_add_dialog_window(state);
@@ -1101,7 +1152,7 @@ unsafe fn handle_add_dialog_event(state: *mut AppState, event: ui::AddDialogEven
             if let Some(color) = pick_icon_color((*state).hwnd, current.as_deref()) {
                 (*state).ui.set_add_dialog_color(color);
             }
-            InvalidateRect((*state).hwnd, null(), 0);
+            invalidate_window((*state).hwnd);
         }
         ui::AddDialogEvent::Save => {
             let _ = save_dialog_item(state);
@@ -1138,15 +1189,31 @@ unsafe extern "system" fn window_proc(
                     .back_buffer
                     .as_ref()
                     .map(|buffer| !buffer.matches(width, height))
-                    .unwrap_or(true);
+                    .unwrap_or(true)
+                    || (*state).scene_buffer.as_ref().map(|buffer| !buffer.matches(width, height)).unwrap_or(true);
                 if recreate {
                     (*state).back_buffer = BackBuffer::ensure(hdc, width, height);
+                    (*state).scene_buffer = BackBuffer::ensure(hdc, width, height);
+                    (*state).scene_dirty = true;
                 }
-                if let Some(buffer) = (*state).back_buffer.as_ref() {
-                    (*state).ui.paint(buffer.hdc, client, &(*state).app_data);
+                let scene_redrawn = (*state).scene_dirty;
+                if scene_redrawn {
+                    if let Some(scene) = (*state).scene_buffer.as_ref() {
+                        (*state).ui.paint(scene.hdc, client, &(*state).app_data);
+                        (*state).scene_dirty = false;
+                    }
+                }
+                if let (Some(buffer), Some(scene)) = ((*state).back_buffer.as_ref(), (*state).scene_buffer.as_ref()) {
                     let dirty_width = paint.rcPaint.right - paint.rcPaint.left;
                     let dirty_height = paint.rcPaint.bottom - paint.rcPaint.top;
                     if dirty_width > 0 && dirty_height > 0 {
+                        BitBlt(buffer.hdc, paint.rcPaint.left, paint.rcPaint.top, dirty_width, dirty_height,
+                            scene.hdc, paint.rcPaint.left, paint.rcPaint.top, SRCCOPY);
+                        let preview_only = !scene_redrawn && (*state).ui.add_dialog_preview_rect(client)
+                            .is_some_and(|rect| paint.rcPaint.left >= rect.left && paint.rcPaint.top >= rect.top
+                                && paint.rcPaint.right <= rect.right && paint.rcPaint.bottom <= rect.bottom);
+                        (*state).ui.paint_interaction(buffer.hdc, client, &(*state).app_data,
+                            paint.rcPaint, preview_only, scene_redrawn);
                         BitBlt(
                             hdc,
                             paint.rcPaint.left,
@@ -1161,6 +1228,7 @@ unsafe extern "system" fn window_proc(
                     }
                 } else {
                     (*state).ui.paint(hdc, client, &(*state).app_data);
+                    (*state).ui.paint_interaction(hdc, client, &(*state).app_data, client, false, true);
                 }
             }
             EndPaint(hwnd, &paint);
@@ -1183,12 +1251,20 @@ unsafe extern "system" fn window_proc(
                 let id = (wparam & 0xFFFF) as usize;
                 let notification = ((wparam >> 16) & 0xFFFF) as u16;
                 if notification == EN_CHANGE
+                    && (*state).dialog_controls.is_some()
+                    && (*state).ui.add_dialog_active()
                     && matches!(id, EDIT_PATH_ID | EDIT_NAME_ID | EDIT_ICON_TEXT_ID)
                 {
-                    sync_dialog_texts(state);
                     if SetTimer(hwnd, PREVIEW_TIMER_ID, PREVIEW_REDRAW_DELAY_MS, None) == 0 {
-                        InvalidateRect(hwnd, null(), 0);
+                        sync_dialog_texts(state);
+                        invalidate_dialog_preview(state);
                     }
+                } else if notification == EN_KILLFOCUS && id == EDIT_PATH_ID
+                    && (*state).dialog_controls.is_some() && (*state).ui.add_dialog_active() {
+                    // Resolve Shell icons only after leaving the path field.
+                    sync_dialog_texts(state);
+                    (*state).ui.prepare_add_dialog_icon(&(*state).app_data);
+                    invalidate_window(hwnd);
                 }
             }
             0
@@ -1196,24 +1272,39 @@ unsafe extern "system" fn window_proc(
         WM_TIMER if wparam == TIMER_ID => {
             if !state.is_null()
                 && IsWindowVisible(hwnd) != 0
+                && !(*state).ui.add_dialog_active()
                 && (*state).ui.clock_minute_changed()
             {
-                InvalidateRect(hwnd, null(), 0);
+                invalidate_window(hwnd);
             }
             0
         }
         WM_TIMER if wparam == PREVIEW_TIMER_ID => {
             KillTimer(hwnd, PREVIEW_TIMER_ID);
-            if !state.is_null() && (*state).ui.add_dialog_active() {
-                InvalidateRect(hwnd, null(), 0);
+            if !state.is_null() && IsWindowVisible(hwnd) != 0 && (*state).ui.add_dialog_active() {
+                sync_dialog_texts(state);
+                invalidate_dialog_preview(state);
+            }
+            0
+        }
+        WM_TIMER if wparam == HOVER_TIMER_ID => {
+            if !state.is_null() {
+                if IsWindowVisible(hwnd) == 0 || (*state).ui.add_dialog_active() {
+                    KillTimer(hwnd, HOVER_TIMER_ID);
+                    (*state).hover_timer_running = false;
+                } else {
+                    schedule_hover_frame(state);
+                }
             }
             0
         }
         WM_SIZE => {
             if !state.is_null() {
+                (*state).scene_dirty = true;
+                (*state).ui.reset_hover();
                 sync_dialog_control_positions(state);
             }
-            InvalidateRect(hwnd, null(), 0);
+            invalidate_window(hwnd);
             0
         }
         WM_HOTKEY if wparam == HOTKEY_ID as usize => {
@@ -1253,16 +1344,31 @@ unsafe extern "system" fn window_proc(
         }
         WM_MOUSEMOVE => {
             if !state.is_null() {
+                let mut tracking = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0,
+                };
+                TrackMouseEvent(&mut tracking);
                 let (x, y) = point_from_lparam(lparam);
                 let changed = if (*state).ui.add_dialog_active() {
-                    let client = dialog_client_rect(hwnd);
-                    (*state).ui.add_dialog_mouse_move(x, y, client)
+                    (*state).ui.add_dialog_mouse_move(x, y)
                 } else {
                     (*state).ui.mouse_move(x, y)
                 };
                 if changed {
-                    InvalidateRect(hwnd, null(), 0);
+                    invalidate_window(hwnd);
                 }
+                if !(*state).ui.add_dialog_active()
+                    && ((*state).ui.hover_animation_active() || (*state).hover_timer_running) {
+                    schedule_hover_frame(state);
+                }
+            }
+            0
+        }
+        WM_MOUSELEAVE => {
+            if !state.is_null() {
+                if (*state).ui.mouse_leave() { invalidate_window(hwnd); }
+                if !(*state).ui.add_dialog_active() { schedule_hover_frame(state); }
             }
             0
         }
@@ -1270,13 +1376,15 @@ unsafe extern "system" fn window_proc(
             if !state.is_null() {
                 let (x, y) = point_from_lparam(lparam);
                 if (*state).ui.add_dialog_active() {
+                    sync_dialog_texts(state);
                     let client = dialog_client_rect(hwnd);
                     if let Some(event) = (*state).ui.add_dialog_click(x, y, client) {
                         handle_add_dialog_event(state, event);
                     }
-                    InvalidateRect(hwnd, null(), 0);
+                    (*state).ui.prepare_add_dialog_icon(&(*state).app_data);
+                    invalidate_window(hwnd);
                 } else if (*state).ui.click(x, y) {
-                    InvalidateRect(hwnd, null(), 0);
+                    invalidate_window(hwnd);
                 }
             }
             0
@@ -1300,7 +1408,7 @@ unsafe extern "system" fn window_proc(
                 }
                 let delta = wheel_delta_from_wparam(wparam);
                 if (*state).ui.wheel(delta) {
-                    InvalidateRect(hwnd, null(), 0);
+                    invalidate_window(hwnd);
                 }
             }
             0
@@ -1313,7 +1421,7 @@ unsafe extern "system" fn window_proc(
                 let (x, y) = point_from_lparam(lparam);
                 if let Some(item_id) = (*state).ui.item_at(x, y) {
                     (*state).ui.select_item(&item_id);
-                    InvalidateRect(hwnd, null(), 0);
+                    invalidate_window(hwnd);
                     show_item_menu(state, &item_id);
                 } else {
                     show_launcher_menu(state);
@@ -1343,7 +1451,9 @@ unsafe extern "system" fn window_proc(
         }
         WM_DESTROY => {
             if !state.is_null() {
-                (*state).dialog_controls = None;
+                KillTimer(hwnd, PREVIEW_TIMER_ID);
+                KillTimer(hwnd, HOVER_TIMER_ID);
+                drop((*state).dialog_controls.take());
                 if (*state).tray_added {
                     remove_tray_icon(hwnd);
                     (*state).tray_added = false;
@@ -1500,6 +1610,9 @@ fn run() -> Result<(), String> {
             app_data,
             ui: launcher_ui,
             back_buffer: None,
+            scene_buffer: None,
+            scene_dirty: true,
+            hover_timer_running: false,
             dialog_controls: None,
         };
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, &mut state as *mut AppState as isize);

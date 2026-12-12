@@ -219,10 +219,12 @@ impl ShellIconCache {
     pub fn icon_for(&mut self, item: &Item, target_px: i32, assets_dir: &Path) -> Option<ShellIcon> {
         let target_px = normalize_icon_pixels(target_px);
         let key = icon_cache_key(item, target_px, assets_dir);
-        match self.entries.get(&key) {
-            Some(Some(icon)) => return Some(icon.render()),
-            Some(None) => return None,
-            None => {}
+        if let Some(icon) = self.entries.get(&key) {
+            let rendered = icon.as_ref().map(CachedIcon::render);
+            // A later cache miss must not evict an icon already used this frame.
+            self.order.retain(|entry| entry != &key);
+            self.order.push_back(key);
+            return rendered;
         }
 
         let loaded = load_icon(item, target_px, assets_dir);
@@ -234,6 +236,22 @@ impl ShellIconCache {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.order.clear();
+    }
+
+    pub fn reserve_visible(&mut self, count: usize) {
+        self.limit = CACHE_LIMIT.max(count);
+        while self.entries.len() > self.limit {
+            if let Some(oldest) = self.order.pop_front() {
+                self.entries.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+    }
+
+    pub fn cached_icon_for(&self, item: &Item, target_px: i32, assets_dir: &Path) -> Option<ShellIcon> {
+        let key = icon_cache_key(item, normalize_icon_pixels(target_px), assets_dir);
+        self.entries.get(&key)?.as_ref().map(CachedIcon::render)
     }
 
     fn insert(&mut self, key: String, icon: Option<CachedIcon>) {
@@ -254,14 +272,20 @@ fn normalize_icon_pixels(value: i32) -> i32 {
 }
 
 fn icon_cache_key(item: &Item, target_px: i32, assets_dir: &Path) -> String {
-    let kind = if item.kind == "folder" { "folder" } else { "file" };
-    let path = item.path.replace('/', "\\").to_lowercase();
+    // A downloaded/custom image is independent of the editable launch path.
     let icon = item
         .icon_url
         .as_deref()
-        .map(|value| local_icon_path(value, assets_dir).unwrap_or_default().to_string_lossy().to_lowercase())
-        .unwrap_or_default();
-    format!("{kind}:{path}:{icon}:{target_px}")
+        .and_then(|value| local_icon_path(value, assets_dir));
+    if let Some(path) = icon {
+        return format!("image:{}:{target_px}", path.to_string_lossy().to_lowercase());
+    }
+    if item.kind == "url" {
+        return format!("url:{target_px}");
+    }
+    let kind = if item.kind == "folder" { "folder" } else { "file" };
+    let path = item.path.replace('/', "\\").to_lowercase();
+    format!("{kind}:{path}:{target_px}")
 }
 
 fn load_icon(item: &Item, target_px: i32, assets_dir: &Path) -> Option<CachedIcon> {
@@ -707,7 +731,48 @@ mod tests {
             path: r"C:\Apps/Test.EXE".to_string(),
             ..Item::default()
         };
-        assert_eq!(icon_cache_key(&item, 96, Path::new(r"C:\assets")), r"file:c:\apps\test.exe::96");
+        assert_eq!(icon_cache_key(&item, 96, Path::new(r"C:\assets")), r"file:c:\apps\test.exe:96");
+    }
+
+    #[test]
+    fn editing_launch_path_reuses_custom_image() {
+        let mut item = Item {
+            kind: "url".to_string(), path: "https://example.com".to_string(),
+            icon_url: Some(r"C:\assets\web-example.png".to_string()), ..Item::default()
+        };
+        let assets = Path::new(r"C:\assets");
+        let before = icon_cache_key(&item, 256, assets);
+        item.path.push_str("/edited");
+        assert_eq!(icon_cache_key(&item, 256, assets), before);
+        item.icon_url = Some(r"C:\assets\another.png".to_string());
+        assert_ne!(icon_cache_key(&item, 256, assets), before);
+    }
+
+    #[test]
+    fn cache_retains_more_than_24_visible_icons_across_frames() {
+        let mut cache = ShellIconCache::new();
+        cache.reserve_visible(39);
+        for index in 0..39 { cache.insert(format!("icon-{index}"), None); }
+        for _ in 0..3 {
+            for index in 0..39 { assert!(cache.entries.contains_key(&format!("icon-{index}"))); }
+        }
+        cache.reserve_visible(4);
+        assert_eq!(cache.entries.len(), CACHE_LIMIT);
+        assert_eq!(cache.order.len(), CACHE_LIMIT);
+    }
+
+    #[test]
+    fn a_new_visible_icon_does_not_evict_an_icon_used_this_frame() {
+        let assets = Path::new(r"C:\assets");
+        let items: Vec<Item> = (0..CACHE_LIMIT).map(|index| Item {
+            path: format!(r"C:\apps\{index}.exe"), kind: "file".to_string(), ..Item::default()
+        }).collect();
+        let mut cache = ShellIconCache::new();
+        for item in &items { cache.insert(icon_cache_key(item, 256, assets), None); }
+        assert!(cache.icon_for(&items[0], 256, assets).is_none());
+        cache.insert("new-visible-icon".to_string(), None);
+        assert!(cache.entries.contains_key(&icon_cache_key(&items[0], 256, assets)));
+        assert!(!cache.entries.contains_key(&icon_cache_key(&items[1], 256, assets)));
     }
 
     #[test]
