@@ -335,7 +335,8 @@ fn local_icon_path(value: &str, assets_dir: &Path) -> Option<std::path::PathBuf>
     }
     let path = Path::new(value);
     let resolved = if path.is_absolute() { path.to_path_buf() } else { assets_dir.join(path) };
-    resolved.is_file().then_some(resolved)
+    // Cache lookups must not touch disk. The image loader handles missing files.
+    Some(resolved)
 }
 
 fn extract_icon_file(path: &str, icon_index: i32, target_px: i32) -> Option<CachedIcon> {
