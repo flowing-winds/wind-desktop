@@ -511,6 +511,11 @@ unsafe fn invalidate_dialog_preview(state: *mut AppState) {
     }
 }
 
+unsafe fn invalidate_sidebar(state: *mut AppState) {
+    let rect = (*state).ui.sidebar_rect(dialog_client_rect((*state).hwnd));
+    InvalidateRect((*state).hwnd, &rect, 0);
+}
+
 unsafe fn schedule_hover_frame(state: *mut AppState) {
     for rect in (*state).ui.hover_dirty_rects() {
         InvalidateRect((*state).hwnd, &rect, 0);
@@ -1351,13 +1356,10 @@ unsafe extern "system" fn window_proc(
                 };
                 TrackMouseEvent(&mut tracking);
                 let (x, y) = point_from_lparam(lparam);
-                let changed = if (*state).ui.add_dialog_active() {
-                    (*state).ui.add_dialog_mouse_move(x, y)
-                } else {
-                    (*state).ui.mouse_move(x, y)
-                };
-                if changed {
-                    invalidate_window(hwnd);
+                if (*state).ui.add_dialog_active() {
+                    if (*state).ui.add_dialog_mouse_move(x, y) { invalidate_window(hwnd); }
+                } else if (*state).ui.mouse_move(x, y) {
+                    invalidate_sidebar(state);
                 }
                 if !(*state).ui.add_dialog_active()
                     && ((*state).ui.hover_animation_active() || (*state).hover_timer_running) {
@@ -1368,7 +1370,10 @@ unsafe extern "system" fn window_proc(
         }
         WM_MOUSELEAVE => {
             if !state.is_null() {
-                if (*state).ui.mouse_leave() { invalidate_window(hwnd); }
+                if (*state).ui.mouse_leave() {
+                    if (*state).ui.add_dialog_active() { invalidate_window(hwnd); }
+                    else { invalidate_sidebar(state); }
+                }
                 if !(*state).ui.add_dialog_active() { schedule_hover_frame(state); }
             }
             0

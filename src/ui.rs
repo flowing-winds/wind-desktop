@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use chrono::Local;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::GdiPlus::{
-    GdipAddPathArc, GdipClosePathFigure, GdipCreateBitmapFromFile, GdipCreateFont,
+    GdipAddPathArc, GdipAddPathRectangleI, GdipClosePathFigure, GdipCreateBitmapFromFile, GdipCreateFont,
     GdipCreateFontFamilyFromName, GdipCreateFromHDC, GdipCreateLineBrushFromRectI, GdipCreatePath,
     GdipCreatePen1, GdipCreateSolidFill, GdipCreateStringFormat, GdipDeleteBrush, GdipDeleteFont,
     GdipDeleteFontFamily, GdipDeleteGraphics, GdipDeletePath, GdipDeletePen,
@@ -33,6 +33,7 @@ use crate::storage::AppData;
 use crate::web_icons::WebIconSource;
 
 const SIDEBAR_WIDTH: i32 = 112;
+const SIDEBAR_HOTZONE: i32 = 8;
 const SIDEBAR_BUTTON: i32 = 80;
 const SIDEBAR_MARGIN: i32 = 16;
 const SIDEBAR_TOP: i32 = 28;
@@ -337,6 +338,7 @@ pub struct LauncherUi {
     selected_item: Option<String>,
     hovered_item: Option<String>,
     hovered_category: Option<String>,
+    sidebar_visible: bool,
     scroll_offset: i32,
     max_scroll: i32,
     card_hits: Vec<CardHit>,
@@ -384,6 +386,7 @@ impl LauncherUi {
             selected_item: None,
             hovered_item: None,
             hovered_category: None,
+            sidebar_visible: false,
             scroll_offset: 0,
             max_scroll: 0,
             card_hits: Vec::new(),
@@ -420,6 +423,7 @@ impl LauncherUi {
         self.background_size = (0, 0);
         self.shell_icons.clear();
         self.reset_hover();
+        self.hide_sidebar();
         self.missing_paths.clear();
     }
 
@@ -443,7 +447,6 @@ impl LauncherUi {
         }
 
         self.paint_background(graphics, client, app_data);
-        self.paint_sidebar(graphics, client, app_data);
         self.paint_clock(graphics, client, app_data);
         if self.add_dialog.is_some() {
             let items = visible_items(&app_data.library, &self.current_category);
@@ -478,6 +481,9 @@ impl LauncherUi {
             let items = visible_items(&app_data.library, &self.current_category);
             self.paint_cards_region(graphics, client, &app_data.settings.theme, &items,
                 &app_data.paths.assets_dir, if refresh_scene { None } else { Some(dirty) });
+            // Keep the sidebar above cards and out of the cached scene so it
+            // can reveal and dismiss without rebuilding the launcher.
+            self.paint_sidebar(graphics, client, app_data);
         }
         unsafe { GdipDeleteGraphics(graphics); }
     }
@@ -578,6 +584,8 @@ impl LauncherUi {
     }
 
     fn paint_sidebar(&mut self, graphics: *mut GpGraphics, client: RECT, app_data: &AppData) {
+        self.category_hits.clear();
+        if !self.sidebar_visible { return; }
         let sidebar_width = self.px(SIDEBAR_WIDTH);
         let button_size = self.px(SIDEBAR_BUTTON);
         let margin = self.px(SIDEBAR_MARGIN);
@@ -588,7 +596,6 @@ impl LauncherUi {
         draw_line(graphics, sidebar_width - 1, 0, sidebar_width - 1, client.bottom,
             argb(255, 255, 255, 26), line_width);
 
-        self.category_hits.clear();
         let available = (client.bottom - top_base - self.px(24)).max(button_size);
         let visible_count = ((available + gap) / (button_size + gap)).max(1) as usize;
         for (index, category) in app_data.library.categories.iter().take(visible_count).enumerate() {
@@ -615,11 +622,10 @@ impl LauncherUi {
     fn paint_clock(&self, graphics: *mut GpGraphics, client: RECT, app_data: &AppData) {
         let theme = &app_data.settings.theme;
         if !theme.clock.show { return; }
-        let content_left = self.px(SIDEBAR_WIDTH) + self.px(CONTENT_MARGIN);
+        let content_left = self.px(CONTENT_MARGIN);
         let content_right = client.right - self.px(CONTENT_MARGIN);
         let now = Local::now();
         let time = now.format("%H:%M").to_string();
-        let date = now.format("%Y年%m月%d日").to_string();
         let logical_clock_size = ((theme.clock.size * 16.0) as i32).clamp(32, 150);
         let clock_size = self.px(logical_clock_size);
         let clock_color = parse_hex_argb(&theme.clock.color).unwrap_or_else(|| argb(255,255,255,255));
@@ -635,10 +641,6 @@ impl LauncherUi {
         }
         draw_text_cached(graphics, &self.clock_face, clock_size, true, &time, clock_rect,
             clock_color, StringAlignmentCenter, StringAlignmentCenter, false);
-        draw_text_cached(graphics, &self.ui_face, self.px(13), false, &date,
-            RectF { X: content_left as f32, Y: self.px(CONTENT_TOP) as f32 + clock_size as f32 + self.px(14) as f32,
-                Width: (content_right - content_left).max(1) as f32, Height: self.px(24) as f32 },
-            argb(255,255,255,185), StringAlignmentCenter, StringAlignmentCenter, false);
     }
 
     fn paint_cards(
@@ -657,7 +659,7 @@ impl LauncherUi {
         assets_dir: &Path,
         dirty: Option<RECT>,
     ) {
-        let content_left = self.px(SIDEBAR_WIDTH) + self.px(CONTENT_MARGIN);
+        let content_left = self.px(CONTENT_MARGIN);
         let content_right = (client.right - self.px(CONTENT_MARGIN)).max(content_left + 1);
         let content_width = content_right - content_left;
         let usable_width = (content_width * theme.icon.max_width.clamp(40,100) / 100)
@@ -671,7 +673,7 @@ impl LauncherUi {
             0
         };
         let grid_top = if theme.clock.show {
-            self.px(CONTENT_TOP) + clock_size + self.px(62)
+            self.px(CONTENT_TOP) + clock_size + self.px(38)
         } else {
             self.px(CONTENT_TOP)
         };
@@ -749,10 +751,10 @@ impl LauncherUi {
             }
 
             if selected {
-                fill_round_rect(graphics, tile.left-edge, tile.top-edge, tile.right+edge, tile.bottom+edge,
-                    radius+edge, argb(99,102,241,46));
+                fill_rect(graphics, tile.left-edge, tile.top-edge, tile.right+edge, tile.bottom+edge,
+                    argb(99,102,241,46));
                 stroke_round_rect(graphics, tile.left-self.px(3), tile.top-self.px(3),
-                    tile.right+self.px(3), tile.bottom+self.px(3), radius+self.px(3),
+                    tile.right+self.px(3), tile.bottom+self.px(3), 0,
                     argb(129,140,248,255), 2.0 * self.dpi as f32 / 96.0);
             }
 
@@ -1420,11 +1422,13 @@ impl LauncherUi {
 
     pub fn open_add_dialog(&mut self, kind: AddItemKind) {
         self.reset_hover();
+        self.hide_sidebar();
         self.add_dialog = Some(AddDialogState::new(kind));
     }
 
     pub fn open_edit_dialog(&mut self, item: &Item) {
         self.reset_hover();
+        self.hide_sidebar();
         self.add_dialog = Some(AddDialogState::from_item(item));
     }
 
@@ -1600,6 +1604,22 @@ impl LauncherUi {
         self.dpi
     }
 
+    pub fn sidebar_rect(&self, client: RECT) -> RECT {
+        RECT { right: (client.left + self.px(SIDEBAR_WIDTH)).min(client.right), ..client }
+    }
+
+    fn sidebar_contains(&self, x: i32, y: i32) -> bool {
+        self.sidebar_visible && x >= 0 && x < self.px(SIDEBAR_WIDTH) && y >= 0
+    }
+
+    fn hide_sidebar(&mut self) -> bool {
+        let changed = self.sidebar_visible;
+        self.sidebar_visible = false;
+        self.hovered_category = None;
+        self.category_hits.clear();
+        changed
+    }
+
     pub fn reset_hover(&mut self) {
         self.hovered_item = None;
         self.hovered_category = None;
@@ -1634,19 +1654,24 @@ impl LauncherUi {
         if let Some(dialog) = self.add_dialog.as_mut() {
             return dialog.hovered.take().is_some();
         }
-        let category_changed = self.hovered_category.take().is_some();
+        let sidebar_changed = self.hide_sidebar();
         self.set_hovered_item(None);
-        category_changed
+        sidebar_changed
     }
 
     pub fn mouse_move(&mut self, x: i32, y: i32) -> bool {
         if self.add_dialog.is_some() { return false; }
-        let hovered_item = if y >= self.grid_top && y < self.grid_bottom {
+        let sidebar_visible = x >= 0 && y >= 0
+            && x < self.px(if self.sidebar_visible { SIDEBAR_WIDTH } else { SIDEBAR_HOTZONE });
+        let sidebar_changed = sidebar_visible != self.sidebar_visible;
+        self.sidebar_visible = sidebar_visible;
+        if !sidebar_visible { self.category_hits.clear(); }
+        let hovered_item = if !self.sidebar_contains(x, y) && y >= self.grid_top && y < self.grid_bottom {
             self.card_hits.iter().rev().find(|hit| point_in_rect(x,y,hit.rect)).map(|hit| hit.item_id.clone())
         } else { None };
         let hovered_category = self.category_hits.iter().find(|hit| point_in_rect(x,y,hit.rect))
             .map(|hit| hit.category_id.clone());
-        let changed = hovered_category != self.hovered_category;
+        let changed = sidebar_changed || hovered_category != self.hovered_category;
         self.set_hovered_item(hovered_item);
         self.hovered_category = hovered_category;
         changed
@@ -1654,14 +1679,16 @@ impl LauncherUi {
 
     pub fn click(&mut self, x: i32, y: i32) -> bool {
         if self.add_dialog.is_some() { return false; }
-        if let Some(category) = self.category_hits.iter().find(|hit| point_in_rect(x,y,hit.rect)).cloned() {
-            if category.category_id != self.current_category {
-                self.current_category = category.category_id;
-                self.selected_item = None;
-                self.reset_hover();
-                self.scroll_offset = 0;
-                self.max_scroll = 0;
-                return true;
+        if self.sidebar_contains(x, y) {
+            if let Some(category) = self.category_hits.iter().find(|hit| point_in_rect(x,y,hit.rect)).cloned() {
+                if category.category_id != self.current_category {
+                    self.current_category = category.category_id;
+                    self.selected_item = None;
+                    self.reset_hover();
+                    self.scroll_offset = 0;
+                    self.max_scroll = 0;
+                    return true;
+                }
             }
             return false;
         }
@@ -1672,7 +1699,7 @@ impl LauncherUi {
     }
 
     pub fn item_at(&self, x: i32, y: i32) -> Option<String> {
-        if y < self.grid_top || y >= self.grid_bottom {
+        if self.sidebar_contains(x, y) || y < self.grid_top || y >= self.grid_bottom {
             return None;
         }
         self.card_hits
@@ -1975,8 +2002,7 @@ fn rounded_rect_path(left: i32, top: i32, right: i32, bottom: i32, radius: i32) 
         let mut path: *mut GpPath = null_mut();
         if GdipCreatePath(FillModeWinding, &mut path) != 0 || path.is_null() { return null_mut(); }
         if radius == 0 {
-            GdipAddPathArc(path, left as f32, top as f32, 0.0, 0.0, 0.0, 0.0);
-            GdipClosePathFigure(path);
+            GdipAddPathRectangleI(path, left, top, width, height);
             return path;
         }
         let d = (radius * 2) as f32;
@@ -2197,9 +2223,98 @@ fn intersect_rect(left:RECT,right:RECT)->Option<RECT> {
 
 #[cfg(test)]
 mod tests {
-    use super::{item_tile_color, HoverAnimation, HOVER_DURATION};
-    use crate::models::Item;
+    use super::{item_tile_color, AddItemKind, CardHit, CategoryHit, HoverAnimation, LauncherUi,
+        HOVER_DURATION, SIDEBAR_HOTZONE, SIDEBAR_WIDTH};
+    use crate::models::{Item, Library, Settings};
+    use crate::storage::{AppData, StoragePaths};
     use std::time::{Duration, Instant};
+    use windows_sys::Win32::Foundation::RECT;
+
+    fn launcher(dpi: u32) -> LauncherUi {
+        let data = AppData {
+            settings: Settings::default(),
+            library: Library::default(),
+            paths: StoragePaths::discover().expect("storage locations"),
+        };
+        LauncherUi::new(&data, dpi)
+    }
+
+    #[test]
+    fn sidebar_only_reveals_at_the_edge_and_hides_on_exit_at_each_dpi() {
+        for dpi in [96, 144, 192] {
+            let mut ui = launcher(dpi);
+            let edge = ui.px(SIDEBAR_HOTZONE);
+            let width = ui.px(SIDEBAR_WIDTH);
+            assert!(!ui.sidebar_visible);
+            assert!(!ui.mouse_move(width / 2, 60));
+            assert!(!ui.mouse_move(edge, 60));
+            assert!(ui.mouse_move(edge - 1, 60));
+            assert!(ui.sidebar_visible);
+            assert!(!ui.mouse_move(width - 1, 60));
+            assert!(ui.sidebar_visible);
+            assert!(ui.mouse_move(width, 60));
+            assert!(!ui.sidebar_visible);
+            assert!(!ui.mouse_move(width / 2, 60));
+            assert!(!ui.mouse_move(-1, 60));
+            assert!(!ui.mouse_move(0, -1));
+            assert!(ui.mouse_move(0, 60));
+            assert!(ui.mouse_leave());
+            assert!(!ui.sidebar_visible);
+            assert!(!ui.mouse_leave());
+        }
+    }
+
+    #[test]
+    fn sidebar_blocks_hover_selection_and_opening_of_covered_items() {
+        let mut ui = launcher(96);
+        ui.grid_top = 180;
+        ui.grid_bottom = 600;
+        ui.card_hits.push(CardHit {
+            item_id: "covered".to_string(),
+            rect: RECT { left: 24, top: 200, right: 100, bottom: 280 },
+        });
+        ui.select_item("previous");
+        assert!(ui.mouse_move(0, 240));
+        ui.mouse_move(40, 240);
+        assert!(ui.hovered_item.is_none());
+        assert!(!ui.click(40, 240));
+        assert_eq!(ui.selected_item(), Some("previous"));
+        assert!(ui.item_at(40, 240).is_none());
+        assert!(ui.double_click(40, 240).is_none());
+
+        assert!(ui.mouse_leave());
+        ui.mouse_move(40, 240);
+        assert_eq!(ui.hovered_item.as_deref(), Some("covered"));
+        assert!(ui.click(40, 240));
+        assert_eq!(ui.selected_item(), Some("covered"));
+        assert_eq!(ui.double_click(40, 240).as_deref(), Some("covered"));
+    }
+
+    #[test]
+    fn sidebar_stays_open_for_category_changes_and_resets_for_dialogs_and_hiding() {
+        let mut ui = launcher(96);
+        assert!(ui.mouse_move(0, 60));
+        ui.category_hits.push(CategoryHit {
+            category_id: "other".to_string(),
+            rect: RECT { left: 16, top: 28, right: 96, bottom: 108 },
+        });
+        assert!(ui.click(40, 60));
+        assert_eq!(ui.current_category(), "other");
+        assert!(ui.sidebar_visible);
+        ui.mouse_move(80, 60);
+        assert!(ui.sidebar_visible);
+
+        ui.open_add_dialog(AddItemKind::Url);
+        assert!(!ui.sidebar_visible);
+        assert!(ui.category_hits.is_empty());
+        assert!(!ui.mouse_move(0, 60));
+        ui.close_add_dialog();
+        assert!(!ui.sidebar_visible);
+        assert!(ui.mouse_move(0, 60));
+        ui.release_resources();
+        assert!(!ui.sidebar_visible);
+        assert!(ui.category_hits.is_empty());
+    }
 
     #[test]
     fn hover_reaches_target_without_overshoot() {
