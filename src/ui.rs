@@ -839,9 +839,10 @@ impl LauncherUi {
         let now = Instant::now();
         let offset = self.sidebar_offset(now);
         if sidebar_width + offset <= 0 { return; }
-        let button_size = self.px(SIDEBAR_BUTTON);
         let margin = self.px(SIDEBAR_MARGIN);
-        let button_width = sidebar_width - margin * 2;
+        // Square buttons like the Python sidebar, centred in the rail.
+        let button_size = self.px(SIDEBAR_BUTTON).min((sidebar_width - margin * 2).max(1));
+        let button_left = (sidebar_width - button_size) / 2;
         let top_base = self.px(SIDEBAR_TOP);
         let gap = self.px(SIDEBAR_GAP);
         let line_width = self.dpi as f32 / 96.0;
@@ -849,10 +850,10 @@ impl LauncherUi {
         draw_line(graphics, sidebar_width + offset - 1, 0, sidebar_width + offset - 1, client.bottom,
             argb(255, 255, 255, 26), line_width);
 
-        // Reserve a fixed footer for the add button so it stays reachable while
-        // scrolling a long category list, like the Python sidebar.
-        let settings_top = (client.bottom-self.px(58)).max(0);
-        let add_top = (settings_top-self.px(12)-button_size).max(0);
+        // Reserve a fixed footer for the add and settings buttons so they stay
+        // reachable while scrolling a long category list.
+        let settings_top = (client.bottom-self.px(20)-button_size).max(0);
+        let add_top = (settings_top-gap-button_size).max(0);
         let available = (add_top - self.px(24) - gap - top_base).max(0);
         let visible_count = ((available + gap) / (button_size + gap)).max(0) as usize;
         self.sidebar_capacity = visible_count;
@@ -860,7 +861,7 @@ impl LauncherUi {
         let drag_cursor = self.item_drag_cursor();
         for (index, category) in app_data.library.categories.iter().skip(self.sidebar_scroll).take(visible_count).enumerate() {
             let top = top_base + index as i32 * (button_size + gap);
-            let hit_rect = RECT { left: margin, top, right: margin + button_width, bottom: top + button_size };
+            let hit_rect = RECT { left: button_left, top, right: button_left + button_size, bottom: top + button_size };
             let rect = RECT { left: hit_rect.left + offset, right: hit_rect.right + offset, ..hit_rect };
             let selected = category.id == self.current_category;
             // Calculate from this frame's rectangles so a stationary pointer
@@ -880,10 +881,14 @@ impl LauncherUi {
                 fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, self.px(20), argb(255, 255, 255, 24));
             }
             let icon_color = if selected || hovered { argb(255,255,255,255) } else { argb(226,232,240,255) };
-            draw_category_icon(graphics, &category.icon, rect, icon_color, selected, self.dpi);
+            let icon_size = (button_size*30/80).min(self.px(30)).max(1);
+            let icon_top = rect.top+(button_size-icon_size)*3/10;
+            draw_category_icon(graphics, &category.icon, RECT { top: icon_top, ..rect },
+                icon_color, selected, self.dpi, icon_size);
             draw_text_cached(graphics, &self.ui_face, self.px(12), selected, &category.label,
-                RectF { X: rect.left as f32 + self.px(4) as f32, Y: rect.top as f32 + self.px(47) as f32,
-                    Width: (rect.right - rect.left) as f32 - self.px(8) as f32, Height: self.px(25) as f32 },
+                RectF { X: rect.left as f32 + self.px(4) as f32, Y: (rect.top+button_size*47/80) as f32,
+                    Width: (rect.right - rect.left) as f32 - self.px(8) as f32,
+                    Height: (button_size*25/80) as f32 },
                 if selected || hovered { argb(255,255,255,255) } else { argb(226,232,240,255) },
                 StringAlignmentCenter, StringAlignmentCenter, true);
             if drop_target {
@@ -912,7 +917,7 @@ impl LauncherUi {
                     Width: sidebar_width as f32, Height: self.px(18) as f32 },
                 argb(203, 213, 225, 255), StringAlignmentCenter, StringAlignmentCenter, false);
         }
-        let local = RECT { left: margin, top: add_top, right: margin + button_width, bottom: add_top + button_size };
+        let local = RECT { left: button_left, top: add_top, right: button_left + button_size, bottom: add_top + button_size };
         let rect = RECT { left: local.left + offset, right: local.right + offset, ..local };
         let hovered_add = self.hovered_sidebar_add && drag_cursor.is_none();
         let color = if hovered_add { argb(199,210,254,255) } else { argb(226,232,240,255) };
@@ -932,28 +937,30 @@ impl LauncherUi {
             }
         }
         let center_x = (rect.left + rect.right) / 2;
-        let center_y = rect.top + self.px(27);
-        draw_line(graphics, center_x-self.px(10), center_y, center_x+self.px(10), center_y, color, 2.0*line_width);
-        draw_line(graphics, center_x, center_y-self.px(10), center_x, center_y+self.px(10), color, 2.0*line_width);
+        let plus = (button_size*10/80).max(2);
+        let center_y = rect.top + button_size*27/80;
+        draw_line(graphics, center_x-plus, center_y, center_x+plus, center_y, color, 2.0*line_width);
+        draw_line(graphics, center_x, center_y-plus, center_x, center_y+plus, color, 2.0*line_width);
         draw_text_cached(graphics, &self.ui_face, self.px(12), false, "添加分组",
-            RectF { X: rect.left as f32, Y: (rect.top+self.px(47)) as f32,
-                Width: button_width as f32, Height: self.px(25) as f32 },
+            RectF { X: rect.left as f32, Y: (rect.top+button_size*47/80) as f32,
+                Width: button_size as f32, Height: (button_size*25/80) as f32 },
             color, StringAlignmentCenter, StringAlignmentCenter, false);
         if self.sidebar_visible { self.sidebar_add_rect = Some(local); }
-        let local = RECT { left: margin, top: settings_top, right: margin+button_width, bottom: settings_top+self.px(38) };
+        let local = RECT { left: button_left, top: settings_top, right: button_left+button_size, bottom: settings_top+button_size };
         let rect = RECT { left: local.left+offset, right: local.right+offset, ..local };
         if self.hovered_sidebar_settings && drag_cursor.is_none() {
-            fill_round_rect(graphics,rect.left,rect.top,rect.right,rect.bottom,self.px(10),argb(255,255,255,24));
+            fill_round_rect(graphics,rect.left,rect.top,rect.right,rect.bottom,self.px(20),argb(255,255,255,24));
         }
-        let icon_left = (rect.left+rect.right-self.px(54))/2;
-        let icon_top = (rect.top+rect.bottom-self.px(20))/2;
         let color = if self.hovered_sidebar_settings { argb(255,255,255,255) } else { argb(226,232,240,255) };
+        let icon_size = (button_size*24/80).min(self.px(24)).max(1);
+        let icon_left = (rect.left+rect.right-icon_size)/2;
+        let icon_top = rect.top+(button_size-icon_size)*3/10;
         draw_settings_icon(graphics,SettingsGlyph::Gear,RECT { left: icon_left, top: icon_top,
-            right: icon_left+self.px(20), bottom: icon_top+self.px(20) },color,self.dpi);
-        draw_text_cached(graphics,&self.ui_face,self.px(13),false,"设置",
-            RectF { X: (icon_left+self.px(28)) as f32, Y: rect.top as f32,
-                Width: self.px(28) as f32, Height: self.px(38) as f32 },
-            color,StringAlignmentNear,StringAlignmentCenter,false);
+            right: icon_left+icon_size, bottom: icon_top+icon_size },color,self.dpi);
+        draw_text_cached(graphics,&self.ui_face,self.px(12),false,"设置",
+            RectF { X: rect.left as f32, Y: (rect.top+button_size*47/80) as f32,
+                Width: button_size as f32, Height: (button_size*25/80) as f32 },
+            color,StringAlignmentCenter,StringAlignmentCenter,false);
         if self.sidebar_visible { self.sidebar_settings_rect = Some(local); }
     }
 
@@ -2179,7 +2186,8 @@ impl LauncherUi {
                     if selected { argb(99,102,241,255) } else if hovered { argb(238,242,255,255) }
                     else { argb(248,250,252,255) });
                 let color = if selected { argb(255,255,255,255) } else { argb(71,85,105,255) };
-                draw_category_icon(graphics, key, RECT { top: rect.top-px(5), ..rect }, color, selected, dpi);
+                draw_category_icon(graphics, key, RECT { top: rect.top+px(10), ..rect },
+                    color, selected, dpi, px(30));
                 draw_text_cached(graphics, &self.ui_face, px(11), selected, label,
                     RectF { X: rect.left as f32, Y: (rect.top+px(45)) as f32,
                         Width: (rect.right-rect.left) as f32, Height: px(20) as f32 },
@@ -3143,11 +3151,14 @@ fn draw_category_icon(
     color: u32,
     selected: bool,
     dpi: u32,
+    size: i32,
 ) {
     let scale = dpi as f32 / 96.0;
-    let p = |value: i32| (value as f32 * scale).round() as i32;
+    // Glyph geometry is authored in a 30 px box anchored at `rect.top`.
+    let factor = size as f32 / 30.0;
+    let p = |value: i32| (value as f32 * factor).round() as i32;
     let center_x = (rect.left + rect.right) / 2;
-    let top = rect.top + p(15);
+    let top = rect.top;
     let width = if selected { 2.5 * scale } else { 2.0 * scale };
     let left = center_x - p(15);
     let right = center_x + p(15);
@@ -3233,7 +3244,7 @@ fn draw_category_icon(
         _ => {
             // Same three layers as the Python SVG: a closed top diamond and
             // two independent downward chevrons, without crossing diagonals.
-            let unit = |value: i32| (value as f32 * 32.0 / 24.0 * scale).round() as i32;
+            let unit = |value: i32| (value as f32 * 32.0 / 24.0 * factor).round() as i32;
             for points in [
                 &[(12,2),(2,7),(12,12),(22,7),(12,2)][..],
                 &[(2,12),(12,17),(22,12)][..],

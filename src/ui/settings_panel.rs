@@ -82,11 +82,16 @@ mod tests {
                 let client = RECT { left: 0, top: 0, right: width, bottom: height };
                 let layout = ui.settings_layout(client);
                 assert!(layout.panel.left >= 0);
-                assert_eq!(layout.panel.right-layout.panel.left,width/4);
+                let panel_width = layout.panel.right-layout.panel.left;
+                assert!(panel_width >= width*33/100 && panel_width <= width);
                 assert!(layout.viewport.top < layout.viewport.bottom);
                 assert!(layout.cancel.left >= layout.panel.left);
                 assert!(layout.save.bottom <= height);
                 assert!(layout.nav.iter().all(|r| r.bottom < layout.viewport.bottom));
+                // Pages stack in one column, left of the scrolling content.
+                assert!(layout.nav.windows(2).all(|pair| pair[0].left == pair[1].left
+                    && pair[0].right == pair[1].right && pair[0].bottom <= pair[1].top));
+                assert!(layout.nav.iter().all(|r| r.right < layout.viewport.left));
                 for page in 0..4 {
                     for (index,row) in rows(page).iter().enumerate() {
                         let rect = ui.settings_row_rect(&layout,index);
@@ -272,35 +277,31 @@ impl LauncherUi {
         if let Some(p) = self.settings_panel.as_mut() { p.draft.theme.background_image = Some(path); p.error.clear(); }
     }
     fn settings_layout(&self, client: RECT) -> Layout {
-        let width = ((client.right-client.left).max(1)/4).max(1);
+        // 33% of the window, widened only when the vertical navigation would
+        // squeeze the controls, and never past 60% so the desktop stays visible.
+        let client_width = (client.right-client.left).max(1);
+        let width = (client_width*33/100).max(self.px(680).min(client_width*6/10)).min(client_width);
         let panel = RECT { left: client.right - width, top: 0, right: client.right, bottom: client.bottom };
-        let compact = width < self.px(650);
         let margin = self.px(22).min(width / 20);
         let header = self.px(76).min(client.bottom/6);
         let footer_height = self.px(92).min(client.bottom/4);
         let footer = client.bottom-footer_height;
-        let nav_gap = self.px(8).min(client.bottom/40);
-        let nav_columns = if compact { 2 } else { 1 };
-        let nav_step = (width-margin*2)/nav_columns;
-        let nav_height = self.px(if compact && nav_step-self.px(4) < self.px(96) { 58 } else { 38 }).min(client.bottom/10);
         let button_gap = self.px(12);
         let button_width = self.px(100).min((width-margin*2-button_gap).max(2)/2);
-        let nav_width = self.px(152);
-        let content_left = panel.left+if compact { margin } else { nav_width+margin };
+        // The four pages keep a single vertical column left of the content.
+        let nav_width = self.px(152).min((width-margin*2).max(1)*42/100);
+        let content_left = panel.left+nav_width+margin;
         let content_right = client.right-margin;
         let stacked_rows = content_right-content_left-self.px(12) < self.px(460);
-        let nav = (0..4).map(|index| if compact {
-            let top = header+nav_gap+(index/2)*(nav_height+nav_gap);
-            RECT { left: panel.left+margin+(index%2)*nav_step, top,
-                right: panel.left+margin+(index%2+1)*nav_step-self.px(4), bottom: top+nav_height }
-        } else {
-            RECT { left: panel.left+margin, top: header+self.px(18)+index*self.px(52),
-                right: panel.left+nav_width-self.px(12), bottom: header+self.px(62)+index*self.px(52) }
-        }).collect();
+        let viewport_bottom = footer-self.px(6);
+        let nav_top = header+self.px(18);
+        let nav_step = ((viewport_bottom-nav_top).max(4)/4).min(self.px(52)).max(1);
+        let nav_height = (nav_step-self.px(8)).min(self.px(44)).max(1);
+        let nav = (0..4).map(|index| RECT { left: panel.left+margin,
+            top: nav_top+index*nav_step, right: panel.left+nav_width-self.px(12),
+            bottom: nav_top+index*nav_step+nav_height }).collect();
         Layout { panel, nav,
-            viewport: RECT { left: content_left,
-                top: header+if compact { nav_gap+(nav_height+nav_gap)*2 } else { self.px(18) },
-                right: content_right, bottom: footer-self.px(6) },
+            viewport: RECT { left: content_left, top: nav_top, right: content_right, bottom: viewport_bottom },
             cancel: RECT { left: client.right-margin-button_width*2-button_gap, top: footer+footer_height*44/100,
                 right: client.right-margin-button_width-button_gap, bottom: footer+footer_height*86/100 },
             save: RECT { left: client.right-margin-button_width, top: footer+footer_height*44/100,
@@ -455,8 +456,10 @@ impl LauncherUi {
         let muted = if dark { 0xffa4b0c4 } else { 0xff64748b };
         let line = if dark { 0xff323c4e } else { 0xffe2e8f0 };
         let accent = if dark { 0xffa5b4fc } else { 0xff4f46e5 };
-        fill_rect(graphics,0,0,client.right,client.bottom,0x65000000);
+        // The desktop stays at full brightness; only the panel edge separates
+        // the settings surface from the launcher underneath.
         fill_rect(graphics,layout.panel.left,0,layout.panel.right,client.bottom,bg);
+        draw_line(graphics,layout.panel.left,0,layout.panel.left,client.bottom,line,1.0);
         let text = |label: &str, rect: RECT, size: i32, bold: bool, color: u32, align: i32| {
             draw_text_cached(graphics,&self.ui_face,self.px(size),bold,label,
                 RectF { X: rect.left as f32, Y: rect.top as f32, Width: (rect.right-rect.left).max(1) as f32,
