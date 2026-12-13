@@ -645,7 +645,9 @@ unsafe fn hide_window(hwnd: HWND) {
         KillTimer(hwnd, HOVER_TIMER_ID);
         KillTimer(hwnd, PREVIEW_TIMER_ID);
         (*state).hover_timer_running = false;
-        (*state).ui.release_resources();
+        // Keep the icon and background caches; only the frame buffers and the
+        // interaction state are dropped while the window is hidden.
+        (*state).ui.reset_interaction();
     }
     ShowWindow(hwnd, SW_HIDE);
 }

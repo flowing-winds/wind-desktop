@@ -661,6 +661,18 @@ impl LauncherUi {
         self.release_resources();
     }
 
+    /// Drop transient interaction state when the window is hidden. The
+    /// background bitmap and the shell icon cache survive on purpose: rebuilding
+    /// them costs a disk decode plus one Shell call per item, which is what made
+    /// every Alt+Q wake-up feel like it hung for a second.
+    pub fn reset_interaction(&mut self) {
+        self.cancel_pointer();
+        self.card_motions.clear();
+        self.reset_hover();
+        self.hide_sidebar();
+        self.missing_paths.clear();
+    }
+
     pub fn release_resources(&mut self) {
         self.cancel_pointer();
         self.card_motions.clear();
