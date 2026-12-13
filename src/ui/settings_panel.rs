@@ -268,6 +268,7 @@ impl LauncherUi {
         self.settings_panel.as_mut().is_some_and(|p| p.hover.take().is_some())
     }
     pub fn open_settings(&mut self, settings: &Settings) {
+        self.cancel_group_transition();
         self.cancel_pointer(); self.reset_hover(); self.hide_sidebar();
         self.settings_panel = Some(SettingsPanel::new(settings.clone()));
     }

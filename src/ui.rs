@@ -29,7 +29,7 @@ use windows_sys::Win32::Graphics::GdiPlus::{
     GpSolidFill, GpStringFormat, Rect as GpRect, RectF, CombineModeReplace, CombineModeIntersect,
     CompositingQualityHighQuality, DashStyleDash, FillModeWinding, FontStyleBold, FontStyleRegular,
     InterpolationModeHighQualityBicubic, LinearGradientModeForwardDiagonal,
-    MatrixOrderAppend, PixelOffsetModeNone, SmoothingModeAntiAlias, StringAlignmentCenter,
+    MatrixOrderAppend, MatrixOrderPrepend, PixelOffsetModeNone, SmoothingModeAntiAlias, StringAlignmentCenter,
     StringAlignmentFar, StringAlignmentNear, StringFormatFlagsNoWrap, StringTrimmingEllipsisCharacter,
     TextRenderingHintAntiAliasGridFit, TextRenderingHintClearTypeGridFit, UnitPixel, WrapModeClamp,
 };
@@ -43,6 +43,7 @@ use crate::storage::AppData;
 use crate::web_icons::WebIconSource;
 
 mod settings_panel;
+mod group_transition;
 pub use settings_panel::SettingsAction;
 
 #[cfg(test)]
@@ -545,6 +546,8 @@ pub struct LauncherUi {
     placements: Vec<Placement>,
     pointer: Option<PointerGesture>,
     card_motions: HashMap<String, CardMotion>,
+    pending_group: Option<group_transition::OutgoingPage>,
+    group_transition: Option<group_transition::GroupTransition>,
     hovered_item: Option<String>,
     hovered_category: Option<String>,
     hovered_sidebar_add: bool,
@@ -608,6 +611,8 @@ impl LauncherUi {
             placements: Vec::new(),
             pointer: None,
             card_motions: HashMap::new(),
+            pending_group: None,
+            group_transition: None,
             hovered_item: None,
             hovered_category: None,
             hovered_sidebar_add: false,
@@ -669,6 +674,7 @@ impl LauncherUi {
     /// them costs a disk decode plus one Shell call per item, which is what made
     /// every Alt+Q wake-up feel like it hung for a second.
     pub fn reset_interaction(&mut self) {
+        self.cancel_group_transition();
         self.cancel_pointer();
         self.card_motions.clear();
         self.reset_hover();
@@ -677,6 +683,7 @@ impl LauncherUi {
     }
 
     pub fn release_resources(&mut self) {
+        self.cancel_group_transition();
         self.cancel_pointer();
         self.card_motions.clear();
         if !self.background_image.is_null() {
@@ -761,9 +768,11 @@ impl LauncherUi {
         } else if self.add_dialog.is_some() {
             self.paint_add_dialog(graphics, client, app_data, preview_only);
         } else {
-            let items = visible_items(&app_data.library, &self.current_category);
-            self.paint_cards_region(graphics, client, &app_data.settings.theme, &items,
-                &app_data.paths.assets_dir, if refresh_scene { None } else { Some(dirty) });
+            if !self.paint_group_transition(graphics, client, app_data, refresh_scene) {
+                let items = visible_items(&app_data.library, &self.current_category);
+                self.paint_cards_region(graphics, client, &app_data.settings.theme, &items,
+                    &app_data.paths.assets_dir, if refresh_scene { None } else { Some(dirty) });
+            }
             // Keep the sidebar above cards and out of the cached scene so it
             // can reveal and dismiss without rebuilding the launcher.
             self.paint_sidebar(graphics, client, app_data);
@@ -1054,15 +1063,7 @@ impl LauncherUi {
         self.paint_cards_region(graphics, client, theme, items, assets_dir, None);
     }
 
-    fn paint_cards_region(
-        &mut self,
-        graphics: *mut GpGraphics,
-        client: RECT,
-        theme: &Theme,
-        items: &[&Item],
-        assets_dir: &Path,
-        dirty: Option<RECT>,
-    ) {
+    fn cards_viewport(&self, client: RECT, theme: &Theme) -> RECT {
         let content_left = self.px(CONTENT_MARGIN);
         let content_right = (client.right - self.px(CONTENT_MARGIN)).max(content_left + 1);
         let content_width = content_right - content_left;
@@ -1082,6 +1083,24 @@ impl LauncherUi {
             self.px(CONTENT_TOP)
         };
         let grid_bottom = client.bottom - self.px(CONTENT_MARGIN);
+        RECT { left: usable_left, top: grid_top, right: usable_right, bottom: grid_bottom }
+    }
+
+    fn paint_cards_region(
+        &mut self,
+        graphics: *mut GpGraphics,
+        client: RECT,
+        theme: &Theme,
+        items: &[&Item],
+        assets_dir: &Path,
+        dirty: Option<RECT>,
+    ) {
+        let viewport = self.cards_viewport(client, theme);
+        let usable_left = viewport.left;
+        let usable_right = viewport.right;
+        let usable_width = usable_right - usable_left;
+        let grid_top = viewport.top;
+        let grid_bottom = viewport.bottom;
         let viewport_height = (grid_bottom - grid_top).max(1);
         self.grid_top = grid_top;
         self.grid_bottom = grid_bottom;
@@ -1198,9 +1217,17 @@ impl LauncherUi {
                 let zoom = 1.0 + self.px(6) as f32 / icon_size.max(1) as f32 * hover + 0.055 * lift;
                 let center_x = (tile.left + tile.right) as f32 / 2.0;
                 let center_y = (tile.top + tile.bottom) as f32 / 2.0;
-                GdipTranslateWorldTransform(graphics, -center_x, -center_y, MatrixOrderAppend);
-                GdipScaleWorldTransform(graphics, zoom, zoom, MatrixOrderAppend);
-                GdipTranslateWorldTransform(graphics, center_x, center_y, MatrixOrderAppend);
+                if group_transition::capturing() {
+                    // Scale in client coordinates before the cropped layer
+                    // translation; its origin must not move with hover zoom.
+                    GdipTranslateWorldTransform(graphics, center_x, center_y, MatrixOrderPrepend);
+                    GdipScaleWorldTransform(graphics, zoom, zoom, MatrixOrderPrepend);
+                    GdipTranslateWorldTransform(graphics, -center_x, -center_y, MatrixOrderPrepend);
+                } else {
+                    GdipTranslateWorldTransform(graphics, -center_x, -center_y, MatrixOrderAppend);
+                    GdipScaleWorldTransform(graphics, zoom, zoom, MatrixOrderAppend);
+                    GdipTranslateWorldTransform(graphics, center_x, center_y, MatrixOrderAppend);
+                }
             }
 
             if lift > 0.001 {
@@ -1887,12 +1914,14 @@ impl LauncherUi {
     }
 
     pub fn open_add_dialog(&mut self, kind: AddItemKind) {
+        self.cancel_group_transition();
         self.reset_hover();
         self.hide_sidebar();
         self.add_dialog = Some(AddDialogState::new(kind));
     }
 
     pub fn open_edit_dialog(&mut self, item: &Item) {
+        self.cancel_group_transition();
         self.reset_hover();
         self.hide_sidebar();
         self.add_dialog = Some(AddDialogState::from_item(item));
@@ -2074,6 +2103,7 @@ impl LauncherUi {
     pub fn category_dialog_active(&self) -> bool { self.category_dialog.is_some() }
 
     pub fn open_category_dialog(&mut self, mode: CategoryDialogMode, library: &Library) {
+        self.cancel_group_transition();
         self.cancel_pointer();
         self.reset_hover();
         self.hide_sidebar();
@@ -2251,6 +2281,7 @@ impl LauncherUi {
 
     pub fn select_category(&mut self, id: &str) -> bool {
         if self.current_category == id { return false; }
+        self.queue_group_transition();
         self.current_category = id.to_string();
         self.selected_item = None;
         self.selected_items.clear();
@@ -2431,7 +2462,8 @@ impl LauncherUi {
 
     pub fn interaction_animation_active(&self) -> bool {
         let now = Instant::now();
-        self.sidebar_animation.is_some_and(|animation| animation.active(now))
+        self.group_transition_blocks_input()
+            || self.sidebar_animation.is_some_and(|animation| animation.active(now))
             || self.hover_animations.values().any(|animation| animation.active(now))
             || self.card_motions.values().any(|animation| animation.needs_frame(now))
     }
@@ -2446,6 +2478,9 @@ impl LauncherUi {
         if moving {
             if let Some(rect) = self.canvas_rect() { rects.push(rect); }
         }
+        // Keep the last frame scheduled until paint has restored the normal
+        // renderer; the timer may wake after the transition has already expired.
+        if let Some(rect) = self.group_transition_dirty_rect() { rects.push(rect); }
         rects
     }
 
@@ -2489,7 +2524,10 @@ impl LauncherUi {
         self.sync_card_motions(Instant::now());
     }
 
-    pub fn reset_card_motions(&mut self) { self.card_motions.clear(); }
+    pub fn reset_card_motions(&mut self) {
+        self.cancel_group_transition();
+        self.card_motions.clear();
+    }
 
     pub fn mouse_leave(&mut self) -> bool {
         if self.settings_active() { return self.settings_mouse_leave(); }
@@ -2527,7 +2565,8 @@ impl LauncherUi {
         if self.modal_active() { return false; }
         let now = Instant::now();
         let changed = self.update_sidebar_pointer(x, y, now, false);
-        let hovered_item = if !self.sidebar_contains_at(x, y, now) && y >= self.grid_top && y < self.grid_bottom {
+        let hovered_item = if !self.group_transition_blocks_input()
+            && !self.sidebar_contains_at(x, y, now) && y >= self.grid_top && y < self.grid_bottom {
             self.card_hits.iter().rev().find(|hit| point_in_rect(x,y,hit.rect)).map(|hit| hit.item_id.clone())
         } else { None };
         self.set_hovered_item(hovered_item);
@@ -2543,6 +2582,7 @@ impl LauncherUi {
             }
             return false;
         }
+        if self.group_transition_blocks_input() { return false; }
         let selected = if y >= self.grid_top && y < self.grid_bottom {
             self.card_hits.iter().rev().find(|hit| point_in_rect(x,y,hit.rect)).map(|hit| hit.item_id.clone())
         } else { None };
@@ -2558,6 +2598,7 @@ impl LauncherUi {
         if self.modal_active() { return false; }
         if self.pointer.is_some() { self.cancel_pointer(); }
         if self.sidebar_contains(x, y) { return self.click(x, y); }
+        if self.group_transition_blocks_input() { return false; }
         let original_selection = self.selected_items.clone();
         if let Some(id) = self.item_at(x, y) {
             let collapse = !ctrl && !shift && self.selected_items.contains(&id);
@@ -2763,6 +2804,7 @@ impl LauncherUi {
     }
 
     pub fn select_all(&mut self) {
+        if self.group_transition_blocks_input() { return; }
         self.selected_items = self.placements.iter().map(|entry| entry.item_id.clone()).collect();
         self.selected_item = self.placements.first().map(|entry| entry.item_id.clone());
         self.selection_anchor = self.selected_item.clone();
@@ -2782,7 +2824,8 @@ impl LauncherUi {
     }
 
     pub fn item_at(&self, x: i32, y: i32) -> Option<String> {
-        if self.sidebar_contains(x, y) || y < self.grid_top || y >= self.grid_bottom {
+        if self.group_transition_blocks_input() || self.sidebar_contains(x, y)
+            || y < self.grid_top || y >= self.grid_bottom {
             return None;
         }
         self.card_hits
@@ -2823,6 +2866,7 @@ impl LauncherUi {
         let steps = delta / 120;
         let next = (self.scroll_offset - steps * self.px(72)).clamp(0, self.max_scroll);
         if next == self.scroll_offset { false } else {
+            self.cancel_group_transition();
             self.reset_hover();
             self.scroll_offset = next;
             if let Some(pointer) = self.pointer.as_ref() {
@@ -2845,6 +2889,7 @@ impl LauncherUi {
         let next = (index as i64 - steps as i64).rem_euclid(count) as usize;
         let id = library.categories[next].id.clone();
         if !self.select_category(&id) { return false; }
+        self.set_group_transition_direction(if steps > 0 { -1 } else { 1 });
         self.reveal_category(&id, library);
         true
     }
@@ -2859,6 +2904,7 @@ impl LauncherUi {
 
 impl Drop for LauncherUi {
     fn drop(&mut self) {
+        self.cancel_group_transition();
         self.shell_icons.clear();
         unsafe {
             if !self.background_image.is_null() { GdipDisposeImage(self.background_image); self.background_image = null_mut(); }
@@ -3216,7 +3262,7 @@ unsafe fn draw_text_gdi(graphics: *mut GpGraphics, face: &[u16], size: i32, bold
 #[allow(clippy::too_many_arguments)]
 unsafe fn draw_text_face(graphics: *mut GpGraphics, face_wide: &[u16], size: i32, bold: bool, text: &str,
     rect: RectF, color: u32, align: i32, line_align: i32, ellipsis: bool) {
-    if color >> 24 == 255
+    if color >> 24 == 255 && !group_transition::capturing()
         && draw_text_gdi(graphics, face_wide, size, bold, text, rect, color, align, line_align, ellipsis) {
         return;
     }
