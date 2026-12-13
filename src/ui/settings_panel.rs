@@ -203,10 +203,28 @@ mod tests {
         assert!(ui.settings_active());
         assert_eq!(ui.settings_key(0x1b,0,client),Some(SettingsAction::Close));
     }
+
+    #[test]
+    fn radius_scope_can_limit_rounding_to_website_icons() {
+        let mut ui = launcher(96);
+        ui.open_settings(&Settings::default());
+        ui.activate_settings_target(Target::Page(2));
+        let icon = ui.settings_draft().unwrap().theme.icon;
+        assert_eq!(icon.radius_for("file"),16);
+        assert_eq!(icon.radius_for("url"),16);
+        ui.activate_settings_target(Target::RadiusWebOnly);
+        let icon = ui.settings_draft().unwrap().theme.icon;
+        assert_eq!(icon.radius_scope,"web");
+        assert_eq!(icon.radius_for("file"),0);
+        assert_eq!(icon.radius_for("folder"),0);
+        assert_eq!(icon.radius_for("url"),16);
+        ui.activate_settings_target(Target::RadiusWebOnly);
+        assert_eq!(ui.settings_draft().unwrap().theme.icon.radius_for("file"),16);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Target { Page(usize), Action(SettingsAction), Dark, Clock, Shadow, Names, Number(Number),
+enum Target { Page(usize), Action(SettingsAction), Dark, Clock, Shadow, Names, RadiusWebOnly, Number(Number),
     ClearBackground, DefaultNames, ResetIcons, Capture }
 struct Row { label: &'static str, target: Target }
 
@@ -220,7 +238,8 @@ fn rows(page: usize) -> Vec<Row> {
             ("时钟颜色", Action(PickColor(SettingsColor::Clock))), ("显示阴影", Shadow),
             ("阴影模糊", Number(Blur)), ("阴影下移", Number(ShadowY)),
             ("阴影不透明度", Number(ShadowOpacity)), ("阴影颜色", Action(PickColor(SettingsColor::Shadow)))],
-        2 => vec![("图标大小", Number(Size)), ("图标圆角", Number(Radius)), ("图标不透明度", Number(Opacity)),
+        2 => vec![("图标大小", Number(Size)), ("图标圆角", Number(Radius)), ("圆角仅用于网页图标", RadiusWebOnly),
+            ("图标不透明度", Number(Opacity)),
             ("图标间距", Number(Gap)), ("网格最大宽度", Number(Width)), ("显示项目名称", Names),
             ("名称字号", Number(NameSize)), ("名称颜色", Action(PickColor(SettingsColor::Name))),
             ("名称颜色跟随主题", DefaultNames), ("恢复默认图标设置", ResetIcons)],
@@ -322,13 +341,14 @@ impl LauncherUi {
     fn settings_control(&self, rect: RECT, target: Target) -> RECT {
         let width = rect.right-rect.left;
         if width < self.px(460) {
-            return RECT { left: if matches!(target,Target::Dark | Target::Clock | Target::Shadow | Target::Names) {
+            return RECT { left: if matches!(target,Target::Dark | Target::Clock | Target::Shadow | Target::Names
+                    | Target::RadiusWebOnly) {
                     rect.right-self.px(46).min(width)
                 } else { rect.left }, right: rect.right,
                 top: rect.top+self.px(34), bottom: rect.top+self.px(70) };
         }
         let control_width = match target { Target::Number(_) => width*48/100,
-            Target::Dark | Target::Clock | Target::Shadow | Target::Names => self.px(46),
+            Target::Dark | Target::Clock | Target::Shadow | Target::Names | Target::RadiusWebOnly => self.px(46),
             _ => self.px(182).min(width*52/100) };
         RECT { left: rect.right-control_width, right: rect.right, top: rect.top+self.px(13), bottom: rect.top+self.px(49) }
     }
@@ -395,6 +415,8 @@ impl LauncherUi {
             Target::Clock => p.draft.theme.clock.show = !p.draft.theme.clock.show,
             Target::Shadow => p.draft.theme.clock.shadow = !p.draft.theme.clock.shadow,
             Target::Names => p.draft.theme.icon.show_name = !p.draft.theme.icon.show_name,
+            Target::RadiusWebOnly => p.draft.theme.icon.radius_scope =
+                if p.draft.theme.icon.radius_scope == "web" { "all" } else { "web" }.into(),
             Target::ClearBackground => p.draft.theme.background_image = None,
             Target::DefaultNames => p.draft.theme.icon.name_color.clear(),
             Target::ResetIcons => {
@@ -481,14 +503,13 @@ impl LauncherUi {
             let stacked = rect.right-rect.left < self.px(96);
             let height = rect.bottom-rect.top;
             let icon_size = self.px(18).min(height*if stacked { 45 } else { 60 }/100).max(1);
-            let group_width = icon_size+self.px(7)+self.px(labels[index].chars().count() as i32*12);
             let icon_left = if stacked { (rect.left+rect.right-icon_size)/2 }
-                else { rect.left+((rect.right-rect.left-group_width)/2).max(self.px(4)) };
+                else { rect.left+self.px(14) };
             let icon_top = if stacked { rect.top+self.px(4).min(height/12) } else { (rect.top+rect.bottom-icon_size)/2 };
             draw_settings_icon(graphics,glyphs[index],RECT { left: icon_left, top: icon_top,
                 right: icon_left+icon_size, bottom: icon_top+icon_size },color,self.dpi);
             let label = if stacked { RECT { top: icon_top+icon_size+self.px(1), ..*rect } }
-                else { RECT { left: icon_left+icon_size+self.px(7), right: rect.right-self.px(4), ..*rect } };
+                else { RECT { left: icon_left+icon_size+self.px(9), right: rect.right-self.px(8), ..*rect } };
             let font_size = ((label.bottom-label.top)*96/self.dpi as i32).clamp(8,12);
             text(labels[index],label,font_size,p.page == index,color,if stacked { StringAlignmentCenter } else { StringAlignmentNear });
         }
@@ -519,9 +540,10 @@ impl LauncherUi {
                     fill_round_rect(graphics,x-self.px(6),y-self.px(6),x+self.px(6),y+self.px(6),self.px(6),accent);
                     text(&number.label(&p.draft),RECT { left: track.right+self.px(5), ..control },12,false,fg,StringAlignmentCenter);
                 }
-                Target::Dark | Target::Clock | Target::Shadow | Target::Names => {
+                Target::Dark | Target::Clock | Target::Shadow | Target::Names | Target::RadiusWebOnly => {
                     let checked = match row.target { Target::Dark => dark, Target::Clock => p.draft.theme.clock.show,
-                        Target::Shadow => p.draft.theme.clock.shadow, _ => p.draft.theme.icon.show_name };
+                        Target::Shadow => p.draft.theme.clock.shadow, Target::Names => p.draft.theme.icon.show_name,
+                        _ => p.draft.theme.icon.radius_scope == "web" };
                     let top = control.top+self.px(5); let bottom = control.bottom-self.px(5);
                     fill_round_rect(graphics,control.left,top,control.right,bottom,self.px(14),if checked { 0xff6366f1 } else { line });
                     let cx = if checked { control.right-self.px(13) } else { control.left+self.px(13) };

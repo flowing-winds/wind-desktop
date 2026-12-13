@@ -182,6 +182,8 @@ impl ClockSettings {
 pub struct IconSettings {
     pub size: i32,
     pub radius: i32,
+    /// `all` rounds every icon, `web` only rounds website icons.
+    pub radius_scope: String,
     pub opacity: f64,
     pub gap: i32,
     pub show_name: bool,
@@ -197,6 +199,7 @@ impl Default for IconSettings {
         Self {
             size: 60,
             radius: 16,
+            radius_scope: "all".to_string(),
             opacity: 1.0,
             gap: 50,
             show_name: true,
@@ -209,9 +212,16 @@ impl Default for IconSettings {
 }
 
 impl IconSettings {
+    pub fn radius_for(&self, kind: &str) -> i32 {
+        if self.radius_scope == "web" && kind != "url" { 0 } else { self.radius.clamp(0, 100) }
+    }
+
     fn normalize(&mut self) {
         self.size = self.size.clamp(20, 200);
         self.radius = self.radius.clamp(0, 100);
+        if self.radius_scope != "web" {
+            self.radius_scope = "all".to_string();
+        }
         if !self.opacity.is_finite() {
             self.opacity = 1.0;
         }

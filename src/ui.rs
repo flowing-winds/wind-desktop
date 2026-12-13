@@ -24,7 +24,7 @@ use windows_sys::Win32::Graphics::GdiPlus::{
     InterpolationModeHighQualityBicubic, LinearGradientModeForwardDiagonal,
     MatrixOrderAppend, PixelOffsetModeHighQuality, SmoothingModeAntiAlias, StringAlignmentCenter,
     StringAlignmentNear, StringFormatFlagsNoWrap, StringTrimmingEllipsisCharacter,
-    TextRenderingHintAntiAliasGridFit, UnitPixel, WrapModeClamp,
+    TextRenderingHintClearTypeGridFit, UnitPixel, WrapModeClamp,
 };
 
 use crate::desktop::{self, Placement};
@@ -684,7 +684,7 @@ impl LauncherUi {
         }
         unsafe {
             GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
-            GdipSetTextRenderingHint(graphics, TextRenderingHintAntiAliasGridFit);
+            GdipSetTextRenderingHint(graphics, TextRenderingHintClearTypeGridFit);
             GdipSetPixelOffsetMode(graphics, PixelOffsetModeHighQuality);
             GdipSetCompositingQuality(graphics, CompositingQualityHighQuality);
             GdipSetInterpolationMode(graphics, InterpolationModeHighQualityBicubic);
@@ -712,7 +712,7 @@ impl LauncherUi {
             || graphics.is_null() { return; }
         unsafe {
             GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
-            GdipSetTextRenderingHint(graphics, TextRenderingHintAntiAliasGridFit);
+            GdipSetTextRenderingHint(graphics, TextRenderingHintClearTypeGridFit);
             GdipSetPixelOffsetMode(graphics, PixelOffsetModeHighQuality);
             GdipSetCompositingQuality(graphics, CompositingQualityHighQuality);
             GdipSetInterpolationMode(graphics, InterpolationModeHighQualityBicubic);
@@ -1145,7 +1145,7 @@ impl LauncherUi {
             let tile_top = card.top + self.px(8);
             let tile = RECT { left: card.left + (card_width - tile_size)/2, top: tile_top,
                 right: card.left + (card_width + tile_size)/2, bottom: tile_top + tile_size };
-            let radius = self.px(theme.icon.radius.clamp(0,100));
+            let radius = self.px(theme.icon.radius_for(&item.kind));
             let edge = self.px(5);
             let mut tile_state = 0;
             unsafe {
