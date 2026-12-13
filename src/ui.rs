@@ -43,7 +43,7 @@ use crate::storage::AppData;
 use crate::web_icons::WebIconSource;
 
 mod settings_panel;
-pub use settings_panel::{SettingsAction, SettingsColor};
+pub use settings_panel::SettingsAction;
 
 #[cfg(test)]
 const SIDEBAR_WIDTH: i32 = 112;
@@ -1675,9 +1675,8 @@ impl LauncherUi {
                         (rect.right - rect.left) / 2,
                         dialog.color.as_deref().and_then(parse_hex_argb).unwrap_or(argb(99, 102, 241, 255)));
                 } else {
-                    let path = unsafe {
-                        rounded_rect_path(rect.left, rect.top, rect.right, rect.bottom, (rect.right - rect.left) / 2)
-                    };
+                    let path =
+                        rounded_rect_path(rect.left, rect.top, rect.right, rect.bottom, (rect.right - rect.left) / 2);
                     if !path.is_null() {
                         unsafe {
                             let mut swatch_state = 0;

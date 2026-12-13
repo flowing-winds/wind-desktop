@@ -129,9 +129,9 @@ const WINDOW_TITLE: &str = "Wind Desktop";
 // DWMWA_WINDOW_CORNER_PREFERENCE / DWMWCP_DONOTROUND and
 // DWMWA_BORDER_COLOR / DWMWA_COLOR_NONE. Declared locally so the launcher does
 // not depend on Win11-only constant names exposed by windows-sys.
-const DWMWA_WINDOW_CORNER_PREFERENCE: i32 = 33;
+const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
 const DWMWCP_DONOTROUND: i32 = 1;
-const DWMWA_BORDER_COLOR: i32 = 34;
+const DWMWA_BORDER_COLOR: u32 = 34;
 const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
 const MUTEX_NAME: &str = "Local\\WindDesktop.Rust.SingleInstance";
 const TASKBAR_CREATED_MESSAGE: &str = "TaskbarCreated";
