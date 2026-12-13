@@ -905,9 +905,10 @@ impl LauncherUi {
 
         let drag_cursor = self.item_drag_cursor();
         let drop_target_id = drag_cursor.and_then(|(x, y)| self.drop_category_at(x, y));
+        // The rail is a plain translucent sheet. It used to carry a 1 px white
+        // edge line, but a stroke on the rail's right edge straddled two
+        // columns and the rail already reads as a separate surface without it.
         fill_rect(graphics, offset, 0, sidebar_width + offset, client.bottom, argb(0, 0, 0, 150));
-        draw_line(graphics, sidebar_width + offset - 1, 0, sidebar_width + offset - 1, client.bottom,
-            argb(255, 255, 255, 26), line_width);
 
         for (category, hit_rect) in entries {
             let rect = RECT { left: hit_rect.left + offset, right: hit_rect.right + offset, ..hit_rect };
@@ -2344,6 +2345,17 @@ impl LauncherUi {
         RECT { right: (client.left + self.px(self.sidebar_width)).min(client.right), ..client }
     }
 
+    /// The rail plus the one column its fill bleeds into. GDI+ rasterises a
+    /// fill over pixel centres, so the rail's right edge tints the column just
+    /// past its width. Repainting only `sidebar_rect` left that column
+    /// untouched: a full window repaint (switching groups) painted it, and the
+    /// local repaints while the rail slid away never erased it, so a hairline
+    /// survived after the rail had gone.
+    pub fn sidebar_paint_rect(&self, client: RECT) -> RECT {
+        let rect = self.sidebar_rect(client);
+        RECT { right: (rect.right + 1).min(client.right), ..rect }
+    }
+
     fn sidebar_progress(&self, now: Instant) -> f32 {
         self.sidebar_animation.map(|animation| animation.value(now))
             .unwrap_or(if self.sidebar_visible { 1.0 } else { 0.0 })
@@ -2384,7 +2396,7 @@ impl LauncherUi {
         let animation = self.sidebar_animation?;
         if !animation.active(Instant::now()) { self.sidebar_animation = None; }
         // Include the final frame to restore the background after sliding out.
-        Some(self.sidebar_rect(client))
+        Some(self.sidebar_paint_rect(client))
     }
 
     pub fn hide_sidebar(&mut self) {
@@ -4221,11 +4233,31 @@ mod tests {
         let animation = ui.sidebar_animation.as_mut().unwrap();
         animation.started = Instant::now() - SIDEBAR_DURATION;
         let dirty = ui.sidebar_dirty_rect(client).expect("final cleanup frame");
-        assert_eq!(dirty.right, SIDEBAR_WIDTH);
+        // The rail's translucent fill bleeds one column past its width, so the
+        // cleanup frame has to cover that column too.
+        assert_eq!(dirty.right, SIDEBAR_WIDTH + 1);
         assert_eq!(dirty.bottom, client.bottom);
         assert!(ui.sidebar_dirty_rect(client).is_none());
         assert!(!ui.interaction_animation_active());
         assert_eq!(ui.item_at(40, 240).as_deref(), Some("covered"));
+    }
+
+    #[test]
+    fn rail_repaint_covers_the_column_the_fill_bleeds_into() {
+        let mut ui = launcher(96);
+        let client = RECT { left: 0, top: 0, right: 800, bottom: 600 };
+        assert_eq!(ui.sidebar_rect(client).right, SIDEBAR_WIDTH);
+        assert_eq!(ui.sidebar_paint_rect(client).right, SIDEBAR_WIDTH + 1);
+        // A narrow client clamps the extra column instead of invalidating
+        // outside the window.
+        let narrow = RECT { left: 0, top: 0, right: SIDEBAR_WIDTH, bottom: 600 };
+        assert_eq!(ui.sidebar_paint_rect(narrow).right, SIDEBAR_WIDTH);
+        ui.mouse_move(0, 240);
+        finish_sidebar_animation(&mut ui);
+        assert!(ui.mouse_leave());
+        let animation = ui.sidebar_animation.as_mut().unwrap();
+        animation.started = Instant::now() - SIDEBAR_DURATION;
+        assert_eq!(ui.sidebar_dirty_rect(client).unwrap().right, SIDEBAR_WIDTH + 1);
     }
 
     #[test]

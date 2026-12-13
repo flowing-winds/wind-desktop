@@ -887,7 +887,7 @@ unsafe fn invalidate_dialog_preview(state: *mut AppState) {
 }
 
 unsafe fn invalidate_sidebar(state: *mut AppState) {
-    let rect = (*state).ui.sidebar_rect(dialog_client_rect((*state).hwnd));
+    let rect = (*state).ui.sidebar_paint_rect(dialog_client_rect((*state).hwnd));
     InvalidateRect((*state).hwnd, &rect, 0);
 }
 
