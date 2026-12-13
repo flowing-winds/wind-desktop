@@ -644,6 +644,10 @@ impl LauncherUi {
         scale_px(value, self.dpi)
     }
 
+    pub fn dpi(&self) -> u32 {
+        self.dpi
+    }
+
     /// Follow the window DPI. Every cached pixel size (fonts, icons, background
     /// bitmap) is derived from `dpi`, so drop the caches and let the next frame
     /// rebuild them at the new scale.
@@ -2355,7 +2359,7 @@ impl LauncherUi {
         Some(self.sidebar_rect(client))
     }
 
-    fn hide_sidebar(&mut self) {
+    pub fn hide_sidebar(&mut self) {
         self.sidebar_visible = false;
         self.sidebar_animation = None;
         self.hovered_category = None;

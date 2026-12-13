@@ -26,8 +26,9 @@ use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW,
     CreateSolidBrush, DeleteDC, DeleteObject, EndPaint, GetMonitorInfoW, InvalidateRect,
-    MonitorFromPoint, SelectObject, SetBkColor, SetBkMode, SetTextColor, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, SRCCOPY,
+    MonitorFromPoint, MonitorFromWindow, ScreenToClient, SelectObject, SetBkColor, SetBkMode,
+    SetTextColor, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, PAINTSTRUCT,
+    SRCCOPY,
 };
 use windows_sys::Win32::System::Com::{
     CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
@@ -40,7 +41,7 @@ use windows_sys::Win32::UI::HiDpi::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, GetKeyState, RegisterHotKey, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent,
     UnregisterHotKey, TRACKMOUSEEVENT, TME_LEAVE,
-    MOD_NOREPEAT, VK_A, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_RETURN,
+    MOD_NOREPEAT, VK_A, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_F11, VK_RETURN,
 };
 use windows_sys::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, GetSaveFileNameW, OPENFILENAMEW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST,
@@ -59,11 +60,14 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     LoadCursorW, LoadIconW, MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW,
     RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos,
     SetWindowTextW, SendMessageW, ShowWindow, TrackPopupMenu, TranslateMessage, CS_DBLCLKS,
-    CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HTCLIENT, IDC_ARROW, IDI_APPLICATION, MB_ICONERROR,
+    CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HTCAPTION, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
+    HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDI_APPLICATION,
+    MB_ICONERROR,
     MB_OK, MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW,
     SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, TPM_NONOTIFY, TPM_RIGHTBUTTON, TPM_RETURNCMD,
     WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY,
-    WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_HOTKEY, WM_KEYDOWN,
+    WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HOTKEY,
+    WM_KEYDOWN,
     WM_NCCALCSIZE, WM_NCHITTEST, WM_SYSKEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SETFONT, WM_SIZE, WM_TIMER,
     WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX,
@@ -131,8 +135,19 @@ const WINDOW_TITLE: &str = "Wind Desktop";
 // not depend on Win11-only constant names exposed by windows-sys.
 const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
 const DWMWCP_DONOTROUND: i32 = 1;
+const DWMWCP_ROUND: i32 = 2;
 const DWMWA_BORDER_COLOR: u32 = 34;
 const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
+// F11 toggles between a monitor-sized surface and a floating window. Both
+// modes stay borderless; the windowed size is 96 DPI logical pixels.
+const WINDOWED_WIDTH: i32 = 1280;
+const WINDOWED_HEIGHT: i32 = 720;
+const WINDOWED_MIN_WIDTH: i32 = 720;
+const WINDOWED_MIN_HEIGHT: i32 = 480;
+// Strip at the top of the windowed surface that behaves like a caption.
+const WINDOW_DRAG_BAR: i32 = 28;
+// Grip width used for hit-testing the resize edges.
+const WINDOW_RESIZE_BORDER: i32 = 6;
 const MUTEX_NAME: &str = "Local\\WindDesktop.Rust.SingleInstance";
 const TASKBAR_CREATED_MESSAGE: &str = "TaskbarCreated";
 const WM_APP: u32 = 0x8000;
@@ -193,9 +208,22 @@ impl Drop for OwnedHandle {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WindowMode {
+    Fullscreen,
+    Windowed,
+}
+
+impl WindowMode {
+    fn is_fullscreen(self) -> bool {
+        matches!(self, Self::Fullscreen)
+    }
+}
+
 struct AppState {
     hwnd: HWND,
     monitor_rect: RECT,
+    window_mode: WindowMode,
     tray_added: bool,
     hotkey_registered: bool,
     hotkey_id: i32,
@@ -497,13 +525,108 @@ unsafe fn apply_monitor_rect(hwnd: HWND, rect: RECT) {
     );
 }
 
+fn monitor_info_at(hwnd: HWND) -> Option<MONITORINFO> {
+    unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut info: MONITORINFO = zeroed();
+        info.cbSize = size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(monitor, &mut info) != 0 {
+            Some(info)
+        } else {
+            None
+        }
+    }
+}
+
+fn monitor_rect_of_window(hwnd: HWND) -> RECT {
+    monitor_info_at(hwnd)
+        .map(|info| info.rcMonitor)
+        .unwrap_or_else(|| monitor_rect_at_cursor())
+}
+
+fn work_rect_of_window(hwnd: HWND) -> RECT {
+    monitor_info_at(hwnd)
+        .map(|info| info.rcWork)
+        .unwrap_or_else(|| monitor_rect_at_cursor())
+}
+
+/// Centre the floating window inside the monitor work area. `WINDOWED_*` are
+/// 96 DPI logical pixels, so the window keeps the same visual size on scaled
+/// displays instead of shrinking.
+fn windowed_rect(work: RECT, dpi: u32) -> RECT {
+    let work_width = (work.right - work.left).max(1);
+    let work_height = (work.bottom - work.top).max(1);
+    let width = scale_px(WINDOWED_WIDTH, dpi).min(work_width);
+    let height = scale_px(WINDOWED_HEIGHT, dpi).min(work_height);
+    let left = work.left + (work_width - width) / 2;
+    let top = work.top + (work_height - height) / 2;
+    RECT { left, top, right: left + width, bottom: top + height }
+}
+
+/// A monitor-sized surface must stay square; the floating window looks better
+/// with the Windows 11 system corners.
+fn set_window_corners(hwnd: HWND, mode: WindowMode) {
+    let preference = if mode.is_fullscreen() { DWMWCP_DONOTROUND } else { DWMWCP_ROUND };
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &preference as *const i32 as *const c_void,
+            size_of::<i32>() as u32,
+        );
+    }
+}
+
+unsafe fn toggle_window_mode(hwnd: HWND) {
+    let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState;
+    if state.is_null() {
+        return;
+    }
+
+    cancel_pointer_window(state);
+    (*state).ui.settings_pointer_up();
+    if GetCapture() == hwnd {
+        ReleaseCapture();
+    }
+
+    let next = if (*state).window_mode.is_fullscreen() {
+        WindowMode::Windowed
+    } else {
+        WindowMode::Fullscreen
+    };
+
+    let monitor = monitor_rect_of_window(hwnd);
+    (*state).monitor_rect = monitor;
+    let rect = if next.is_fullscreen() {
+        monitor
+    } else {
+        windowed_rect(work_rect_of_window(hwnd), (*state).ui.dpi())
+    };
+
+    (*state).window_mode = next;
+    set_window_corners(hwnd, next);
+    apply_monitor_rect(hwnd, rect);
+    (*state).ui.reset_hover();
+    (*state).ui.hide_sidebar();
+    (*state).scene_dirty = true;
+    invalidate_window(hwnd);
+}
+
 unsafe fn show_window(hwnd: HWND) {
     let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState;
     if !state.is_null() {
         (*state).ui.prepare_add_dialog_icon(&(*state).app_data);
-        let rect = monitor_rect_at_cursor();
-        (*state).monitor_rect = rect;
-        apply_monitor_rect(hwnd, rect);
+        if (*state).window_mode.is_fullscreen() {
+            let rect = monitor_rect_at_cursor();
+            (*state).monitor_rect = rect;
+            apply_monitor_rect(hwnd, rect);
+        } else if MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL).is_null() {
+            // The floating window lost its monitor; bring it back on the one
+            // under the pointer instead of leaving it off-screen.
+            let rect = monitor_rect_at_cursor();
+            (*state).monitor_rect = rect;
+            apply_monitor_rect(hwnd, windowed_rect(rect, (*state).ui.dpi()));
+        }
     }
     ShowWindow(hwnd, SW_SHOW);
     SetForegroundWindow(hwnd);
@@ -1799,35 +1922,72 @@ unsafe extern "system" fn window_proc(
             }
             0
         }
-        // Borderless launcher: the client area covers the whole window
-        // rectangle so the GDI+ scene paints edge to edge.
-        WM_NCCALCSIZE => {
-            if wparam != 0 {
-                0
-            } else {
-                DefWindowProcW(hwnd, message, wparam, lparam)
+        // Borderless launcher: the client area covers the whole window.
+        // Both cases must return 0 without touching lParam. With wParam ==
+        // FALSE, falling through to DefWindowProc shrinks the client area by
+        // the caption height and the system then caches it, so the title bar
+        // never disappears.
+        WM_NCCALCSIZE => 0,
+        // Fullscreen: every point stays in the client area, because sizing and
+        // dragging are locked. Windowed: expose resize grips on the edges and a
+        // caption strip on top so the floating window can be moved around.
+        WM_NCHITTEST => {
+            if state.is_null() || (*state).window_mode.is_fullscreen() {
+                return HTCLIENT as LRESULT;
             }
+            let (screen_x, screen_y) = point_from_lparam(lparam);
+            let mut point = POINT { x: screen_x, y: screen_y };
+            if ScreenToClient(hwnd, &mut point) == 0 {
+                return HTCLIENT as LRESULT;
+            }
+            let dpi = (*state).ui.dpi();
+            let mut client: RECT = zeroed();
+            GetClientRect(hwnd, &mut client);
+            let border = scale_px(WINDOW_RESIZE_BORDER, dpi);
+            let near_left = point.x < border;
+            let near_right = point.x >= client.right - border;
+            let near_top = point.y < border;
+            let near_bottom = point.y >= client.bottom - border;
+            if near_top && near_left { return HTTOPLEFT as LRESULT; }
+            if near_top && near_right { return HTTOPRIGHT as LRESULT; }
+            if near_bottom && near_left { return HTBOTTOMLEFT as LRESULT; }
+            if near_bottom && near_right { return HTBOTTOMRIGHT as LRESULT; }
+            if near_left { return HTLEFT as LRESULT; }
+            if near_right { return HTRIGHT as LRESULT; }
+            if near_top { return HTTOP as LRESULT; }
+            if near_bottom { return HTBOTTOM as LRESULT; }
+            if point.y < scale_px(WINDOW_DRAG_BAR, dpi) {
+                return HTCAPTION as LRESULT;
+            }
+            HTCLIENT as LRESULT
         }
-        // Sizing and dragging are locked, so every point stays in the client
-        // area. Returning HTCAPTION here would swallow card clicks.
-        WM_NCHITTEST => HTCLIENT as LRESULT,
-        // Pin the window to the monitor rectangle: this blocks Aero Snap,
-        // Win+Arrow resizing and any accidental drag-resize.
+        // Pin the surface to the monitor in fullscreen; in windowed mode only
+        // bound the minimum and maximum track size.
         WM_GETMINMAXINFO => {
             if !state.is_null() {
-                let rect = (*state).monitor_rect;
-                let width = (rect.right - rect.left).max(1);
-                let height = (rect.bottom - rect.top).max(1);
+                let monitor = (*state).monitor_rect;
+                let monitor_width = (monitor.right - monitor.left).max(1);
+                let monitor_height = (monitor.bottom - monitor.top).max(1);
                 let info = &mut *(lparam as *mut MINMAXINFO);
-                info.ptMaxTrackSize = POINT { x: width, y: height };
-                info.ptMinTrackSize = POINT { x: width, y: height };
-                info.ptMaxSize = POINT { x: width, y: height };
-                info.ptMaxPosition = POINT { x: 0, y: 0 };
+                if (*state).window_mode.is_fullscreen() {
+                    info.ptMaxTrackSize = POINT { x: monitor_width, y: monitor_height };
+                    info.ptMinTrackSize = POINT { x: monitor_width, y: monitor_height };
+                    info.ptMaxSize = POINT { x: monitor_width, y: monitor_height };
+                    info.ptMaxPosition = POINT { x: 0, y: 0 };
+                } else {
+                    let dpi = (*state).ui.dpi();
+                    let min_width = scale_px(WINDOWED_MIN_WIDTH, dpi).min(monitor_width);
+                    let min_height = scale_px(WINDOWED_MIN_HEIGHT, dpi).min(monitor_height);
+                    info.ptMinTrackSize = POINT { x: min_width, y: min_height };
+                    info.ptMaxTrackSize = POINT { x: monitor_width, y: monitor_height };
+                    info.ptMaxSize = POINT { x: monitor_width, y: monitor_height };
+                    info.ptMaxPosition = POINT { x: 0, y: 0 };
+                }
             }
             0
         }
         // PER_MONITOR_AWARE_V2 windows no longer get a free client-area resize,
-        // so rebuild DPI-dependent caches here.
+        // so rebuild DPI-dependent caches and restore the expected surface size.
         WM_DPICHANGED => {
             if !state.is_null() {
                 let dpi = (wparam & 0xFFFF) as u32;
@@ -1835,7 +1995,23 @@ unsafe extern "system" fn window_proc(
                 (*state).scene_dirty = true;
                 (*state).back_buffer = None;
                 (*state).scene_buffer = None;
+                let monitor = monitor_rect_of_window(hwnd);
+                (*state).monitor_rect = monitor;
+                let rect = if (*state).window_mode.is_fullscreen() {
+                    monitor
+                } else {
+                    windowed_rect(work_rect_of_window(hwnd), dpi)
+                };
+                apply_monitor_rect(hwnd, rect);
                 invalidate_window(hwnd);
+            }
+            0
+        }
+        WM_EXITSIZEMOVE => {
+            if !state.is_null() {
+                // A dragged window may have landed on another monitor; refresh
+                // the bounds that WM_GETMINMAXINFO and F11 rely on.
+                (*state).monitor_rect = monitor_rect_of_window(hwnd);
             }
             0
         }
@@ -1917,6 +2093,11 @@ unsafe extern "system" fn window_proc(
                         cancel_pointer_window(state);
                         let selected = (*state).ui.selected_ids();
                         delete_items(state, &selected, true);
+                    }
+                    VK_F11 => {
+                        if !(*state).ui.pointer_active() {
+                            toggle_window_mode(hwnd);
+                        }
                     }
                     _ => {}
                 }
@@ -2279,17 +2460,9 @@ fn run() -> Result<(), String> {
             return Err("CreateWindowExW failed".into());
         }
 
-        // A borderless window keeps the resizable frame so DWM still composes
-        // it, which also makes Windows 11 round the corners and draw a border
-        // line. A monitor-sized surface must stay square and edge-free, so opt
-        // out of both; older Windows rejects the attributes and nothing happens.
-        let corner = DWMWCP_DONOTROUND;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            &corner as *const i32 as *const c_void,
-            size_of::<i32>() as u32,
-        );
+        // The launcher starts fullscreen, so the surface stays square and the
+        // DWM border line is dropped. F11 switches to a rounded floating window.
+        set_window_corners(hwnd, WindowMode::Fullscreen);
         let border = DWMWA_COLOR_NONE;
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -2304,6 +2477,7 @@ fn run() -> Result<(), String> {
         let mut state = AppState {
             hwnd,
             monitor_rect,
+            window_mode: WindowMode::Fullscreen,
             tray_added: false,
             hotkey_registered: false,
             hotkey_id: HOTKEY_ID,
