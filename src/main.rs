@@ -520,7 +520,10 @@ unsafe fn schedule_hover_frame(state: *mut AppState) {
     for rect in (*state).ui.hover_dirty_rects() {
         InvalidateRect((*state).hwnd, &rect, 0);
     }
-    if (*state).ui.hover_animation_active() {
+    if let Some(rect) = (*state).ui.sidebar_dirty_rect(dialog_client_rect((*state).hwnd)) {
+        InvalidateRect((*state).hwnd, &rect, 0);
+    }
+    if (*state).ui.interaction_animation_active() {
         if !(*state).hover_timer_running {
             (*state).hover_timer_running = SetTimer((*state).hwnd, HOVER_TIMER_ID, HOVER_FRAME_MS, None) != 0;
         }
@@ -1362,7 +1365,7 @@ unsafe extern "system" fn window_proc(
                     invalidate_sidebar(state);
                 }
                 if !(*state).ui.add_dialog_active()
-                    && ((*state).ui.hover_animation_active() || (*state).hover_timer_running) {
+                    && ((*state).ui.interaction_animation_active() || (*state).hover_timer_running) {
                     schedule_hover_frame(state);
                 }
             }

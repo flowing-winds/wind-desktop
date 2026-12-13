@@ -43,6 +43,33 @@ const CONTENT_TOP: i32 = 36;
 const CACHE_ICON_PIXELS: i32 = 256;
 const TRANSPARENT: u32 = 0x00000000;
 const HOVER_DURATION: Duration = Duration::from_millis(160);
+const SIDEBAR_DURATION: Duration = Duration::from_millis(200);
+
+#[derive(Clone, Copy)]
+struct SidebarAnimation {
+    from: f32,
+    target: f32,
+    started: Instant,
+}
+
+impl SidebarAnimation {
+    fn duration(&self) -> Duration {
+        SIDEBAR_DURATION.mul_f32((self.target - self.from).abs())
+    }
+
+    fn value(&self, now: Instant) -> f32 {
+        let duration = self.duration();
+        if duration.is_zero() { return self.target; }
+        let progress = (now.saturating_duration_since(self.started).as_secs_f32()
+            / duration.as_secs_f32()).clamp(0.0, 1.0);
+        let eased = 1.0 - (1.0 - progress).powi(3);
+        self.from + (self.target - self.from) * eased
+    }
+
+    fn active(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.started) < self.duration()
+    }
+}
 
 #[derive(Clone, Copy)]
 struct HoverAnimation {
@@ -339,6 +366,7 @@ pub struct LauncherUi {
     hovered_item: Option<String>,
     hovered_category: Option<String>,
     sidebar_visible: bool,
+    sidebar_animation: Option<SidebarAnimation>,
     scroll_offset: i32,
     max_scroll: i32,
     card_hits: Vec<CardHit>,
@@ -387,6 +415,7 @@ impl LauncherUi {
             hovered_item: None,
             hovered_category: None,
             sidebar_visible: false,
+            sidebar_animation: None,
             scroll_offset: 0,
             max_scroll: 0,
             card_hits: Vec::new(),
@@ -585,22 +614,24 @@ impl LauncherUi {
 
     fn paint_sidebar(&mut self, graphics: *mut GpGraphics, client: RECT, app_data: &AppData) {
         self.category_hits.clear();
-        if !self.sidebar_visible { return; }
         let sidebar_width = self.px(SIDEBAR_WIDTH);
+        let offset = self.sidebar_offset(Instant::now());
+        if sidebar_width + offset <= 0 { return; }
         let button_size = self.px(SIDEBAR_BUTTON);
         let margin = self.px(SIDEBAR_MARGIN);
         let top_base = self.px(SIDEBAR_TOP);
         let gap = self.px(SIDEBAR_GAP);
         let line_width = self.dpi as f32 / 96.0;
-        fill_rect(graphics, 0, 0, sidebar_width, client.bottom, argb(0, 0, 0, 150));
-        draw_line(graphics, sidebar_width - 1, 0, sidebar_width - 1, client.bottom,
+        fill_rect(graphics, offset, 0, sidebar_width + offset, client.bottom, argb(0, 0, 0, 150));
+        draw_line(graphics, sidebar_width + offset - 1, 0, sidebar_width + offset - 1, client.bottom,
             argb(255, 255, 255, 26), line_width);
 
         let available = (client.bottom - top_base - self.px(24)).max(button_size);
         let visible_count = ((available + gap) / (button_size + gap)).max(1) as usize;
         for (index, category) in app_data.library.categories.iter().take(visible_count).enumerate() {
             let top = top_base + index as i32 * (button_size + gap);
-            let rect = RECT { left: margin, top, right: margin + button_size, bottom: top + button_size };
+            let hit_rect = RECT { left: margin, top, right: margin + button_size, bottom: top + button_size };
+            let rect = RECT { left: hit_rect.left + offset, right: hit_rect.right + offset, ..hit_rect };
             let selected = category.id == self.current_category;
             let hovered = self.hovered_category.as_deref() == Some(category.id.as_str());
             if selected {
@@ -615,7 +646,11 @@ impl LauncherUi {
                     Width: (rect.right - rect.left) as f32 - self.px(8) as f32, Height: self.px(25) as f32 },
                 if selected { argb(255,255,255,255) } else { argb(148,163,184,255) },
                 StringAlignmentCenter, StringAlignmentCenter, true);
-            self.category_hits.push(CategoryHit { category_id: category.id.clone(), rect });
+            if self.sidebar_visible {
+                // Store local coordinates so hit testing follows the slide,
+                // including when the pointer moves between animation frames.
+                self.category_hits.push(CategoryHit { category_id: category.id.clone(), rect: hit_rect });
+            }
         }
     }
 
@@ -1608,16 +1643,53 @@ impl LauncherUi {
         RECT { right: (client.left + self.px(SIDEBAR_WIDTH)).min(client.right), ..client }
     }
 
-    fn sidebar_contains(&self, x: i32, y: i32) -> bool {
-        self.sidebar_visible && x >= 0 && x < self.px(SIDEBAR_WIDTH) && y >= 0
+    fn sidebar_progress(&self, now: Instant) -> f32 {
+        self.sidebar_animation.map(|animation| animation.value(now))
+            .unwrap_or(if self.sidebar_visible { 1.0 } else { 0.0 })
     }
 
-    fn hide_sidebar(&mut self) -> bool {
-        let changed = self.sidebar_visible;
+    fn sidebar_offset(&self, now: Instant) -> i32 {
+        (self.px(SIDEBAR_WIDTH) as f32 * (self.sidebar_progress(now) - 1.0)).round() as i32
+    }
+
+    fn sidebar_contains_at(&self, x: i32, y: i32, now: Instant) -> bool {
+        x >= 0 && x < self.px(SIDEBAR_WIDTH) + self.sidebar_offset(now) && y >= 0
+    }
+
+    fn sidebar_contains(&self, x: i32, y: i32) -> bool {
+        self.sidebar_contains_at(x, y, Instant::now())
+    }
+
+    fn sidebar_category_at(&self, x: i32, y: i32, now: Instant) -> Option<&CategoryHit> {
+        if !self.sidebar_visible || !self.sidebar_contains_at(x, y, now) { return None; }
+        let local_x = x - self.sidebar_offset(now);
+        self.category_hits.iter().find(|hit| point_in_rect(local_x, y, hit.rect))
+    }
+
+    fn set_sidebar_visible(&mut self, visible: bool, now: Instant) -> bool {
+        if visible == self.sidebar_visible { return false; }
+        let from = self.sidebar_progress(now);
+        self.sidebar_visible = visible;
+        self.sidebar_animation = Some(SidebarAnimation {
+            from, target: if visible { 1.0 } else { 0.0 }, started: now,
+        });
+        self.hovered_category = None;
+        if !visible { self.category_hits.clear(); }
+        true
+    }
+
+    pub fn sidebar_dirty_rect(&mut self, client: RECT) -> Option<RECT> {
+        let animation = self.sidebar_animation?;
+        if !animation.active(Instant::now()) { self.sidebar_animation = None; }
+        // Include the final frame to restore the background after sliding out.
+        Some(self.sidebar_rect(client))
+    }
+
+    fn hide_sidebar(&mut self) {
         self.sidebar_visible = false;
+        self.sidebar_animation = None;
         self.hovered_category = None;
         self.category_hits.clear();
-        changed
     }
 
     pub fn reset_hover(&mut self) {
@@ -1637,9 +1709,10 @@ impl LauncherUi {
         self.hovered_item = item;
     }
 
-    pub fn hover_animation_active(&self) -> bool {
+    pub fn interaction_animation_active(&self) -> bool {
         let now = Instant::now();
-        self.hover_animations.values().any(|animation| animation.active(now))
+        self.sidebar_animation.is_some_and(|animation| animation.active(now))
+            || self.hover_animations.values().any(|animation| animation.active(now))
     }
 
     pub fn hover_dirty_rects(&mut self) -> Vec<RECT> {
@@ -1654,22 +1727,23 @@ impl LauncherUi {
         if let Some(dialog) = self.add_dialog.as_mut() {
             return dialog.hovered.take().is_some();
         }
-        let sidebar_changed = self.hide_sidebar();
+        let sidebar_changed = self.set_sidebar_visible(false, Instant::now());
         self.set_hovered_item(None);
         sidebar_changed
     }
 
     pub fn mouse_move(&mut self, x: i32, y: i32) -> bool {
         if self.add_dialog.is_some() { return false; }
+        let now = Instant::now();
+        let reveal_width = if self.sidebar_visible { self.px(SIDEBAR_WIDTH) }
+            else { (self.px(SIDEBAR_WIDTH) + self.sidebar_offset(now)).max(self.px(SIDEBAR_HOTZONE)) };
         let sidebar_visible = x >= 0 && y >= 0
-            && x < self.px(if self.sidebar_visible { SIDEBAR_WIDTH } else { SIDEBAR_HOTZONE });
-        let sidebar_changed = sidebar_visible != self.sidebar_visible;
-        self.sidebar_visible = sidebar_visible;
-        if !sidebar_visible { self.category_hits.clear(); }
-        let hovered_item = if !self.sidebar_contains(x, y) && y >= self.grid_top && y < self.grid_bottom {
+            && x < reveal_width;
+        let sidebar_changed = self.set_sidebar_visible(sidebar_visible, now);
+        let hovered_item = if !self.sidebar_contains_at(x, y, now) && y >= self.grid_top && y < self.grid_bottom {
             self.card_hits.iter().rev().find(|hit| point_in_rect(x,y,hit.rect)).map(|hit| hit.item_id.clone())
         } else { None };
-        let hovered_category = self.category_hits.iter().find(|hit| point_in_rect(x,y,hit.rect))
+        let hovered_category = self.sidebar_category_at(x, y, now)
             .map(|hit| hit.category_id.clone());
         let changed = sidebar_changed || hovered_category != self.hovered_category;
         self.set_hovered_item(hovered_item);
@@ -1679,8 +1753,9 @@ impl LauncherUi {
 
     pub fn click(&mut self, x: i32, y: i32) -> bool {
         if self.add_dialog.is_some() { return false; }
-        if self.sidebar_contains(x, y) {
-            if let Some(category) = self.category_hits.iter().find(|hit| point_in_rect(x,y,hit.rect)).cloned() {
+        let now = Instant::now();
+        if self.sidebar_contains_at(x, y, now) {
+            if let Some(category) = self.sidebar_category_at(x, y, now).cloned() {
                 if category.category_id != self.current_category {
                     self.current_category = category.category_id;
                     self.selected_item = None;
@@ -2224,7 +2299,7 @@ fn intersect_rect(left:RECT,right:RECT)->Option<RECT> {
 #[cfg(test)]
 mod tests {
     use super::{item_tile_color, AddItemKind, CardHit, CategoryHit, HoverAnimation, LauncherUi,
-        HOVER_DURATION, SIDEBAR_HOTZONE, SIDEBAR_WIDTH};
+        SidebarAnimation, HOVER_DURATION, SIDEBAR_DURATION, SIDEBAR_HOTZONE, SIDEBAR_WIDTH};
     use crate::models::{Item, Library, Settings};
     use crate::storage::{AppData, StoragePaths};
     use std::time::{Duration, Instant};
@@ -2239,6 +2314,13 @@ mod tests {
         LauncherUi::new(&data, dpi)
     }
 
+    fn finish_sidebar_animation(ui: &mut LauncherUi) {
+        if let Some(animation) = ui.sidebar_animation.as_mut() {
+            animation.started = Instant::now() - SIDEBAR_DURATION;
+        }
+        ui.sidebar_dirty_rect(RECT { left: 0, top: 0, right: 800, bottom: 600 });
+    }
+
     #[test]
     fn sidebar_only_reveals_at_the_edge_and_hides_on_exit_at_each_dpi() {
         for dpi in [96, 144, 192] {
@@ -2250,10 +2332,12 @@ mod tests {
             assert!(!ui.mouse_move(edge, 60));
             assert!(ui.mouse_move(edge - 1, 60));
             assert!(ui.sidebar_visible);
+            finish_sidebar_animation(&mut ui);
             assert!(!ui.mouse_move(width - 1, 60));
             assert!(ui.sidebar_visible);
             assert!(ui.mouse_move(width, 60));
             assert!(!ui.sidebar_visible);
+            finish_sidebar_animation(&mut ui);
             assert!(!ui.mouse_move(width / 2, 60));
             assert!(!ui.mouse_move(-1, 60));
             assert!(!ui.mouse_move(0, -1));
@@ -2275,6 +2359,7 @@ mod tests {
         });
         ui.select_item("previous");
         assert!(ui.mouse_move(0, 240));
+        finish_sidebar_animation(&mut ui);
         ui.mouse_move(40, 240);
         assert!(ui.hovered_item.is_none());
         assert!(!ui.click(40, 240));
@@ -2283,6 +2368,7 @@ mod tests {
         assert!(ui.double_click(40, 240).is_none());
 
         assert!(ui.mouse_leave());
+        finish_sidebar_animation(&mut ui);
         ui.mouse_move(40, 240);
         assert_eq!(ui.hovered_item.as_deref(), Some("covered"));
         assert!(ui.click(40, 240));
@@ -2294,6 +2380,7 @@ mod tests {
     fn sidebar_stays_open_for_category_changes_and_resets_for_dialogs_and_hiding() {
         let mut ui = launcher(96);
         assert!(ui.mouse_move(0, 60));
+        finish_sidebar_animation(&mut ui);
         ui.category_hits.push(CategoryHit {
             category_id: "other".to_string(),
             rect: RECT { left: 16, top: 28, right: 96, bottom: 108 },
@@ -2306,6 +2393,7 @@ mod tests {
 
         ui.open_add_dialog(AddItemKind::Url);
         assert!(!ui.sidebar_visible);
+        assert!(ui.sidebar_animation.is_none());
         assert!(ui.category_hits.is_empty());
         assert!(!ui.mouse_move(0, 60));
         ui.close_add_dialog();
@@ -2313,7 +2401,108 @@ mod tests {
         assert!(ui.mouse_move(0, 60));
         ui.release_resources();
         assert!(!ui.sidebar_visible);
+        assert!(ui.sidebar_animation.is_none());
         assert!(ui.category_hits.is_empty());
+    }
+
+    #[test]
+    fn sidebar_slide_eases_to_each_target_without_overshoot() {
+        let now = Instant::now();
+        for (from, target) in [(0.0, 1.0), (1.0, 0.0)] {
+            let animation = SidebarAnimation { from, target, started: now };
+            assert_eq!(animation.value(now), from);
+            assert!(animation.active(now));
+            let mut previous = from;
+            for millis in 0..=240 {
+                let value = animation.value(now + Duration::from_millis(millis));
+                assert!((0.0..=1.0).contains(&value));
+                assert!((value - previous) * (target - from) >= 0.0);
+                previous = value;
+            }
+            assert_eq!(animation.value(now + SIDEBAR_DURATION), target);
+            assert!(!animation.active(now + SIDEBAR_DURATION));
+        }
+    }
+
+    #[test]
+    fn sidebar_reverses_from_its_current_position_and_shortens_the_return() {
+        let mut ui = launcher(96);
+        let now = Instant::now();
+        assert!(ui.set_sidebar_visible(true, now));
+        let reversed_at = now + Duration::from_millis(60);
+        let visible = ui.sidebar_progress(reversed_at);
+        assert!(visible > 0.0 && visible < 1.0);
+        assert!(ui.set_sidebar_visible(false, reversed_at));
+        assert_eq!(ui.sidebar_progress(reversed_at), visible);
+        let leaving = ui.sidebar_animation.unwrap();
+        assert!(leaving.duration() < SIDEBAR_DURATION);
+        let reentered_at = reversed_at + Duration::from_millis(30);
+        let remaining = ui.sidebar_progress(reentered_at);
+        assert!(remaining > 0.0 && remaining < visible);
+        assert!(ui.set_sidebar_visible(true, reentered_at));
+        assert_eq!(ui.sidebar_progress(reentered_at), remaining);
+        let entering = ui.sidebar_animation.unwrap();
+        assert_eq!(ui.sidebar_progress(reentered_at + entering.duration()), 1.0);
+    }
+
+    #[test]
+    fn sidebar_clicks_follow_the_sliding_buttons_at_each_dpi() {
+        for dpi in [96, 144, 192] {
+            let mut ui = launcher(dpi);
+            let now = Instant::now();
+            ui.set_sidebar_visible(true, now);
+            ui.category_hits.push(CategoryHit {
+                category_id: "moving".to_string(),
+                rect: RECT { left: ui.px(16), top: ui.px(28), right: ui.px(96), bottom: ui.px(108) },
+            });
+            let halfway = now + Duration::from_millis(40);
+            let offset = ui.sidebar_offset(halfway);
+            let x = ui.px(80) + offset;
+            let y = ui.px(60);
+            assert!(offset < 0 && x >= 0);
+            assert_eq!(ui.sidebar_category_at(x, y, halfway).unwrap().category_id, "moving");
+            assert!(ui.sidebar_category_at(ui.px(96) + offset, y, halfway).is_none());
+            assert!(ui.sidebar_category_at(-1, y, halfway).is_none());
+            assert!(ui.sidebar_category_at(ui.px(SIDEBAR_WIDTH), y, halfway).is_none());
+        }
+    }
+
+    #[test]
+    fn closing_sidebar_blocks_covered_items_until_the_final_frame_and_then_stops() {
+        let mut ui = launcher(96);
+        ui.grid_top = 180;
+        ui.grid_bottom = 600;
+        ui.card_hits.push(CardHit {
+            item_id: "covered".to_string(),
+            rect: RECT { left: 24, top: 200, right: 100, bottom: 280 },
+        });
+        ui.mouse_move(0, 240);
+        finish_sidebar_animation(&mut ui);
+        assert!(ui.mouse_leave());
+        assert!(!ui.sidebar_visible);
+        assert!(ui.interaction_animation_active());
+        assert!(ui.item_at(40, 240).is_none());
+        assert!(ui.double_click(40, 240).is_none());
+        assert!(!ui.click(40, 240));
+        let client = RECT { left: 0, top: 0, right: 800, bottom: 600 };
+        let animation = ui.sidebar_animation.as_mut().unwrap();
+        animation.started = Instant::now() - SIDEBAR_DURATION;
+        let dirty = ui.sidebar_dirty_rect(client).expect("final cleanup frame");
+        assert_eq!(dirty.right, SIDEBAR_WIDTH);
+        assert_eq!(dirty.bottom, client.bottom);
+        assert!(ui.sidebar_dirty_rect(client).is_none());
+        assert!(!ui.interaction_animation_active());
+        assert_eq!(ui.item_at(40, 240).as_deref(), Some("covered"));
+    }
+
+    #[test]
+    fn pointer_can_reopen_the_visible_part_of_a_closing_sidebar() {
+        let mut ui = launcher(96);
+        ui.mouse_move(0, 60);
+        finish_sidebar_animation(&mut ui);
+        ui.mouse_leave();
+        assert!(ui.mouse_move(40, 60));
+        assert!(ui.sidebar_visible);
     }
 
     #[test]
