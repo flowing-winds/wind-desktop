@@ -54,7 +54,7 @@ use windows_sys::Win32::UI::Shell::{
     NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, AttachThreadInput, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
     DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect, GetCursorPos,
     GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, KillTimer,
     GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsWindowVisible,
@@ -119,6 +119,13 @@ extern "system" {
 #[link(name = "comdlg32")]
 extern "system" {
     fn ChooseColorW(dialog: *mut ChooseColorW) -> i32;
+}
+
+// windows-sys 0.59 does not expose AttachThreadInput in either of the obvious
+// modules, so declare it here like ChooseColorW above.
+#[link(name = "user32")]
+extern "system" {
+    fn AttachThreadInput(id_attach: u32, id_attach_to: u32, f_attach: i32) -> i32;
 }
 
 const TIMER_ID: usize = 1;
