@@ -275,9 +275,34 @@ impl AppData {
     }
 }
 
+const MAX_ICON_BYTES: u64 = 4 * 1024 * 1024;
+/// Formats the icon loader can draw: SVG through resvg, the rest through GDI+.
+const ICON_EXTENSIONS: [&str; 8] = ["svg", "png", "jpg", "jpeg", "bmp", "gif", "ico", "webp"];
+
 pub fn import_icon(source: &Path, paths: &StoragePaths) -> Result<String, String> {
     if !source.is_file() {
         return Err("请选择有效的图标文件".to_string());
+    }
+    let extension = source
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| value.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !ICON_EXTENSIONS.contains(&extension.as_str()) {
+        return Err("自定义图标支持 SVG、PNG、JPG、BMP、GIF、ICO 和 WebP。".to_string());
+    }
+    let size = fs::metadata(source)
+        .map_err(|error| format!("无法读取图标文件：{error}"))?
+        .len();
+    if size == 0 {
+        return Err("图标文件为空".to_string());
+    }
+    if size > MAX_ICON_BYTES {
+        return Err("图标文件超过 4 MB".to_string());
+    }
+    if extension == "svg" {
+        // Reject broken SVG now instead of silently falling back to a system icon later.
+        crate::svg_icons::validate_file(source)?;
     }
     let file_name = source
         .file_name()

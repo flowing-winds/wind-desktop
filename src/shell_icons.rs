@@ -13,6 +13,7 @@ use windows_sys::Win32::Graphics::GdiPlus::{
 };
 
 use crate::models::Item;
+use crate::svg_icons;
 
 const CACHE_LIMIT: usize = 24;
 const MAX_ICON_PIXELS: i32 = 256;
@@ -294,12 +295,8 @@ fn load_icon(item: &Item, target_px: i32, assets_dir: &Path) -> Option<CachedIco
         .as_deref()
         .and_then(|value| local_icon_path(value, assets_dir))
     {
-        let path_wide = wide(&path.to_string_lossy());
-        let mut image: *mut GpBitmap = null_mut();
-        if unsafe { GdipCreateBitmapFromFile(path_wide.as_ptr(), &mut image) } == 0 {
-            if let Some(icon) = CachedIcon::from_image(image as *mut GpImage) {
-                return Some(icon);
-            }
+        if let Some(icon) = load_image_file(&path, target_px) {
+            return Some(icon);
         }
     }
 
@@ -337,6 +334,32 @@ fn local_icon_path(value: &str, assets_dir: &Path) -> Option<std::path::PathBuf>
     let resolved = if path.is_absolute() { path.to_path_buf() } else { assets_dir.join(path) };
     // Cache lookups must not touch disk. The image loader handles missing files.
     Some(resolved)
+}
+
+/// Custom icons are either vector (SVG) or bitmap (PNG, ICO, WebP, ...).
+fn load_image_file(path: &Path, target_px: i32) -> Option<CachedIcon> {
+    if svg_icons::has_svg_extension(path) {
+        return svg_file_icon(path, target_px);
+    }
+    if let Some(icon) = bitmap_file_icon(path) {
+        return Some(icon);
+    }
+    // A vector file saved without its extension still loads when the content is SVG.
+    svg_file_icon(path, target_px)
+}
+
+fn bitmap_file_icon(path: &Path) -> Option<CachedIcon> {
+    let path_wide = wide(&path.to_string_lossy());
+    let mut image: *mut GpBitmap = null_mut();
+    if unsafe { GdipCreateBitmapFromFile(path_wide.as_ptr(), &mut image) } != 0 {
+        return None;
+    }
+    CachedIcon::from_image(image as *mut GpImage)
+}
+
+fn svg_file_icon(path: &Path, target_px: i32) -> Option<CachedIcon> {
+    let bitmap = svg_icons::render_bitmap_file(path, target_px.max(1) as u32).ok()?;
+    CachedIcon::from_scan0(bitmap.width as i32, bitmap.height as i32, bitmap.pixels)
 }
 
 fn extract_icon_file(path: &str, icon_index: i32, target_px: i32) -> Option<CachedIcon> {

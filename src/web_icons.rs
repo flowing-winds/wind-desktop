@@ -4,12 +4,11 @@ use std::path::Path;
 use std::ptr::null_mut;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use resvg::{tiny_skia, usvg};
-
 use crate::storage::StoragePaths;
+use crate::svg_icons;
 
 const MAX_ICON_BYTES: u64 = 4 * 1024 * 1024;
-const FAVICONS_PAGE_RENDER_PIXELS: f32 = 256.0;
+const FAVICONS_PAGE_RENDER_PIXELS: u32 = 256;
 const FAVICONS_PAGE_API: &str = "https://favicons.page/color/";
 const TWENTY_ICONS_API: &str = "https://twenty-icons.com/";
 
@@ -151,24 +150,7 @@ fn download_icon(paths: &StoragePaths, url: &str) -> Result<String, String> {
 }
 
 fn render_svg(bytes: &[u8], destination: &Path) -> Result<(), String> {
-    let options = usvg::Options::default();
-    let tree = usvg::Tree::from_data(bytes, &options)
-        .map_err(|error| format!("favicons.page 返回的 SVG 无法解析: {error}"))?;
-    let source_width = tree.size().width().max(1.0);
-    let source_height = tree.size().height().max(1.0);
-    let scale = FAVICONS_PAGE_RENDER_PIXELS / source_width.max(source_height);
-    let width = (source_width * scale).round().max(1.0) as u32;
-    let height = (source_height * scale).round().max(1.0) as u32;
-    let mut pixmap = tiny_skia::Pixmap::new(width, height)
-        .ok_or_else(|| "无法创建 SVG 渲染画布".to_string())?;
-    resvg::render(
-        &tree,
-        tiny_skia::Transform::from_scale(scale, scale),
-        &mut pixmap.as_mut(),
-    );
-    pixmap
-        .save_png(destination)
-        .map_err(|error| format!("保存 SVG 图标失败: {error}"))
+    svg_icons::render_png(bytes, FAVICONS_PAGE_RENDER_PIXELS, destination)
 }
 
 fn download_file(url: &str, destination: &Path) -> Result<(), String> {

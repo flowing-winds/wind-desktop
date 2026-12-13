@@ -1996,9 +1996,14 @@ impl LauncherUi {
 
     pub fn set_add_dialog_custom_icon(&mut self, path: String) {
         if let Some(dialog) = self.add_dialog.as_mut() {
+            let file_name = path
+                .rsplit(|value| value == '/' || value == '\\')
+                .next()
+                .unwrap_or(path.as_str())
+                .to_string();
             dialog.custom_icon = Some(path);
             dialog.icon_choice = AddIconChoice::Custom;
-            dialog.hint = "已选择自定义图标".to_string();
+            dialog.hint = format!("已选择自定义图标：{file_name}");
             dialog.error.clear();
         }
     }

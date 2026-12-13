@@ -6,6 +6,7 @@ mod models;
 mod motion;
 mod shell_icons;
 mod storage;
+mod svg_icons;
 mod ui;
 mod web_icons;
 
@@ -1257,7 +1258,7 @@ unsafe fn fetch_dialog_icon(state: *mut AppState) {
 }
 
 unsafe fn pick_custom_dialog_icon(state: *mut AppState) {
-    let filter = "图片文件\0*.png;*.jpg;*.jpeg;*.bmp;*.ico;*.webp\0所有文件\0*.*\0";
+    let filter = "图片与矢量图标\0*.svg;*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.ico;*.webp\0SVG 矢量图标\0*.svg\0所有文件\0*.*\0";
     let Some(path) = pick_file((*state).hwnd, "选择自定义图标", filter) else {
         return;
     };
