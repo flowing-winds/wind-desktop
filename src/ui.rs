@@ -28,7 +28,8 @@ use windows_sys::Win32::Graphics::GdiPlus::{
 };
 
 use crate::desktop::{self, Placement};
-use crate::models::{GridPosition, Item, Library, Theme};
+use crate::categories::{self, ICON_CHOICES};
+use crate::models::{Category, GridPosition, Item, Library, Theme};
 use crate::motion::{CardMotion, CardPose, LAND_DURATION, REORDER_DURATION};
 use crate::shell_icons::{ShellIcon, ShellIconCache};
 use crate::storage::AppData;
@@ -103,6 +104,45 @@ struct CardHit {
 struct CategoryHit {
     category_id: String,
     rect: RECT,
+}
+
+#[derive(Clone)]
+pub enum CategoryDialogMode {
+    Create,
+    Edit(String),
+    Delete(String),
+}
+
+#[derive(Clone)]
+pub struct CategoryDialogData {
+    pub mode: CategoryDialogMode,
+    pub label: String,
+    pub icon: String,
+    pub target_id: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CategoryDialogTarget { Close, Save, Icon(usize), Destination }
+
+struct CategoryDialogState {
+    data: CategoryDialogData,
+    item_count: usize,
+    target_label: String,
+    error: String,
+    hovered: Option<CategoryDialogTarget>,
+}
+
+pub enum CategoryDialogEvent { Close, Save, ChooseDestination(RECT) }
+
+pub struct CategoryDialogLayout {
+    pub scale: f32,
+    pub name: RECT,
+    panel: RECT,
+    close: RECT,
+    cancel: RECT,
+    save: RECT,
+    destination: RECT,
+    icons: Vec<RECT>,
 }
 
 #[derive(Clone, Copy)]
@@ -457,6 +497,8 @@ pub struct LauncherUi {
     hovered_category: Option<String>,
     sidebar_visible: bool,
     sidebar_animation: Option<SidebarAnimation>,
+    sidebar_scroll: usize,
+    sidebar_capacity: usize,
     scroll_offset: i32,
     max_scroll: i32,
     card_hits: Vec<CardHit>,
@@ -477,6 +519,7 @@ pub struct LauncherUi {
     missing_paths: HashMap<String, bool>,
     dpi: u32,
     add_dialog: Option<AddDialogState>,
+    category_dialog: Option<CategoryDialogState>,
 }
 
 impl LauncherUi {
@@ -512,6 +555,8 @@ impl LauncherUi {
             hovered_category: None,
             sidebar_visible: false,
             sidebar_animation: None,
+            sidebar_scroll: 0,
+            sidebar_capacity: 1,
             scroll_offset: 0,
             max_scroll: 0,
             card_hits: Vec::new(),
@@ -532,6 +577,7 @@ impl LauncherUi {
             missing_paths: HashMap::new(),
             dpi: dpi.max(96),
             add_dialog: None,
+            category_dialog: None,
         }
     }
 
@@ -575,7 +621,7 @@ impl LauncherUi {
 
         self.paint_background(graphics, client, app_data);
         self.paint_clock(graphics, client, app_data);
-        if self.add_dialog.is_some() {
+        if self.modal_active() {
             let items = visible_items(&app_data.library, &self.current_category);
             self.paint_cards(graphics, client, &app_data.settings.theme, &items,
                 &app_data.paths.assets_dir);
@@ -602,7 +648,9 @@ impl LauncherUi {
             GdipSetClipRectI(graphics, dirty.left, dirty.top, dirty.right - dirty.left,
                 dirty.bottom - dirty.top, CombineModeReplace);
         }
-        if self.add_dialog.is_some() {
+        if self.category_dialog.is_some() {
+            self.paint_category_dialog(graphics, client);
+        } else if self.add_dialog.is_some() {
             self.paint_add_dialog(graphics, client, app_data, preview_only);
         } else {
             let items = visible_items(&app_data.library, &self.current_category);
@@ -726,7 +774,9 @@ impl LauncherUi {
 
         let available = (client.bottom - top_base - self.px(24)).max(button_size);
         let visible_count = ((available + gap) / (button_size + gap)).max(1) as usize;
-        for (index, category) in app_data.library.categories.iter().take(visible_count).enumerate() {
+        self.sidebar_capacity = visible_count;
+        self.sidebar_scroll = self.sidebar_scroll.min(app_data.library.categories.len().saturating_sub(visible_count));
+        for (index, category) in app_data.library.categories.iter().skip(self.sidebar_scroll).take(visible_count).enumerate() {
             let top = top_base + index as i32 * (button_size + gap);
             let hit_rect = RECT { left: margin, top, right: margin + button_size, bottom: top + button_size };
             let rect = RECT { left: hit_rect.left + offset, right: hit_rect.right + offset, ..hit_rect };
@@ -749,6 +799,15 @@ impl LauncherUi {
                 // including when the pointer moves between animation frames.
                 self.category_hits.push(CategoryHit { category_id: category.id.clone(), rect: hit_rect });
             }
+        }
+        if app_data.library.categories.len() > visible_count {
+            draw_text_cached(graphics, &self.ui_face, self.px(10), false,
+                &format!("{}–{} / {}", self.sidebar_scroll + 1,
+                    (self.sidebar_scroll + visible_count).min(app_data.library.categories.len()),
+                    app_data.library.categories.len()),
+                RectF { X: offset as f32, Y: (client.bottom - self.px(22)) as f32,
+                    Width: sidebar_width as f32, Height: self.px(18) as f32 },
+                argb(148, 163, 184, 255), StringAlignmentCenter, StringAlignmentCenter, false);
         }
     }
 
@@ -1792,6 +1851,218 @@ impl LauncherUi {
         })
     }
 
+    pub fn modal_active(&self) -> bool {
+        self.add_dialog.is_some() || self.category_dialog.is_some()
+    }
+
+    pub fn category_dialog_active(&self) -> bool { self.category_dialog.is_some() }
+
+    pub fn open_category_dialog(&mut self, mode: CategoryDialogMode, library: &Library) {
+        self.cancel_pointer();
+        self.reset_hover();
+        self.hide_sidebar();
+        let category = match &mode {
+            CategoryDialogMode::Create => None,
+            CategoryDialogMode::Edit(id) | CategoryDialogMode::Delete(id) =>
+                library.categories.iter().find(|category| &category.id == id),
+        };
+        let default_target = library.categories.iter().find(|category| category.id == "General")
+            .cloned().unwrap_or_else(Category::general);
+        let item_count = category.map(|category| library.items.iter()
+            .filter(|item| item.category == category.id).count()).unwrap_or(0);
+        self.category_dialog = Some(CategoryDialogState {
+            data: CategoryDialogData { mode,
+                label: category.map(|category| category.label.clone()).unwrap_or_default(),
+                icon: category.map(|category| category.icon.clone()).unwrap_or_else(|| "layers".into()),
+                target_id: default_target.id,
+            },
+            target_label: default_target.label, item_count, error: String::new(), hovered: None,
+        });
+    }
+
+    pub fn close_category_dialog(&mut self) { self.category_dialog = None; }
+
+    pub fn category_dialog_data(&self) -> Option<CategoryDialogData> {
+        self.category_dialog.as_ref().map(|dialog| dialog.data.clone())
+    }
+
+    pub fn update_category_name(&mut self, label: String) {
+        if let Some(dialog) = self.category_dialog.as_mut() {
+            if dialog.data.label != label { dialog.data.label = label; dialog.error.clear(); }
+        }
+    }
+
+    pub fn set_category_dialog_error(&mut self, error: String) {
+        if let Some(dialog) = self.category_dialog.as_mut() { dialog.error = error; }
+    }
+
+    pub fn set_category_destination(&mut self, category: &Category) {
+        if let Some(dialog) = self.category_dialog.as_mut() {
+            dialog.data.target_id = category.id.clone();
+            dialog.target_label = category.label.clone();
+            dialog.error.clear();
+        }
+    }
+
+    pub fn category_dialog_layout(&self, client: RECT) -> Option<CategoryDialogLayout> {
+        let deleting = matches!(&self.category_dialog.as_ref()?.data.mode, CategoryDialogMode::Delete(_));
+        let height = if deleting { 306 } else { 442 };
+        let scale = (self.dpi as f32 / 96.0)
+            .min((client.right - client.left - 24).max(1) as f32 / 536.0)
+            .min((client.bottom - client.top - 24).max(1) as f32 / height as f32).max(0.1);
+        let px = |value: i32| (value as f32 * scale).round() as i32;
+        let left = client.left + (client.right - client.left - px(536)) / 2;
+        let top = client.top + (client.bottom - client.top - px(height)) / 2;
+        let rect = |x: i32, y: i32, w: i32, h: i32| RECT {
+            left: left + px(x), top: top + px(y), right: left + px(x+w), bottom: top + px(y+h),
+        };
+        Some(CategoryDialogLayout {
+            scale, panel: rect(0, 0, 536, height), name: rect(28, 96, 480, 44),
+            close: rect(480, 18, 30, 30), cancel: rect(312, height-62, 88, 38),
+            save: rect(412, height-62, 96, 38), destination: rect(28, 150, 480, 44),
+            icons: (0..ICON_CHOICES.len()).map(|index|
+                rect(28 + (index % 6) as i32 * 81, 182 + (index / 6) as i32 * 76, 74, 68)).collect(),
+        })
+    }
+
+    fn category_dialog_target(&self, x: i32, y: i32, client: RECT) -> Option<CategoryDialogTarget> {
+        let layout = self.category_dialog_layout(client)?;
+        if point_in_rect(x, y, layout.close) || point_in_rect(x, y, layout.cancel) {
+            return Some(CategoryDialogTarget::Close);
+        }
+        if point_in_rect(x, y, layout.save) { return Some(CategoryDialogTarget::Save); }
+        if matches!(&self.category_dialog.as_ref()?.data.mode, CategoryDialogMode::Delete(_)) {
+            if point_in_rect(x, y, layout.destination) { return Some(CategoryDialogTarget::Destination); }
+        } else {
+            return layout.icons.iter().position(|rect| point_in_rect(x, y, *rect))
+                .map(CategoryDialogTarget::Icon);
+        }
+        None
+    }
+
+    pub fn category_dialog_mouse_move(&mut self, x: i32, y: i32, client: RECT) -> bool {
+        let hovered = self.category_dialog_target(x, y, client);
+        let Some(dialog) = self.category_dialog.as_mut() else { return false; };
+        let changed = hovered != dialog.hovered;
+        dialog.hovered = hovered;
+        changed
+    }
+
+    pub fn category_dialog_click(&mut self, x: i32, y: i32, client: RECT) -> Option<CategoryDialogEvent> {
+        match self.category_dialog_target(x, y, client)? {
+            CategoryDialogTarget::Close => Some(CategoryDialogEvent::Close),
+            CategoryDialogTarget::Save => Some(CategoryDialogEvent::Save),
+            CategoryDialogTarget::Destination =>
+                Some(CategoryDialogEvent::ChooseDestination(self.category_dialog_layout(client)?.destination)),
+            CategoryDialogTarget::Icon(index) => {
+                self.category_dialog.as_mut()?.data.icon = ICON_CHOICES[index].0.to_string();
+                None
+            }
+        }
+    }
+
+    fn paint_category_dialog(&self, graphics: *mut GpGraphics, client: RECT) {
+        let Some(dialog) = self.category_dialog.as_ref() else { return; };
+        let Some(layout) = self.category_dialog_layout(client) else { return; };
+        let dpi = (layout.scale * 96.0).round().max(1.0) as u32;
+        let px = |value| scale_px(value, dpi);
+        let panel = layout.panel;
+        fill_rect(graphics, client.left, client.top, client.right, client.bottom, argb(15,23,42,118));
+        fill_round_rect(graphics, panel.left+px(8), panel.top+px(8), panel.right+px(8), panel.bottom+px(8),
+            px(18), argb(15,23,42,24));
+        fill_round_rect(graphics, panel.left, panel.top, panel.right, panel.bottom, px(18), argb(255,255,255,255));
+        let text = |label: &str, x: i32, y: i32, w: i32, h: i32, size, bold, color| {
+            draw_text_cached(graphics, &self.ui_face, px(size), bold, label,
+                RectF { X: (panel.left+px(x)) as f32, Y: (panel.top+px(y)) as f32,
+                    Width: px(w) as f32, Height: px(h) as f32 },
+                color, StringAlignmentNear, StringAlignmentCenter, true);
+        };
+        let deleting = matches!(&dialog.data.mode, CategoryDialogMode::Delete(_));
+        let title = match &dialog.data.mode { CategoryDialogMode::Create => "新增分组",
+            CategoryDialogMode::Edit(_) => "编辑分组", CategoryDialogMode::Delete(_) => "删除分组" };
+        text(title, 28, 18, 420, 34, 22, true, argb(15,23,42,255));
+        paint_dialog_action(graphics, &self.ui_face, layout.close, "×", false,
+            dialog.hovered == Some(CategoryDialogTarget::Close), dpi);
+        if deleting {
+            text(&format!("删除“{}”", dialog.data.label), 28, 64, 480, 28, 15, true, argb(15,23,42,255));
+            text(&format!("{} 个项目将移到下方分组，原始文件保留。", dialog.item_count),
+                28, 96, 480, 24, 13, false, argb(100,116,139,255));
+            text("接收项目的分组", 28, 124, 480, 24, 13, true, argb(71,85,105,255));
+            paint_dialog_action(graphics, &self.ui_face, layout.destination,
+                &format!("{}   ▾", dialog.target_label), false,
+                dialog.hovered == Some(CategoryDialogTarget::Destination), dpi);
+        } else {
+            text(&format!("分组名称（最多 {} 个字）", categories::MAX_LABEL_LENGTH),
+                28, 66, 480, 24, 13, true, argb(71,85,105,255));
+            paint_dialog_field(graphics, layout.name, false, dpi);
+            text("选择图标", 28, 150, 480, 24, 13, true, argb(71,85,105,255));
+            for (index, (key, label)) in ICON_CHOICES.iter().enumerate() {
+                let rect = layout.icons[index];
+                let selected = dialog.data.icon == *key;
+                let hovered = dialog.hovered == Some(CategoryDialogTarget::Icon(index));
+                fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, px(10),
+                    if selected { argb(99,102,241,255) } else if hovered { argb(238,242,255,255) }
+                    else { argb(248,250,252,255) });
+                let color = if selected { argb(255,255,255,255) } else { argb(100,116,139,255) };
+                draw_category_icon(graphics, key, RECT { top: rect.top-px(5), ..rect }, color, selected, dpi);
+                draw_text_cached(graphics, &self.ui_face, px(11), selected, label,
+                    RectF { X: rect.left as f32, Y: (rect.top+px(45)) as f32,
+                        Width: (rect.right-rect.left) as f32, Height: px(20) as f32 },
+                    color, StringAlignmentCenter, StringAlignmentCenter, false);
+            }
+        }
+        let error_y = if deleting { 204 } else { 336 };
+        text(&dialog.error, 28, error_y, 480, 32, 12, false, argb(220,38,38,255));
+        paint_dialog_button(graphics, &self.ui_face, layout.cancel, "取消", false,
+            dialog.hovered == Some(CategoryDialogTarget::Close), dpi);
+        paint_dialog_button(graphics, &self.ui_face, layout.save, if deleting { "确认删除" } else { "保存" },
+            true, dialog.hovered == Some(CategoryDialogTarget::Save), dpi);
+    }
+
+    pub fn select_category(&mut self, id: &str) -> bool {
+        if self.current_category == id { return false; }
+        self.current_category = id.to_string();
+        self.selected_item = None;
+        self.selected_items.clear();
+        self.selection_anchor = None;
+        self.pointer = None;
+        self.placements.clear();
+        self.card_hits.clear();
+        self.grid = None;
+        self.card_motions.clear();
+        self.reset_hover();
+        self.scroll_offset = 0;
+        self.max_scroll = 0;
+        true
+    }
+
+    pub fn reveal_category(&mut self, id: &str, library: &Library) {
+        if let Some(index) = library.categories.iter().position(|category| category.id == id) {
+            if index < self.sidebar_scroll { self.sidebar_scroll = index; }
+            else if index >= self.sidebar_scroll + self.sidebar_capacity {
+                self.sidebar_scroll = index + 1 - self.sidebar_capacity;
+            }
+        }
+    }
+
+    pub fn category_at(&self, x: i32, y: i32) -> Option<String> {
+        self.sidebar_category_at(x, y, Instant::now()).map(|hit| hit.category_id.clone())
+    }
+
+    pub fn sidebar_wheel(&mut self, delta: i32, category_count: usize) -> bool {
+        let steps = delta / 120;
+        if steps == 0 { return false; }
+        let next = (self.sidebar_scroll as i64 - steps as i64)
+            .clamp(0, category_count.saturating_sub(self.sidebar_capacity) as i64) as usize;
+        if next == self.sidebar_scroll { return false; }
+        self.sidebar_scroll = next;
+        self.category_hits.clear();
+        self.hovered_category = None;
+        true
+    }
+
+    pub fn pointer_over_sidebar(&self) -> bool { self.sidebar_visible }
+
     pub fn current_category(&self) -> &str {
         &self.current_category
     }
@@ -1933,6 +2204,9 @@ impl LauncherUi {
     pub fn reset_card_motions(&mut self) { self.card_motions.clear(); }
 
     pub fn mouse_leave(&mut self) -> bool {
+        if let Some(dialog) = self.category_dialog.as_mut() {
+            return dialog.hovered.take().is_some();
+        }
         if let Some(dialog) = self.add_dialog.as_mut() {
             return dialog.hovered.take().is_some();
         }
@@ -1942,7 +2216,7 @@ impl LauncherUi {
     }
 
     pub fn mouse_move(&mut self, x: i32, y: i32) -> bool {
-        if self.add_dialog.is_some() { return false; }
+        if self.modal_active() { return false; }
         let now = Instant::now();
         let reveal_width = if self.sidebar_visible { self.px(SIDEBAR_WIDTH) }
             else { (self.px(SIDEBAR_WIDTH) + self.sidebar_offset(now)).max(self.px(SIDEBAR_HOTZONE)) };
@@ -1961,25 +2235,11 @@ impl LauncherUi {
     }
 
     pub fn click(&mut self, x: i32, y: i32) -> bool {
-        if self.add_dialog.is_some() { return false; }
+        if self.modal_active() { return false; }
         let now = Instant::now();
         if self.sidebar_contains_at(x, y, now) {
             if let Some(category) = self.sidebar_category_at(x, y, now).cloned() {
-                if category.category_id != self.current_category {
-                    self.current_category = category.category_id;
-                    self.selected_item = None;
-                    self.selected_items.clear();
-                    self.selection_anchor = None;
-                    self.pointer = None;
-                    self.placements.clear();
-                    self.card_hits.clear();
-                    self.grid = None;
-                    self.card_motions.clear();
-                    self.reset_hover();
-                    self.scroll_offset = 0;
-                    self.max_scroll = 0;
-                    return true;
-                }
+                return self.select_category(&category.category_id);
             }
             return false;
         }
@@ -1995,7 +2255,7 @@ impl LauncherUi {
     }
 
     pub fn pointer_down(&mut self, x: i32, y: i32, ctrl: bool, shift: bool) -> bool {
-        if self.add_dialog.is_some() { return false; }
+        if self.modal_active() { return false; }
         if self.pointer.is_some() { self.cancel_pointer(); }
         if self.sidebar_contains(x, y) { return self.click(x, y); }
         let original_selection = self.selected_items.clone();
@@ -2596,6 +2856,67 @@ fn draw_category_icon(
     let left = center_x - p(15);
     let right = center_x + p(15);
     match kind {
+        "folder" => {
+            draw_line(graphics, left, top+p(7), left+p(12), top+p(7), color, width);
+            draw_line(graphics, left+p(12), top+p(7), left+p(16), top+p(12), color, width);
+            draw_line(graphics, left+p(16), top+p(12), right, top+p(12), color, width);
+            draw_line(graphics, right, top+p(12), right, top+p(28), color, width);
+            draw_line(graphics, right, top+p(28), left, top+p(28), color, width);
+            draw_line(graphics, left, top+p(28), left, top+p(7), color, width);
+        }
+        "briefcase" => {
+            stroke_round_rect(graphics, left, top+p(9), right, top+p(29), p(3), color, width);
+            stroke_round_rect(graphics, center_x-p(7), top+p(3), center_x+p(7), top+p(10), p(2), color, width);
+            draw_line(graphics, left, top+p(18), right, top+p(18), color, width);
+            draw_line(graphics, center_x, top+p(16), center_x, top+p(21), color, width);
+        }
+        "code" => {
+            draw_line(graphics, left+p(8), top+p(7), left, top+p(16), color, width);
+            draw_line(graphics, left, top+p(16), left+p(8), top+p(25), color, width);
+            draw_line(graphics, right-p(8), top+p(7), right, top+p(16), color, width);
+            draw_line(graphics, right, top+p(16), right-p(8), top+p(25), color, width);
+            draw_line(graphics, center_x+p(3), top+p(4), center_x-p(3), top+p(28), color, width);
+        }
+        "star" => {
+            let points = [(0,1),(4,11),(15,12),(7,19),(9,30),(0,24),(-9,30),(-7,19),(-15,12),(-4,11)];
+            for index in 0..points.len() {
+                let (x1,y1) = points[index]; let (x2,y2) = points[(index+1)%points.len()];
+                draw_line(graphics, center_x+p(x1), top+p(y1), center_x+p(x2), top+p(y2), color, width);
+            }
+        }
+        "heart" => {
+            let points = [(0,29),(-14,15),(-14,8),(-9,4),(-4,4),(0,9),(4,4),(9,4),(14,8),(14,15)];
+            for index in 0..points.len() {
+                let (x1,y1) = points[index]; let (x2,y2) = points[(index+1)%points.len()];
+                draw_line(graphics, center_x+p(x1), top+p(y1), center_x+p(x2), top+p(y2), color, width);
+            }
+        }
+        "music" => {
+            draw_line(graphics, center_x-p(5), top+p(24), center_x-p(5), top+p(6), color, width);
+            draw_line(graphics, center_x-p(5), top+p(6), right-p(2), top+p(2), color, width);
+            draw_line(graphics, right-p(2), top+p(2), right-p(2), top+p(23), color, width);
+            stroke_round_rect(graphics, left, top+p(22), center_x-p(5), top+p(29), p(3), color, width);
+            stroke_round_rect(graphics, center_x+p(3), top+p(21), right-p(2), top+p(28), p(3), color, width);
+        }
+        "gamepad" => {
+            stroke_round_rect(graphics, left, top+p(8), right, top+p(27), p(7), color, width);
+            draw_line(graphics, left+p(5), top+p(17), center_x-p(2), top+p(17), color, width);
+            draw_line(graphics, left+p(9), top+p(13), left+p(9), top+p(21), color, width);
+            draw_line(graphics, right-p(8), top+p(14), right-p(6), top+p(14), color, width*1.5);
+            draw_line(graphics, right-p(5), top+p(20), right-p(3), top+p(20), color, width*1.5);
+        }
+        "book" => {
+            stroke_round_rect(graphics, left+p(2), top+p(3), right-p(2), top+p(29), p(2), color, width);
+            draw_line(graphics, center_x-p(6), top+p(3), center_x-p(6), top+p(29), color, width);
+            draw_line(graphics, center_x-p(1), top+p(10), right-p(7), top+p(10), color, width);
+            draw_line(graphics, center_x-p(1), top+p(16), right-p(7), top+p(16), color, width);
+        }
+        "tools" => {
+            draw_line(graphics, left+p(3), top+p(29), right-p(5), top+p(7), color, width*2.0);
+            draw_line(graphics, left+p(4), top+p(5), right-p(3), top+p(28), color, width*2.0);
+            draw_line(graphics, right-p(11), top+p(3), right-p(5), top+p(9), color, width*2.0);
+            draw_line(graphics, left+p(1), top+p(9), left+p(8), top+p(2), color, width);
+        }
         "home" => {
             draw_line(graphics, left+p(2), top+p(14), center_x, top+p(3), color, width);
             draw_line(graphics, center_x, top+p(3), right-p(2), top+p(14), color, width);
@@ -2731,7 +3052,7 @@ mod tests {
         SidebarAnimation, HOVER_DURATION, SIDEBAR_DURATION, SIDEBAR_HOTZONE, SIDEBAR_WIDTH};
     use crate::desktop::{position_at, Placement};
     use crate::motion::{CardMotion, CardPose, LAND_DURATION, REORDER_DURATION};
-    use crate::models::{Item, Library, Settings};
+    use crate::models::{Category, Item, Library, Settings};
     use crate::storage::{AppData, StoragePaths};
     use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::RECT;
@@ -2750,6 +3071,77 @@ mod tests {
             animation.started = Instant::now() - SIDEBAR_DURATION;
         }
         ui.sidebar_dirty_rect(RECT { left: 0, top: 0, right: 800, bottom: 600 });
+    }
+
+    #[test]
+    fn category_dialog_layout_and_icon_clicks_follow_window_size_and_dpi() {
+        for dpi in [96, 144, 192] {
+            for (width, height) in [(800, 600), (620, 420), (1200, 900)] {
+                let mut ui = launcher(dpi);
+                ui.open_category_dialog(super::CategoryDialogMode::Create, &Library::default());
+                let client = RECT { left: 0, top: 0, right: width, bottom: height };
+                let layout = ui.category_dialog_layout(client).unwrap();
+                assert!(layout.panel.left >= 0 && layout.panel.top >= 0);
+                assert!(layout.panel.right <= width && layout.panel.bottom <= height);
+                assert!(layout.name.bottom < layout.icons[0].top);
+                assert!(layout.icons.last().unwrap().bottom < layout.save.top);
+                for (index, rect) in layout.icons.iter().enumerate() {
+                    ui.category_dialog_click((rect.left+rect.right)/2, (rect.top+rect.bottom)/2, client);
+                    assert_eq!(ui.category_dialog_data().unwrap().icon, super::ICON_CHOICES[index].0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn category_modal_blocks_desktop_gestures_and_cancel_preserves_library() {
+        let mut ui = desktop_launcher(96);
+        let library = Library::default();
+        let before = serde_json::to_value(&library).unwrap();
+        ui.select_item("a");
+        ui.open_category_dialog(super::CategoryDialogMode::Edit("General".into()), &library);
+        ui.update_category_name("尚未保存".into());
+        assert!(ui.modal_active());
+        assert!(!ui.pointer_down(100, 250, false, false));
+        assert!(!ui.pointer_active());
+        assert!(!ui.click(100, 250));
+        ui.close_category_dialog();
+        assert!(!ui.modal_active());
+        assert_eq!(ui.selected_item(), Some("a"));
+        assert_eq!(serde_json::to_value(&library).unwrap(), before);
+    }
+
+    #[test]
+    fn category_changes_clear_old_hits_selection_and_scroll() {
+        let mut ui = desktop_launcher(96);
+        ui.select_item("a");
+        ui.scroll_offset = 100;
+        ui.select_category("work");
+        assert_eq!(ui.current_category(), "work");
+        assert!(ui.selected_ids().is_empty());
+        assert!(ui.card_hits.is_empty());
+        assert_eq!(ui.scroll_offset, 0);
+        assert!(ui.grid.is_none());
+    }
+
+    #[test]
+    fn sidebar_scrolling_reaches_new_groups_and_clamps_after_removal() {
+        let mut ui = launcher(96);
+        let mut library = Library::default();
+        library.categories.extend((1..12).map(|index| Category { id: format!("group-{index}"),
+            ..Category::default() }));
+        ui.sidebar_capacity = 4;
+        ui.reveal_category("group-11", &library);
+        assert_eq!(ui.sidebar_scroll, 8);
+        assert!(!ui.sidebar_wheel(-120, library.categories.len()));
+        assert!(ui.sidebar_wheel(120, library.categories.len()));
+        assert_eq!(ui.sidebar_scroll, 7);
+        ui.reveal_category("General", &library);
+        assert_eq!(ui.sidebar_scroll, 0);
+        assert!(!ui.sidebar_wheel(120, library.categories.len()));
+        ui.sidebar_scroll = 8;
+        assert!(ui.sidebar_wheel(-120, 2));
+        assert_eq!(ui.sidebar_scroll, 0);
     }
 
     fn desktop_launcher(dpi: u32) -> LauncherUi {

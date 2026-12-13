@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod desktop;
+mod categories;
 mod models;
 mod motion;
 mod shell_icons;
@@ -133,6 +134,11 @@ const ID_ITEM_OPEN: usize = 2101;
 const ID_ITEM_REVEAL: usize = 2102;
 const ID_ITEM_EDIT: usize = 2103;
 const ID_ITEM_DELETE: usize = 2104;
+const ID_CATEGORY_ADD: usize = 2201;
+const ID_CATEGORY_EDIT: usize = 2202;
+const ID_CATEGORY_DELETE: usize = 2203;
+const ID_CATEGORY_DESTINATION_BASE: usize = 5001;
+const EDIT_CATEGORY_NAME_ID: usize = 3010;
 const ID_ICON_SOURCE_BASE: usize = 4001;
 const EDIT_PATH_ID: usize = 3001;
 const EDIT_NAME_ID: usize = 3002;
@@ -187,6 +193,7 @@ struct AppState {
     scene_dirty: bool,
     hover_timer_running: bool,
     dialog_controls: Option<AddDialogControls>,
+    category_controls: Option<CategoryDialogControls>,
 }
 
 struct BackBuffer {
@@ -313,6 +320,61 @@ impl Drop for AddDialogControls {
             if !self.icon_text.is_null() { DestroyWindow(self.icon_text); }
             if !self.font.is_null() { DeleteObject(self.font); }
             if !self.brush.is_null() { DeleteObject(self.brush); }
+        }
+    }
+}
+
+struct CategoryDialogControls {
+    name: HWND,
+    font: *mut c_void,
+    brush: *mut c_void,
+    font_dpi: u32,
+}
+
+impl CategoryDialogControls {
+    unsafe fn create(parent: HWND, dpi: u32) -> Option<Self> {
+        let face = wide("Microsoft YaHei UI");
+        let font = CreateFontW(-scale_px(15, dpi), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
+        let brush = CreateSolidBrush(0x00FC_FAF8);
+        let name = if font.is_null() || brush.is_null() { null_mut() } else {
+            create_dialog_edit(parent, GetModuleHandleW(null()), EDIT_CATEGORY_NAME_ID, font, false)
+        };
+        if name.is_null() {
+            if !font.is_null() { DeleteObject(font); }
+            if !brush.is_null() { DeleteObject(brush); }
+            return None;
+        }
+        // A Unicode scalar may occupy two UTF-16 code units; validate scalars on save.
+        SendMessageW(name, 0x00C5, categories::MAX_LABEL_LENGTH * 2, 0); // EM_SETLIMITTEXT
+        SetWindowSubclass(name, edit_subclass_proc, 1, parent as usize);
+        Some(Self { name, font, brush, font_dpi: dpi })
+    }
+
+    unsafe fn position(&mut self, layout: &ui::CategoryDialogLayout) {
+        let dpi = (layout.scale * 96.0).round().max(1.0) as u32;
+        if dpi != self.font_dpi {
+            let face = wide("Microsoft YaHei UI");
+            let font = CreateFontW(-scale_px(15, dpi), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
+            if !font.is_null() {
+                SendMessageW(self.name, WM_SETFONT, font as usize, 1);
+                DeleteObject(self.font);
+                self.font = font;
+                self.font_dpi = dpi;
+            }
+        }
+        position_edit(self.name, layout.name, (12.0 * layout.scale).round() as i32,
+            (10.0 * layout.scale).round() as i32);
+    }
+}
+
+impl Drop for CategoryDialogControls {
+    fn drop(&mut self) {
+        unsafe {
+            let name = self.name;
+            self.name = null_mut();
+            DestroyWindow(name);
+            DeleteObject(self.font);
+            DeleteObject(self.brush);
         }
     }
 }
@@ -508,7 +570,7 @@ unsafe fn dialog_client_rect(hwnd: HWND) -> RECT {
 
 unsafe fn invalidate_window(hwnd: HWND) {
     let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState;
-    if !state.is_null() && !(*state).ui.add_dialog_active() {
+    if !state.is_null() && !(*state).ui.modal_active() {
         (*state).scene_dirty = true;
     }
     InvalidateRect(hwnd, null(), 0);
@@ -559,7 +621,7 @@ impl Drop for DroppedFiles {
 
 unsafe fn import_dropped_files(state: *mut AppState, drop: HDROP) {
     let files = DroppedFiles(drop);
-    if state.is_null() || (*state).ui.add_dialog_active() { return; }
+    if state.is_null() || (*state).ui.modal_active() { return; }
     cancel_pointer_window(state);
     let mut point: POINT = zeroed();
     if DragQueryPoint(files.0, &mut point) == 0 { return; }
@@ -616,7 +678,7 @@ unsafe fn schedule_hover_frame(state: *mut AppState) {
 }
 
 unsafe fn sync_interaction_timer(state: *mut AppState) {
-    if IsWindowVisible((*state).hwnd) != 0 && !(*state).ui.add_dialog_active()
+    if IsWindowVisible((*state).hwnd) != 0 && !(*state).ui.modal_active()
         && (*state).ui.interaction_animation_active() {
         if !(*state).hover_timer_running {
             (*state).hover_timer_running = SetTimer((*state).hwnd, HOVER_TIMER_ID, HOVER_FRAME_MS, None) != 0;
@@ -632,6 +694,8 @@ unsafe fn sync_dialog_control_positions(state: *mut AppState) {
         return;
     }
     let client = dialog_client_rect((*state).hwnd);
+    if let (Some(controls), Some(layout)) = ((*state).category_controls.as_mut(),
+        (*state).ui.category_dialog_layout(client)) { controls.position(&layout); }
     if let (Some(controls), Some(rects)) = (
         (*state).dialog_controls.as_ref(),
         (*state).ui.add_dialog_edit_rects(client),
@@ -704,8 +768,124 @@ unsafe fn close_add_dialog_window(state: *mut AppState) {
     invalidate_window((*state).hwnd);
 }
 
+unsafe fn open_category_dialog_window(state: *mut AppState, mode: ui::CategoryDialogMode) {
+    if state.is_null() || (*state).ui.modal_active() { return; }
+    if matches!(&mode, ui::CategoryDialogMode::Delete(id) if id == "General") { return; }
+    cancel_pointer_window(state);
+    KillTimer((*state).hwnd, HOVER_TIMER_ID);
+    (*state).hover_timer_running = false;
+    (*state).scene_dirty = true;
+    let deleting = matches!(&mode, ui::CategoryDialogMode::Delete(_));
+    let controls = if deleting { None } else {
+        let Some(controls) = CategoryDialogControls::create((*state).hwnd, (*state).ui.dpi()) else {
+            show_error((*state).hwnd, "无法打开分组窗口", "创建输入控件失败。");
+            return;
+        };
+        Some(controls)
+    };
+    (*state).ui.open_category_dialog(mode, &(*state).app_data.library);
+    if let Some(controls) = controls.as_ref() {
+        if let Some(data) = (*state).ui.category_dialog_data() {
+            SetWindowTextW(controls.name, wide(&data.label).as_ptr());
+        }
+    }
+    (*state).category_controls = controls;
+    sync_dialog_control_positions(state);
+    if let Some(controls) = (*state).category_controls.as_ref() {
+        SetFocus(controls.name);
+        SendMessageW(controls.name, 0x00B1, 0, -1); // EM_SETSEL
+    } else { SetFocus((*state).hwnd); }
+    invalidate_window((*state).hwnd);
+}
+
+unsafe fn close_category_dialog_window(state: *mut AppState) {
+    (*state).ui.close_category_dialog();
+    drop((*state).category_controls.take());
+    SetFocus((*state).hwnd);
+    invalidate_window((*state).hwnd);
+}
+
+unsafe fn save_category_dialog(state: *mut AppState) {
+    if let Some(controls) = (*state).category_controls.as_ref() {
+        (*state).ui.update_category_name(control_text(controls.name));
+    }
+    let Some(data) = (*state).ui.category_dialog_data() else { return; };
+    let previous = (*state).app_data.library.clone();
+    let columns = (*state).ui.columns();
+    let mut next_category = (*state).ui.current_category().to_string();
+    let result = match &data.mode {
+        ui::CategoryDialogMode::Create => {
+            next_category = new_item_id().replacen("item-", "category-", 1);
+            categories::save_category(&mut (*state).app_data.library, &next_category, &data.label, &data.icon, false)
+        }
+        ui::CategoryDialogMode::Edit(id) =>
+            categories::save_category(&mut (*state).app_data.library, id, &data.label, &data.icon, true),
+        ui::CategoryDialogMode::Delete(id) => {
+            if next_category == *id { next_category = data.target_id.clone(); }
+            categories::delete_category(&mut (*state).app_data.library, id, &data.target_id, columns).map(|_| ())
+        }
+    };
+    let result = result.and_then(|_| (*state).app_data.save_library());
+    if let Err(error) = result {
+        (*state).app_data.library = previous;
+        (*state).ui.set_category_dialog_error(error);
+        invalidate_window((*state).hwnd);
+        return;
+    }
+    (*state).ui.select_category(&next_category);
+    (*state).ui.reveal_category(&next_category, &(*state).app_data.library);
+    (*state).ui.restore_positions(&(*state).app_data.library);
+    close_category_dialog_window(state);
+}
+
+unsafe fn choose_category_destination(state: *mut AppState, anchor: RECT) {
+    let Some(data) = (*state).ui.category_dialog_data() else { return; };
+    let ui::CategoryDialogMode::Delete(source) = data.mode else { return; };
+    let destinations: Vec<_> = (*state).app_data.library.categories.iter()
+        .filter(|category| category.id != source).cloned().collect();
+    let menu = CreatePopupMenu();
+    if menu.is_null() { return; }
+    for (index, category) in destinations.iter().enumerate() {
+        let flags = MF_STRING | if category.id == data.target_id { 0x0008 } else { 0 }; // MF_CHECKED
+        AppendMenuW(menu, flags, ID_CATEGORY_DESTINATION_BASE + index,
+            wide(&category.label.replace('&', "&&")).as_ptr());
+    }
+    let mut point = POINT { x: anchor.left, y: anchor.bottom };
+    ClientToScreen((*state).hwnd, &mut point);
+    let command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, point.x, point.y,
+        0, (*state).hwnd, null());
+    DestroyMenu(menu);
+    if let Some(category) = (command as usize).checked_sub(ID_CATEGORY_DESTINATION_BASE)
+        .and_then(|index| destinations.get(index)) { (*state).ui.set_category_destination(category); }
+    invalidate_window((*state).hwnd);
+}
+
+unsafe fn show_category_menu(state: *mut AppState, category_id: &str) {
+    let menu = CreatePopupMenu();
+    if menu.is_null() { return; }
+    AppendMenuW(menu, MF_STRING, ID_CATEGORY_ADD, wide("新增分组").as_ptr());
+    AppendMenuW(menu, MF_STRING, ID_CATEGORY_EDIT, wide("编辑分组").as_ptr());
+    if category_id != "General" {
+        AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        AppendMenuW(menu, MF_STRING, ID_CATEGORY_DELETE, wide("删除分组…").as_ptr());
+    }
+    let mut cursor: POINT = zeroed();
+    if GetCursorPos(&mut cursor) == 0 { DestroyMenu(menu); return; }
+    SetForegroundWindow((*state).hwnd);
+    let command = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY,
+        cursor.x, cursor.y, 0, (*state).hwnd, null());
+    DestroyMenu(menu);
+    PostMessageW((*state).hwnd, WM_NULL, 0, 0);
+    match command as usize {
+        ID_CATEGORY_ADD => open_category_dialog_window(state, ui::CategoryDialogMode::Create),
+        ID_CATEGORY_EDIT => open_category_dialog_window(state, ui::CategoryDialogMode::Edit(category_id.into())),
+        ID_CATEGORY_DELETE => open_category_dialog_window(state, ui::CategoryDialogMode::Delete(category_id.into())),
+        _ => {}
+    }
+}
+
 unsafe fn show_launcher_menu(state: *mut AppState) {
-    if state.is_null() || (*state).ui.add_dialog_active() {
+    if state.is_null() || (*state).ui.modal_active() {
         return;
     }
     let hwnd = (*state).hwnd;
@@ -723,6 +903,12 @@ unsafe fn show_launcher_menu(state: *mut AppState) {
     AppendMenuW(menu, MF_STRING, ID_MENU_ADD_FILE, add_file.as_ptr());
     AppendMenuW(menu, MF_STRING, ID_MENU_ADD_FOLDER, add_folder.as_ptr());
     AppendMenuW(menu, MF_STRING, ID_MENU_ADD_URL, add_url.as_ptr());
+    AppendMenuW(menu, MF_SEPARATOR, 0, null());
+    AppendMenuW(menu, MF_STRING, ID_CATEGORY_ADD, wide("新增分组").as_ptr());
+    AppendMenuW(menu, MF_STRING, ID_CATEGORY_EDIT, wide("编辑当前分组").as_ptr());
+    if (*state).ui.current_category() != "General" {
+        AppendMenuW(menu, MF_STRING, ID_CATEGORY_DELETE, wide("删除当前分组…").as_ptr());
+    }
     SetForegroundWindow(hwnd);
     let command = TrackPopupMenu(
         menu,
@@ -739,12 +925,21 @@ unsafe fn show_launcher_menu(state: *mut AppState) {
         ID_MENU_ADD_FILE => open_add_dialog_window(state, ui::AddItemKind::File),
         ID_MENU_ADD_FOLDER => open_add_dialog_window(state, ui::AddItemKind::Folder),
         ID_MENU_ADD_URL => open_add_dialog_window(state, ui::AddItemKind::Url),
+        ID_CATEGORY_ADD => open_category_dialog_window(state, ui::CategoryDialogMode::Create),
+        ID_CATEGORY_EDIT => {
+            let id = (*state).ui.current_category().to_string();
+            open_category_dialog_window(state, ui::CategoryDialogMode::Edit(id));
+        }
+        ID_CATEGORY_DELETE => {
+            let id = (*state).ui.current_category().to_string();
+            open_category_dialog_window(state, ui::CategoryDialogMode::Delete(id));
+        }
         _ => {}
     }
 }
 
 unsafe fn show_item_menu(state: *mut AppState, item_id: &str) {
-    if state.is_null() || (*state).ui.add_dialog_active() {
+    if state.is_null() || (*state).ui.modal_active() {
         return;
     }
     let Some(item) = (*state)
@@ -1343,6 +1538,13 @@ unsafe extern "system" fn window_proc(
         }
         WM_CTLCOLOREDIT => {
             if !state.is_null() {
+                if let Some(controls) = (*state).category_controls.as_ref() {
+                    let hdc = wparam as *mut c_void;
+                    SetBkColor(hdc, 0x00FC_FAF8);
+                    SetTextColor(hdc, 0x002A_170F);
+                    SetBkMode(hdc, 1);
+                    return controls.brush as LRESULT;
+                }
                 if let Some(controls) = (*state).dialog_controls.as_ref() {
                     let hdc = wparam as *mut c_void;
                     SetBkColor(hdc, 0x00FC_FAF8);
@@ -1357,9 +1559,16 @@ unsafe extern "system" fn window_proc(
             if !state.is_null() {
                 let id = (wparam & 0xFFFF) as usize;
                 let notification = ((wparam >> 16) & 0xFFFF) as u16;
+                if notification == EN_CHANGE && id == EDIT_CATEGORY_NAME_ID {
+                    if let Some(controls) = (*state).category_controls.as_ref() {
+                        (*state).ui.update_category_name(control_text(controls.name));
+                        invalidate_window(hwnd);
+                    }
+                    return 0;
+                }
                 if notification == EN_CHANGE
                     && (*state).dialog_controls.is_some()
-                    && (*state).ui.add_dialog_active()
+                    && (*state).ui.modal_active()
                     && matches!(id, EDIT_PATH_ID | EDIT_NAME_ID | EDIT_ICON_TEXT_ID)
                 {
                     if SetTimer(hwnd, PREVIEW_TIMER_ID, PREVIEW_REDRAW_DELAY_MS, None) == 0 {
@@ -1367,7 +1576,7 @@ unsafe extern "system" fn window_proc(
                         invalidate_dialog_preview(state);
                     }
                 } else if notification == EN_KILLFOCUS && id == EDIT_PATH_ID
-                    && (*state).dialog_controls.is_some() && (*state).ui.add_dialog_active() {
+                    && (*state).dialog_controls.is_some() && (*state).ui.modal_active() {
                     // Resolve Shell icons only after leaving the path field.
                     sync_dialog_texts(state);
                     (*state).ui.prepare_add_dialog_icon(&(*state).app_data);
@@ -1379,7 +1588,7 @@ unsafe extern "system" fn window_proc(
         WM_TIMER if wparam == TIMER_ID => {
             if !state.is_null()
                 && IsWindowVisible(hwnd) != 0
-                && !(*state).ui.add_dialog_active()
+                && !(*state).ui.modal_active()
                 && (*state).ui.clock_minute_changed()
             {
                 invalidate_window(hwnd);
@@ -1388,7 +1597,7 @@ unsafe extern "system" fn window_proc(
         }
         WM_TIMER if wparam == PREVIEW_TIMER_ID => {
             KillTimer(hwnd, PREVIEW_TIMER_ID);
-            if !state.is_null() && IsWindowVisible(hwnd) != 0 && (*state).ui.add_dialog_active() {
+            if !state.is_null() && IsWindowVisible(hwnd) != 0 && (*state).ui.modal_active() {
                 sync_dialog_texts(state);
                 invalidate_dialog_preview(state);
             }
@@ -1396,7 +1605,7 @@ unsafe extern "system" fn window_proc(
         }
         WM_TIMER if wparam == HOVER_TIMER_ID => {
             if !state.is_null() {
-                if IsWindowVisible(hwnd) == 0 || (*state).ui.add_dialog_active() {
+                if IsWindowVisible(hwnd) == 0 || (*state).ui.modal_active() {
                     KillTimer(hwnd, HOVER_TIMER_ID);
                     (*state).hover_timer_running = false;
                 } else {
@@ -1432,7 +1641,15 @@ unsafe extern "system" fn window_proc(
         }
         WM_KEYDOWN => {
             if !state.is_null() {
-                if (*state).ui.add_dialog_active() {
+                if (*state).ui.category_dialog_active() {
+                    match wparam as u16 {
+                        VK_ESCAPE => close_category_dialog_window(state),
+                        VK_RETURN => save_category_dialog(state),
+                        _ => {}
+                    }
+                    return 0;
+                }
+                if (*state).ui.modal_active() {
                     match wparam as u16 {
                         VK_ESCAPE => close_add_dialog_window(state),
                         VK_RETURN => {
@@ -1477,7 +1694,10 @@ unsafe extern "system" fn window_proc(
                 };
                 TrackMouseEvent(&mut tracking);
                 let (x, y) = point_from_lparam(lparam);
-                if (*state).ui.add_dialog_active() {
+                if (*state).ui.category_dialog_active() {
+                    let client = dialog_client_rect(hwnd);
+                    if (*state).ui.category_dialog_mouse_move(x, y, client) { invalidate_window(hwnd); }
+                } else if (*state).ui.modal_active() {
                     if (*state).ui.add_dialog_mouse_move(x, y) { invalidate_window(hwnd); }
                 } else if (*state).ui.pointer_active() {
                     (*state).ui.pointer_move(x, y);
@@ -1485,7 +1705,7 @@ unsafe extern "system" fn window_proc(
                 } else if (*state).ui.mouse_move(x, y) {
                     invalidate_sidebar(state);
                 }
-                if !(*state).ui.add_dialog_active()
+                if !(*state).ui.modal_active()
                     && ((*state).ui.interaction_animation_active() || (*state).hover_timer_running) {
                     schedule_hover_frame(state);
                 }
@@ -1495,17 +1715,29 @@ unsafe extern "system" fn window_proc(
         WM_MOUSELEAVE => {
             if !state.is_null() {
                 if (*state).ui.mouse_leave() {
-                    if (*state).ui.add_dialog_active() { invalidate_window(hwnd); }
+                    if (*state).ui.modal_active() { invalidate_window(hwnd); }
                     else { invalidate_sidebar(state); }
                 }
-                if !(*state).ui.add_dialog_active() { schedule_hover_frame(state); }
+                if !(*state).ui.modal_active() { schedule_hover_frame(state); }
             }
             0
         }
         WM_LBUTTONDOWN => {
             if !state.is_null() {
                 let (x, y) = point_from_lparam(lparam);
-                if (*state).ui.add_dialog_active() {
+                if (*state).ui.category_dialog_active() {
+                    let client = dialog_client_rect(hwnd);
+                    if let Some(event) = (*state).ui.category_dialog_click(x, y, client) {
+                        match event {
+                            ui::CategoryDialogEvent::Close => close_category_dialog_window(state),
+                            ui::CategoryDialogEvent::Save => save_category_dialog(state),
+                            ui::CategoryDialogEvent::ChooseDestination(anchor) => choose_category_destination(state, anchor),
+                        }
+                    }
+                    invalidate_window(hwnd);
+                    return 0;
+                }
+                if (*state).ui.modal_active() {
                     sync_dialog_texts(state);
                     let client = dialog_client_rect(hwnd);
                     if let Some(event) = (*state).ui.add_dialog_click(x, y, client) {
@@ -1548,7 +1780,7 @@ unsafe extern "system" fn window_proc(
         }
         WM_LBUTTONDBLCLK => {
             if !state.is_null() {
-                if (*state).ui.add_dialog_active() {
+                if (*state).ui.modal_active() {
                     return 0;
                 }
                 cancel_pointer_window(state);
@@ -1561,10 +1793,16 @@ unsafe extern "system" fn window_proc(
         }
         WM_MOUSEWHEEL => {
             if !state.is_null() {
-                if (*state).ui.add_dialog_active() {
+                if (*state).ui.modal_active() {
                     return 0;
                 }
                 let delta = wheel_delta_from_wparam(wparam);
+                if (*state).ui.pointer_over_sidebar() {
+                    if (*state).ui.sidebar_wheel(delta, (*state).app_data.library.categories.len()) {
+                        invalidate_sidebar(state);
+                    }
+                    return 0;
+                }
                 if (*state).ui.wheel(delta) {
                     invalidate_window(hwnd);
                 }
@@ -1573,12 +1811,14 @@ unsafe extern "system" fn window_proc(
         }
         WM_RBUTTONUP => {
             if !state.is_null() {
-                if (*state).ui.add_dialog_active() {
+                if (*state).ui.modal_active() {
                     return 0;
                 }
                 let (x, y) = point_from_lparam(lparam);
                 cancel_pointer_window(state);
-                if let Some(item_id) = (*state).ui.item_at(x, y) {
+                if let Some(category_id) = (*state).ui.category_at(x, y) {
+                    show_category_menu(state, &category_id);
+                } else if let Some(item_id) = (*state).ui.item_at(x, y) {
                     if !(*state).ui.is_selected(&item_id) { (*state).ui.select_item(&item_id); }
                     invalidate_window(hwnd);
                     show_item_menu(state, &item_id);
@@ -1599,7 +1839,9 @@ unsafe extern "system" fn window_proc(
             0
         }
         WM_CLOSE => {
-            if !state.is_null() && (*state).ui.add_dialog_active() {
+            if !state.is_null() && (*state).ui.category_dialog_active() {
+                close_category_dialog_window(state);
+            } else if !state.is_null() && (*state).ui.modal_active() {
                 close_add_dialog_window(state);
             } else if !state.is_null() && (*state).tray_added {
                 hide_window(hwnd);
@@ -1615,6 +1857,7 @@ unsafe extern "system" fn window_proc(
                 KillTimer(hwnd, PREVIEW_TIMER_ID);
                 KillTimer(hwnd, HOVER_TIMER_ID);
                 drop((*state).dialog_controls.take());
+                drop((*state).category_controls.take());
                 if (*state).tray_added {
                     remove_tray_icon(hwnd);
                     (*state).tray_added = false;
@@ -1775,6 +2018,7 @@ fn run() -> Result<(), String> {
             scene_dirty: true,
             hover_timer_running: false,
             dialog_controls: None,
+            category_controls: None,
         };
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, &mut state as *mut AppState as isize);
         DragAcceptFiles(hwnd, 1);

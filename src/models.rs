@@ -219,8 +219,6 @@ impl Library {
         }
         for category in &mut categories {
             if category.id == "General" {
-                category.label = "常用".to_string();
-                category.icon = "home".to_string();
                 category.is_custom = false;
             }
         }
