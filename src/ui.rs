@@ -644,6 +644,18 @@ impl LauncherUi {
         scale_px(value, self.dpi)
     }
 
+    /// Follow the window DPI. Every cached pixel size (fonts, icons, background
+    /// bitmap) is derived from `dpi`, so drop the caches and let the next frame
+    /// rebuild them at the new scale.
+    pub fn set_dpi(&mut self, dpi: u32) {
+        let dpi = dpi.max(96);
+        if self.dpi == dpi {
+            return;
+        }
+        self.dpi = dpi;
+        self.release_resources();
+    }
+
     pub fn apply_theme(&mut self, theme: &Theme) {
         self.sidebar_width = theme.sidebar_width.clamp(96, 320);
         self.release_resources();

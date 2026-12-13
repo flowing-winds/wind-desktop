@@ -22,10 +22,12 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, SetLastError, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, HANDLE, HWND,
     LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
+use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW,
-    CreateSolidBrush, DeleteDC, DeleteObject, EndPaint, InvalidateRect, SelectObject, SetBkColor,
-    SetBkMode, SetTextColor, PAINTSTRUCT, SRCCOPY,
+    CreateSolidBrush, DeleteDC, DeleteObject, EndPaint, GetMonitorInfoW, InvalidateRect,
+    MonitorFromPoint, SelectObject, SetBkColor, SetBkMode, SetTextColor, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, SRCCOPY,
 };
 use windows_sys::Win32::System::Com::{
     CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
@@ -33,7 +35,7 @@ use windows_sys::Win32::System::Com::{
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::HiDpi::{
-    GetDpiForSystem, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, GetKeyState, RegisterHotKey, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent,
@@ -55,15 +57,17 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect, GetCursorPos, GetMessageW, KillTimer,
     GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsWindowVisible,
     LoadCursorW, LoadIconW, MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW,
-    RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowTextW,
-    SendMessageW, ShowWindow, TrackPopupMenu, TranslateMessage, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW,
-    GWLP_USERDATA, IDC_ARROW, IDI_APPLICATION, MB_ICONERROR, MB_OK, MF_SEPARATOR, MF_STRING, MSG,
-    SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RIGHTBUTTON,
-    TPM_RETURNCMD, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
-    WM_DESTROY, WM_DROPFILES, WM_ERASEBKGND, WM_HOTKEY,
-    WM_KEYDOWN, WM_SYSKEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SETFONT, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD,
-    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
+    RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos,
+    SetWindowTextW, SendMessageW, ShowWindow, TrackPopupMenu, TranslateMessage, CS_DBLCLKS,
+    CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HTCLIENT, IDC_ARROW, IDI_APPLICATION, MB_ICONERROR,
+    MB_OK, MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW,
+    SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, TPM_NONOTIFY, TPM_RIGHTBUTTON, TPM_RETURNCMD,
+    WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY,
+    WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_HOTKEY, WM_KEYDOWN,
+    WM_NCCALCSIZE, WM_NCHITTEST, WM_SYSKEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SETFONT, WM_SIZE, WM_TIMER,
+    WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX,
+    WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
 };
 
 type SubclassProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM, usize, usize) -> LRESULT;
@@ -122,6 +126,13 @@ const HOTKEY_ID: i32 = 1;
 const TRAY_ICON_ID: u32 = 1;
 const WINDOW_CLASS: &str = "WindDesktop.Rust.Window";
 const WINDOW_TITLE: &str = "Wind Desktop";
+// DWMWA_WINDOW_CORNER_PREFERENCE / DWMWCP_DONOTROUND and
+// DWMWA_BORDER_COLOR / DWMWA_COLOR_NONE. Declared locally so the launcher does
+// not depend on Win11-only constant names exposed by windows-sys.
+const DWMWA_WINDOW_CORNER_PREFERENCE: i32 = 33;
+const DWMWCP_DONOTROUND: i32 = 1;
+const DWMWA_BORDER_COLOR: i32 = 34;
+const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
 const MUTEX_NAME: &str = "Local\\WindDesktop.Rust.SingleInstance";
 const TASKBAR_CREATED_MESSAGE: &str = "TaskbarCreated";
 const WM_APP: u32 = 0x8000;
@@ -184,6 +195,7 @@ impl Drop for OwnedHandle {
 
 struct AppState {
     hwnd: HWND,
+    monitor_rect: RECT,
     tray_added: bool,
     hotkey_registered: bool,
     hotkey_id: i32,
@@ -448,9 +460,51 @@ fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// Screen rectangle of the monitor under the pointer. The launcher is a
+/// borderless surface covering a whole monitor, so it follows the active
+/// monitor instead of staying on the one it was created on.
+fn monitor_rect_at_cursor() -> RECT {
+    unsafe {
+        let mut point: POINT = zeroed();
+        if GetCursorPos(&mut point) != 0 {
+            let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
+            let mut info: MONITORINFO = zeroed();
+            info.cbSize = size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(monitor, &mut info) != 0 {
+                return info.rcMonitor;
+            }
+        }
+        RECT {
+            left: 0,
+            top: 0,
+            right: GetSystemMetrics(SM_CXSCREEN),
+            bottom: GetSystemMetrics(SM_CYSCREEN),
+        }
+    }
+}
+
+unsafe fn apply_monitor_rect(hwnd: HWND, rect: RECT) {
+    let width = (rect.right - rect.left).max(1);
+    let height = (rect.bottom - rect.top).max(1);
+    SetWindowPos(
+        hwnd,
+        null_mut(),
+        rect.left,
+        rect.top,
+        width,
+        height,
+        SWP_NOZORDER | SWP_NOACTIVATE,
+    );
+}
+
 unsafe fn show_window(hwnd: HWND) {
     let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState;
-    if !state.is_null() { (*state).ui.prepare_add_dialog_icon(&(*state).app_data); }
+    if !state.is_null() {
+        (*state).ui.prepare_add_dialog_icon(&(*state).app_data);
+        let rect = monitor_rect_at_cursor();
+        (*state).monitor_rect = rect;
+        apply_monitor_rect(hwnd, rect);
+    }
     ShowWindow(hwnd, SW_SHOW);
     SetForegroundWindow(hwnd);
     SetFocus(hwnd);
@@ -1745,6 +1799,46 @@ unsafe extern "system" fn window_proc(
             }
             0
         }
+        // Borderless launcher: the client area covers the whole window
+        // rectangle so the GDI+ scene paints edge to edge.
+        WM_NCCALCSIZE => {
+            if wparam != 0 {
+                0
+            } else {
+                DefWindowProcW(hwnd, message, wparam, lparam)
+            }
+        }
+        // Sizing and dragging are locked, so every point stays in the client
+        // area. Returning HTCAPTION here would swallow card clicks.
+        WM_NCHITTEST => HTCLIENT as LRESULT,
+        // Pin the window to the monitor rectangle: this blocks Aero Snap,
+        // Win+Arrow resizing and any accidental drag-resize.
+        WM_GETMINMAXINFO => {
+            if !state.is_null() {
+                let rect = (*state).monitor_rect;
+                let width = (rect.right - rect.left).max(1);
+                let height = (rect.bottom - rect.top).max(1);
+                let info = &mut *(lparam as *mut MINMAXINFO);
+                info.ptMaxTrackSize = POINT { x: width, y: height };
+                info.ptMinTrackSize = POINT { x: width, y: height };
+                info.ptMaxSize = POINT { x: width, y: height };
+                info.ptMaxPosition = POINT { x: 0, y: 0 };
+            }
+            0
+        }
+        // PER_MONITOR_AWARE_V2 windows no longer get a free client-area resize,
+        // so rebuild DPI-dependent caches here.
+        WM_DPICHANGED => {
+            if !state.is_null() {
+                let dpi = (wparam & 0xFFFF) as u32;
+                (*state).ui.set_dpi(dpi);
+                (*state).scene_dirty = true;
+                (*state).back_buffer = None;
+                (*state).scene_buffer = None;
+                invalidate_window(hwnd);
+            }
+            0
+        }
         WM_SIZE => {
             if !state.is_null() {
                 cancel_pointer_window(state);
@@ -2121,7 +2215,6 @@ fn wheel_delta_from_wparam(wparam: WPARAM) -> i32 {
 fn run() -> Result<(), String> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let system_dpi = GetDpiForSystem().max(96);
 
         let instance = GetModuleHandleW(null());
         if instance.is_null() {
@@ -2145,7 +2238,6 @@ fn run() -> Result<(), String> {
         }
 
         let app_data = storage::AppData::load()?;
-        let launcher_ui = ui::LauncherUi::new(&app_data, system_dpi);
 
         let title = wide(WINDOW_TITLE);
         let mut window_class: WNDCLASSW = zeroed();
@@ -2160,28 +2252,22 @@ fn run() -> Result<(), String> {
             return Err("RegisterClassW failed".into());
         }
 
-        let screen_width = GetSystemMetrics(SM_CXSCREEN);
-        let screen_height = GetSystemMetrics(SM_CYSCREEN);
-        let width_margin = scale_px(300, system_dpi);
-        let height_margin = scale_px(240, system_dpi);
-        let width = (screen_width - width_margin).clamp(
-            scale_px(760, system_dpi),
-            scale_px(1200, system_dpi),
-        );
-        let height = (screen_height - height_margin).clamp(
-            scale_px(520, system_dpi),
-            scale_px(820, system_dpi),
-        );
-        let x = (screen_width - width) / 2;
-        let y = (screen_height - height) / 2;
+        // Cover the monitor under the pointer edge to edge. Creating the window
+        // at the final rectangle avoids a visible resize on the first frame.
+        let monitor_rect = monitor_rect_at_cursor();
+        let width = (monitor_rect.right - monitor_rect.left).max(1);
+        let height = (monitor_rect.bottom - monitor_rect.top).max(1);
 
         let hwnd = CreateWindowExW(
-            0,
+            // Tool window: no taskbar button and no Alt+Tab entry. A launcher
+            // covering a whole monitor would otherwise minimise on a taskbar
+            // click and desync the Alt+Q visibility toggle.
+            WS_EX_TOOLWINDOW,
             class_name.as_ptr(),
             title.as_ptr(),
-            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-            x,
-            y,
+            (WS_OVERLAPPEDWINDOW & !WS_MAXIMIZEBOX) | WS_CLIPCHILDREN,
+            monitor_rect.left,
+            monitor_rect.top,
             width,
             height,
             null_mut(),
@@ -2193,9 +2279,31 @@ fn run() -> Result<(), String> {
             return Err("CreateWindowExW failed".into());
         }
 
+        // A borderless window keeps the resizable frame so DWM still composes
+        // it, which also makes Windows 11 round the corners and draw a border
+        // line. A monitor-sized surface must stay square and edge-free, so opt
+        // out of both; older Windows rejects the attributes and nothing happens.
+        let corner = DWMWCP_DONOTROUND;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &corner as *const i32 as *const c_void,
+            size_of::<i32>() as u32,
+        );
+        let border = DWMWA_COLOR_NONE;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            &border as *const u32 as *const c_void,
+            size_of::<u32>() as u32,
+        );
+
+        let launcher_ui = ui::LauncherUi::new(&app_data, GetDpiForWindow(hwnd).max(96));
+
         let taskbar_message_name = wide(TASKBAR_CREATED_MESSAGE);
         let mut state = AppState {
             hwnd,
+            monitor_rect,
             tray_added: false,
             hotkey_registered: false,
             hotkey_id: HOTKEY_ID,
@@ -2268,5 +2376,12 @@ mod tests {
             let colorref = colorref_from_hex(color).expect("valid color");
             assert_eq!(hex_from_colorref(colorref), color);
         }
+    }
+
+    #[test]
+    fn monitor_rect_at_cursor_always_covers_an_area() {
+        let rect = super::monitor_rect_at_cursor();
+        assert!(rect.right > rect.left, "monitor width must be positive");
+        assert!(rect.bottom > rect.top, "monitor height must be positive");
     }
 }
