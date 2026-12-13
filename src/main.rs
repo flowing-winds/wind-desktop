@@ -37,10 +37,11 @@ use windows_sys::Win32::UI::HiDpi::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, GetKeyState, RegisterHotKey, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent,
     UnregisterHotKey, TRACKMOUSEEVENT, TME_LEAVE,
-    MOD_ALT, MOD_NOREPEAT, VK_A, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_Q, VK_RETURN,
+    MOD_NOREPEAT, VK_A, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_RETURN,
 };
 use windows_sys::Win32::UI::Controls::Dialogs::{
-    GetOpenFileNameW, OPENFILENAMEW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST,
+    GetOpenFileNameW, GetSaveFileNameW, OPENFILENAMEW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST,
+    OFN_OVERWRITEPROMPT,
 };
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::Shell::{
@@ -59,7 +60,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RIGHTBUTTON,
     TPM_RETURNCMD, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
     WM_DESTROY, WM_DROPFILES, WM_ERASEBKGND, WM_HOTKEY,
-    WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_KEYDOWN, WM_SYSKEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
     WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SETFONT, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD,
     WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
 };
@@ -127,6 +128,7 @@ const WM_TRAYICON: u32 = WM_APP + 1;
 const WM_SHOW_INSTANCE: u32 = WM_APP + 2;
 const ID_TRAY_TOGGLE: usize = 1001;
 const ID_TRAY_EXIT: usize = 1002;
+const ID_SETTINGS: usize = 1003;
 const ID_MENU_ADD_FILE: usize = 2001;
 const ID_MENU_ADD_FOLDER: usize = 2002;
 const ID_MENU_ADD_URL: usize = 2003;
@@ -183,6 +185,7 @@ struct AppState {
     hwnd: HWND,
     tray_added: bool,
     hotkey_registered: bool,
+    hotkey_id: i32,
     taskbar_created_message: u32,
     app_data: storage::AppData,
     ui: ui::LauncherUi,
@@ -456,6 +459,8 @@ unsafe fn hide_window(hwnd: HWND) {
     let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState;
     if !state.is_null() {
         cancel_pointer_window(state);
+        (*state).ui.settings_pointer_up();
+        if GetCapture() == hwnd { ReleaseCapture(); }
         (*state).back_buffer = None;
         (*state).scene_buffer = None;
         (*state).scene_dirty = true;
@@ -524,6 +529,7 @@ unsafe fn show_tray_menu(state: *mut AppState) {
     let exit_label = wide("退出");
 
     AppendMenuW(menu, MF_STRING, ID_TRAY_TOGGLE, toggle_label.as_ptr());
+    AppendMenuW(menu, MF_STRING, ID_SETTINGS, wide("设置").as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     AppendMenuW(menu, MF_STRING, ID_TRAY_EXIT, exit_label.as_ptr());
 
@@ -542,6 +548,7 @@ unsafe fn show_tray_menu(state: *mut AppState) {
 
     match command as usize {
         ID_TRAY_TOGGLE => toggle_window(hwnd),
+        ID_SETTINGS => open_settings_window(state),
         ID_TRAY_EXIT => {
             DestroyWindow(hwnd);
         }
@@ -904,6 +911,8 @@ unsafe fn show_launcher_menu(state: *mut AppState) {
     AppendMenuW(menu, MF_STRING, ID_MENU_ADD_FILE, add_file.as_ptr());
     AppendMenuW(menu, MF_STRING, ID_MENU_ADD_FOLDER, add_folder.as_ptr());
     AppendMenuW(menu, MF_STRING, ID_MENU_ADD_URL, add_url.as_ptr());
+    AppendMenuW(menu, MF_SEPARATOR, 0, null());
+    AppendMenuW(menu, MF_STRING, ID_SETTINGS, wide("设置\tCtrl+,").as_ptr());
     SetForegroundWindow(hwnd);
     let command = TrackPopupMenu(
         menu,
@@ -920,6 +929,7 @@ unsafe fn show_launcher_menu(state: *mut AppState) {
         ID_MENU_ADD_FILE => open_add_dialog_window(state, ui::AddItemKind::File),
         ID_MENU_ADD_FOLDER => open_add_dialog_window(state, ui::AddItemKind::Folder),
         ID_MENU_ADD_URL => open_add_dialog_window(state, ui::AddItemKind::Url),
+        ID_SETTINGS => open_settings_window(state),
         _ => {}
     }
 }
@@ -1447,6 +1457,134 @@ unsafe fn handle_add_dialog_event(state: *mut AppState, event: ui::AddDialogEven
     }
 }
 
+unsafe fn open_settings_window(state: *mut AppState) {
+    if state.is_null() || ((*state).ui.modal_active() && !(*state).ui.settings_active()) { return; }
+    if (*state).ui.settings_active() { show_window((*state).hwnd); return; }
+    cancel_pointer_window(state);
+    (*state).ui.open_settings(&(*state).app_data.settings);
+    (*state).scene_dirty = true;
+    SetFocus((*state).hwnd);
+    show_window((*state).hwnd);
+    invalidate_window((*state).hwnd);
+}
+
+unsafe fn close_settings_window(state: *mut AppState) {
+    (*state).ui.settings_pointer_up();
+    if GetCapture() == (*state).hwnd { ReleaseCapture(); }
+    (*state).ui.close_settings();
+    SetFocus((*state).hwnd);
+    invalidate_window((*state).hwnd);
+}
+
+unsafe fn save_settings_window(state: *mut AppState) {
+    let Some(mut draft) = (*state).ui.settings_draft() else { return; };
+    draft.normalize();
+    if let Some(reference) = draft.theme.background_image.as_ref() {
+        let path = Path::new(reference);
+        let path = if path.is_absolute() { path.to_path_buf() } else { (*state).app_data.paths.assets_dir.join(path) };
+        if !(*state).ui.valid_background(&path) {
+            (*state).ui.settings_message("背景图片无法读取，请重新选择图片或清除背景。".into());
+            return;
+        }
+    }
+    let hwnd = (*state).hwnd;
+    let changed = draft.hotkey.modifiers != (*state).app_data.settings.hotkey.modifiers
+        || draft.hotkey.key != (*state).app_data.settings.hotkey.key;
+    let need_registration = changed || !(*state).hotkey_registered;
+    // Reserve the replacement before releasing the active shortcut. Alternating
+    // IDs keeps both save failures and conflicts from losing the existing key.
+    let next_id = if (*state).hotkey_id == HOTKEY_ID { HOTKEY_ID+1 } else { HOTKEY_ID };
+    if need_registration && RegisterHotKey(hwnd,next_id,draft.hotkey.modifiers|MOD_NOREPEAT,draft.hotkey.key) == 0 {
+        (*state).ui.settings_message(format!("热键 {} 已被占用，请换一个组合。",draft.hotkey.label()));
+        return;
+    }
+    if let Err(error) = (*state).app_data.apply_settings(draft) {
+        if need_registration { UnregisterHotKey(hwnd,next_id); }
+        (*state).ui.settings_message(format!("保存失败：{error}"));
+        return;
+    }
+    if need_registration {
+        if (*state).hotkey_registered { UnregisterHotKey(hwnd,(*state).hotkey_id); }
+        (*state).hotkey_id = next_id;
+        (*state).hotkey_registered = true;
+    }
+    (*state).ui.release_resources();
+    close_settings_window(state);
+}
+
+unsafe fn pick_settings_export(hwnd: HWND) -> Option<String> {
+    let mut buffer = vec![0u16;32768];
+    let name = wide("WindDesktop-settings.json");
+    buffer[..name.len()].copy_from_slice(&name);
+    let filter: Vec<u16> = "JSON 文件 (*.json)\0*.json\0\0".encode_utf16().collect();
+    let title = wide("导出设置"); let extension = wide("json");
+    let mut dialog: OPENFILENAMEW = zeroed();
+    dialog.lStructSize = size_of::<OPENFILENAMEW>() as u32;
+    dialog.hwndOwner = hwnd; dialog.lpstrFilter = filter.as_ptr();
+    dialog.lpstrFile = buffer.as_mut_ptr(); dialog.nMaxFile = buffer.len() as u32;
+    dialog.lpstrTitle = title.as_ptr(); dialog.lpstrDefExt = extension.as_ptr();
+    dialog.Flags = OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR|OFN_OVERWRITEPROMPT;
+    if GetSaveFileNameW(&mut dialog) == 0 { return None; }
+    let length = buffer.iter().position(|v| *v == 0).unwrap_or(buffer.len());
+    Some(String::from_utf16_lossy(&buffer[..length]))
+}
+
+unsafe fn handle_settings_action(state: *mut AppState, action: ui::SettingsAction) {
+    let hwnd = (*state).hwnd;
+    match action {
+        ui::SettingsAction::Close => close_settings_window(state),
+        ui::SettingsAction::Save => save_settings_window(state),
+        ui::SettingsAction::PickBackground => {
+            if let Some(path) = pick_file(hwnd,"选择背景图片","图片 (*.png;*.jpg;*.jpeg;*.bmp;*.webp)\0*.png;*.jpg;*.jpeg;*.bmp;*.webp") {
+                if !(*state).ui.valid_background(Path::new(&path)) {
+                    (*state).ui.settings_message("无法解码这张图片，请选择有效的图片文件。".into());
+                } else {
+                    match storage::import_background(Path::new(&path),&(*state).app_data.paths) {
+                        Ok(path) => (*state).ui.set_settings_background(path),
+                        Err(error) => (*state).ui.settings_message(error),
+                    }
+                }
+            }
+        }
+        ui::SettingsAction::PickColor(color) => {
+            let current = (*state).ui.settings_color(color);
+            if let Some(value) = pick_icon_color(hwnd,Some(&current)) { (*state).ui.set_settings_color(color,value); }
+        }
+        ui::SettingsAction::Reset => {
+            if MessageBoxW(hwnd,wide("恢复默认外观、时钟、图标和热键设置？保存后生效。").as_ptr(),
+                wide("恢复默认设置").as_ptr(),MB_YES_NO_WARNING_DEFAULT_NO) == IDYES {
+                if let Some(mut draft) = (*state).ui.settings_draft() {
+                    let defaults = models::Settings::default();
+                    draft.theme.mode = defaults.theme.mode;
+                    draft.theme.background_image = None;
+                    draft.theme.clock = models::ClockSettings { extra: draft.theme.clock.extra.clone(), ..defaults.theme.clock };
+                    draft.theme.icon = models::IconSettings { extra: draft.theme.icon.extra.clone(), ..defaults.theme.icon };
+                    draft.hotkey = models::HotkeySettings { extra: draft.hotkey.extra.clone(), ..defaults.hotkey };
+                    (*state).ui.replace_settings_draft(draft);
+                }
+            }
+        }
+        ui::SettingsAction::Import => {
+            if let Some(path) = pick_file(hwnd,"导入设置","JSON 文件 (*.json)\0*.json") {
+                match storage::import_settings(Path::new(&path),&(*state).app_data.paths) {
+                    Ok(draft) => {
+                        (*state).ui.replace_settings_draft(draft);
+                        (*state).ui.settings_message("已载入设置，点击保存设置后生效。".into());
+                    }
+                    Err(error) => (*state).ui.settings_message(error),
+                }
+            }
+        }
+        ui::SettingsAction::Export => {
+            if let (Some(path),Some(draft)) = (pick_settings_export(hwnd),(*state).ui.settings_draft()) {
+                let result = storage::export_settings(Path::new(&path),&draft,&(*state).app_data.paths);
+                (*state).ui.settings_message(match result { Ok(()) => "已导出设置和背景图片。".into(), Err(error) => error });
+            }
+        }
+    }
+    invalidate_window(hwnd);
+}
+
 unsafe extern "system" fn window_proc(
     hwnd: HWND,
     message: u32,
@@ -1609,6 +1747,8 @@ unsafe extern "system" fn window_proc(
         WM_SIZE => {
             if !state.is_null() {
                 cancel_pointer_window(state);
+                (*state).ui.settings_pointer_up();
+                if GetCapture() == hwnd { ReleaseCapture(); }
                 (*state).scene_dirty = true;
                 (*state).ui.reset_hover();
                 (*state).ui.reset_card_motions();
@@ -1617,16 +1757,32 @@ unsafe extern "system" fn window_proc(
             invalidate_window(hwnd);
             0
         }
-        WM_HOTKEY if wparam == HOTKEY_ID as usize => {
-            toggle_window(hwnd);
+        WM_HOTKEY if !state.is_null() && wparam == (*state).hotkey_id as usize => {
+            if (*state).ui.settings_capturing() {
+                let key = (*state).app_data.settings.hotkey.key;
+                let modifiers = (*state).app_data.settings.hotkey.modifiers;
+                (*state).ui.settings_key(key,modifiers,dialog_client_rect(hwnd));
+                invalidate_window(hwnd);
+            } else { toggle_window(hwnd); }
             0
         }
         WM_SHOW_INSTANCE => {
             show_window(hwnd);
             0
         }
-        WM_KEYDOWN => {
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
             if !state.is_null() {
+                if (*state).ui.settings_active() {
+                    let modifiers = (if GetKeyState(0x12) < 0 { 1 } else { 0 })
+                        | (if GetKeyState(VK_CONTROL as i32) < 0 { 2 } else { 0 })
+                        | (if GetKeyState(0x10) < 0 { 4 } else { 0 });
+                    if let Some(action) = (*state).ui.settings_key(wparam as u32,modifiers,dialog_client_rect(hwnd)) {
+                        handle_settings_action(state,action);
+                    }
+                    invalidate_window(hwnd);
+                    return 0;
+                }
+                if message == WM_SYSKEYDOWN { return DefWindowProcW(hwnd,message,wparam,lparam); }
                 if (*state).ui.category_dialog_active() {
                     match wparam as u16 {
                         VK_ESCAPE => close_category_dialog_window(state),
@@ -1646,6 +1802,7 @@ unsafe extern "system" fn window_proc(
                     return 0;
                 }
                 match wparam as u16 {
+                    0xbc if GetKeyState(VK_CONTROL as i32) < 0 => open_settings_window(state),
                     VK_ESCAPE => {
                         if (*state).ui.pointer_active() { cancel_pointer_window(state); }
                         else { hide_window(hwnd); }
@@ -1680,7 +1837,9 @@ unsafe extern "system" fn window_proc(
                 };
                 TrackMouseEvent(&mut tracking);
                 let (x, y) = point_from_lparam(lparam);
-                if (*state).ui.category_dialog_active() {
+                if (*state).ui.settings_active() {
+                    if (*state).ui.settings_mouse_move(x,y,dialog_client_rect(hwnd)) { invalidate_window(hwnd); }
+                } else if (*state).ui.category_dialog_active() {
                     let client = dialog_client_rect(hwnd);
                     if (*state).ui.category_dialog_mouse_move(x, y, client) { invalidate_window(hwnd); }
                 } else if (*state).ui.modal_active() {
@@ -1712,6 +1871,15 @@ unsafe extern "system" fn window_proc(
         WM_LBUTTONDOWN => {
             if !state.is_null() {
                 let (x, y) = point_from_lparam(lparam);
+                if (*state).ui.settings_active() {
+                    SetFocus(hwnd);
+                    if let Some(action) = (*state).ui.settings_click(x,y,dialog_client_rect(hwnd)) {
+                        handle_settings_action(state,action);
+                    }
+                    if (*state).ui.settings_dragging() { SetCapture(hwnd); }
+                    invalidate_window(hwnd);
+                    return 0;
+                }
                 if (*state).ui.category_dialog_active() {
                     let client = dialog_client_rect(hwnd);
                     if let Some(event) = (*state).ui.category_dialog_click(x, y, client) {
@@ -1741,6 +1909,7 @@ unsafe extern "system" fn window_proc(
                     invalidate_window(hwnd);
                 } else {
                     SetFocus(hwnd);
+                    if (*state).ui.sidebar_settings_at(x,y) { open_settings_window(state); return 0; }
                     if (*state).ui.sidebar_add_at(x, y) {
                         open_category_dialog_window(state, ui::CategoryDialogMode::Create);
                         return 0;
@@ -1757,6 +1926,11 @@ unsafe extern "system" fn window_proc(
             0
         }
         WM_LBUTTONUP => {
+            if !state.is_null() && (*state).ui.settings_active() {
+                (*state).ui.settings_pointer_up();
+                if GetCapture() == hwnd { ReleaseCapture(); }
+                return 0;
+            }
             if !state.is_null() && (*state).ui.pointer_active() {
                 let (x, y) = point_from_lparam(lparam);
                 let drop = (*state).ui.pointer_up(x, y);
@@ -1774,6 +1948,7 @@ unsafe extern "system" fn window_proc(
             0
         }
         WM_CANCELMODE | WM_CAPTURECHANGED => {
+            if !state.is_null() { (*state).ui.settings_pointer_up(); }
             if !state.is_null() { cancel_pointer_window(state); }
             0
         }
@@ -1796,6 +1971,12 @@ unsafe extern "system" fn window_proc(
         }
         WM_MOUSEWHEEL => {
             if !state.is_null() {
+                if (*state).ui.settings_active() {
+                    if (*state).ui.settings_wheel(wheel_delta_from_wparam(wparam),dialog_client_rect(hwnd)) {
+                        invalidate_window(hwnd);
+                    }
+                    return 0;
+                }
                 if (*state).ui.modal_active() {
                     return 0;
                 }
@@ -1844,7 +2025,9 @@ unsafe extern "system" fn window_proc(
             0
         }
         WM_CLOSE => {
-            if !state.is_null() && (*state).ui.category_dialog_active() {
+            if !state.is_null() && (*state).ui.settings_active() {
+                close_settings_window(state);
+            } else if !state.is_null() && (*state).ui.category_dialog_active() {
                 close_category_dialog_window(state);
             } else if !state.is_null() && (*state).ui.modal_active() {
                 close_add_dialog_window(state);
@@ -1868,7 +2051,7 @@ unsafe extern "system" fn window_proc(
                     (*state).tray_added = false;
                 }
                 if (*state).hotkey_registered {
-                    UnregisterHotKey(hwnd, HOTKEY_ID);
+                    UnregisterHotKey(hwnd, (*state).hotkey_id);
                     (*state).hotkey_registered = false;
                 }
             }
@@ -2015,6 +2198,7 @@ fn run() -> Result<(), String> {
             hwnd,
             tray_added: false,
             hotkey_registered: false,
+            hotkey_id: HOTKEY_ID,
             taskbar_created_message: RegisterWindowMessageW(taskbar_message_name.as_ptr()),
             app_data,
             ui: launcher_ui,
@@ -2030,7 +2214,8 @@ fn run() -> Result<(), String> {
 
         state.tray_added = add_tray_icon(hwnd);
         state.hotkey_registered =
-            RegisterHotKey(hwnd, HOTKEY_ID, MOD_ALT | MOD_NOREPEAT, VK_Q as u32) != 0;
+            RegisterHotKey(hwnd, state.hotkey_id, state.app_data.settings.hotkey.modifiers | MOD_NOREPEAT,
+                state.app_data.settings.hotkey.key) != 0;
 
         if !state.tray_added {
             show_window(hwnd);

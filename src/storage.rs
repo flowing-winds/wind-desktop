@@ -249,6 +249,16 @@ impl AppData {
         )
     }
 
+    pub fn apply_settings(&mut self, mut settings: Settings) -> Result<(), String> {
+        settings.normalize();
+        let previous = std::mem::replace(&mut self.settings, settings);
+        if let Err(error) = self.save_settings() {
+            self.settings = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     pub fn transfer_items(
         &mut self, source: &str, target: &str, ids: &[String], columns: u32,
     ) -> Result<Vec<String>, String> {
@@ -284,6 +294,99 @@ pub fn import_icon(source: &Path, paths: &StoragePaths) -> Result<String, String
         .and_then(|value| value.to_str())
         .ok_or_else(|| "图标文件名不是有效 Unicode".to_string())?;
     Ok(format!("icons/{stored_name}"))
+}
+
+const MAX_BACKGROUND_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_SETTINGS_EXPORT_BYTES: u64 = 128 * 1024 * 1024;
+
+fn background_extension(path: &Path) -> Result<String, String> {
+    let extension = path.extension().and_then(|v| v.to_str()).unwrap_or("").to_ascii_lowercase();
+    if !matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "bmp" | "webp") {
+        return Err("背景图片支持 PNG、JPG、BMP 和 WebP。".into());
+    }
+    Ok(extension)
+}
+
+pub fn import_background(source: &Path, paths: &StoragePaths) -> Result<String, String> {
+    background_extension(source)?;
+    let size = fs::metadata(source).map_err(|e| format!("无法读取背景图片：{e}"))?.len();
+    if size == 0 || size > MAX_BACKGROUND_BYTES { return Err("请选择小于 16 MB 的非空背景图片。".into()); }
+    fs::create_dir_all(&paths.backgrounds_dir).map_err(|e| e.to_string())?;
+    let name = source.file_name().ok_or("背景图片缺少文件名")?;
+    let destination = unique_destination(&paths.backgrounds_dir, name);
+    fs::copy(source, &destination).map_err(|e| format!("复制背景图片失败：{e}"))?;
+    Ok(format!("backgrounds/{}", destination.file_name().unwrap().to_string_lossy()))
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SettingsExport {
+    format: String,
+    version: u32,
+    settings: Settings,
+    background: Option<ExportBackground>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ExportBackground { extension: String, bytes: Vec<u8> }
+
+pub fn export_settings(path: &Path, settings: &Settings, paths: &StoragePaths) -> Result<(), String> {
+    // Embedded image bytes make the settings file independent of this computer's paths.
+    let background = if let Some(reference) = settings.theme.background_image.as_ref() {
+        let source = Path::new(reference);
+        let source = if source.is_absolute() { source.to_path_buf() } else { paths.assets_dir.join(source) };
+        let extension = background_extension(&source)?;
+        let size = fs::metadata(&source).map_err(|e| format!("无法导出背景图片：{e}"))?.len();
+        if size == 0 || size > MAX_BACKGROUND_BYTES { return Err("背景图片为空或超过 16 MB。".into()); }
+        Some(ExportBackground { extension, bytes: fs::read(source).map_err(|e| e.to_string())? })
+    } else { None };
+    let mut settings = settings.clone();
+    settings.theme.background_image = None;
+    let export = SettingsExport { format: "wind-desktop-settings".into(), version: 1, settings, background };
+    // Compact JSON keeps a 16 MB embedded image below the import size limit.
+    let bytes = serde_json::to_vec(&export).map_err(|e| e.to_string())?;
+    write_json_bytes_atomic(path, &paths.backups_dir, "settings-export", bytes)
+}
+
+pub fn import_settings(path: &Path, paths: &StoragePaths) -> Result<Settings, String> {
+    let size = fs::metadata(path).map_err(|e| format!("无法读取配置：{e}"))?.len();
+    if size > MAX_SETTINGS_EXPORT_BYTES { return Err("配置文件超过 128 MB。".into()); }
+    let value: serde_json::Value = read_json_file(path).map_err(|e| format!("配置文件格式错误：{e}"))?;
+    let (mut settings, background) = if value.get("format").is_some() {
+        let export: SettingsExport = serde_json::from_value(value).map_err(|e| format!("配置文件格式错误：{e}"))?;
+        if export.format != "wind-desktop-settings" || export.version != 1 {
+            return Err("不支持此配置文件类型或版本。".into());
+        }
+        (export.settings, export.background)
+    } else {
+        if !value.get("theme").is_some_and(|v| v.is_object()) {
+            return Err("配置文件缺少 theme 设置。".into());
+        }
+        (serde_json::from_value::<Settings>(value).map_err(|e| format!("配置文件格式错误：{e}"))?, None)
+    };
+    if settings.schema_version > CURRENT_SCHEMA_VERSION { return Err("配置版本较新，请更新应用后导入。".into()); }
+    if !crate::models::HotkeySettings::valid(settings.hotkey.modifiers,settings.hotkey.key) {
+        return Err("配置中的热键无效。".into());
+    }
+    if let Some(background) = background {
+        let extension = background_extension(Path::new(&format!("background.{}",background.extension)))?;
+        if background.bytes.is_empty() || background.bytes.len() as u64 > MAX_BACKGROUND_BYTES {
+            return Err("配置中的背景图片为空或超过 16 MB。".into());
+        }
+        fs::create_dir_all(&paths.backgrounds_dir).map_err(|e| e.to_string())?;
+        let destination = unique_destination(&paths.backgrounds_dir, std::ffi::OsStr::new(&format!("imported.{extension}")));
+        fs::write(&destination,background.bytes).map_err(|e| format!("保存背景图片失败：{e}"))?;
+        settings.theme.background_image = Some(format!("backgrounds/{}",destination.file_name().unwrap().to_string_lossy()));
+    } else if let Some(reference) = settings.theme.background_image.as_ref() {
+        let source = Path::new(reference);
+        let source = if source.is_absolute() { source.to_path_buf() } else {
+            // Standalone settings.json may refer to this installation's existing assets.
+            paths.assets_dir.join(source)
+        };
+        settings.theme.background_image = Some(import_background(&source,paths)?);
+    }
+    settings.normalize();
+    Ok(settings)
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -480,6 +583,12 @@ fn write_json_atomic<T: Serialize>(
     prefix: &str,
     value: &T,
 ) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(value)
+        .map_err(|error| format!("failed to serialize {}: {error}", target.display()))?;
+    write_json_bytes_atomic(target,backups_dir,prefix,bytes)
+}
+
+fn write_json_bytes_atomic(target: &Path, backups_dir: &Path, prefix: &str, mut bytes: Vec<u8>) -> Result<(), String> {
     let parent = target
         .parent()
         .ok_or_else(|| format!("target has no parent: {}", target.display()))?;
@@ -492,8 +601,6 @@ fn write_json_atomic<T: Serialize>(
         )
     })?;
 
-    let mut bytes = serde_json::to_vec_pretty(value)
-        .map_err(|error| format!("failed to serialize {}: {error}", target.display()))?;
     bytes.push(b'\n');
 
     if target.is_file() {
@@ -688,6 +795,56 @@ mod tests {
         let previous: TestDocument = read_json_file(&backup_files[0]).unwrap();
         assert_eq!(previous.value, 1);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn settings_save_failure_keeps_memory_and_disk_and_preserves_unknown_fields() {
+        let root = unique_test_dir("settings-rollback");
+        let mut paths = StoragePaths::discover().unwrap();
+        paths.settings_file = root.join("settings.json"); paths.backups_dir = root.join("backups");
+        let mut data = AppData { settings: Settings::default(), library: Library::default(), paths };
+        data.settings.extra.insert("future".into(),serde_json::json!(42));
+        data.save_settings().unwrap();
+        let mut draft = data.settings.clone(); draft.theme.mode = "dark".into();
+        data.apply_settings(draft).unwrap();
+        let before = fs::read(&data.paths.settings_file).unwrap();
+        let blocked = root.join("blocked"); fs::write(&blocked,b"file").unwrap();
+        data.paths.backups_dir = blocked;
+        let mut draft = data.settings.clone(); draft.theme.mode = "light".into();
+        assert!(data.apply_settings(draft).is_err());
+        assert_eq!(data.settings.theme.mode,"dark");
+        assert_eq!(data.settings.extra["future"],42);
+        assert_eq!(fs::read(&data.paths.settings_file).unwrap(),before);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn settings_export_round_trip_carries_background_and_does_not_touch_library() {
+        let root = unique_test_dir("settings-roundtrip");
+        let mut paths = StoragePaths::discover().unwrap();
+        paths.assets_dir = root.join("assets"); paths.backgrounds_dir = paths.assets_dir.join("backgrounds");
+        paths.backups_dir = root.join("backups"); paths.library_file = root.join("library.json");
+        fs::write(&paths.library_file,b"library stays unchanged").unwrap();
+        let source = root.join("背景.png"); fs::write(&source,b"background bytes").unwrap();
+        let mut settings = Settings::default();
+        settings.theme.background_image = Some(import_background(&source,&paths).unwrap());
+        settings.theme.icon.size = 100; settings.theme.icon.extra.insert("future".into(),serde_json::json!(true));
+        settings.hotkey.modifiers = 6; settings.hotkey.key = 0x4b;
+        let target = root.join("export.json"); export_settings(&target,&settings,&paths).unwrap();
+        // The source installation's asset can disappear after exporting.
+        fs::remove_file(paths.assets_dir.join(settings.theme.background_image.as_ref().unwrap())).unwrap();
+        let imported = import_settings(&target,&paths).unwrap();
+        assert_eq!(imported.hotkey.label(),"Ctrl + Shift + K");
+        assert_eq!(imported.theme.icon.size,100);
+        assert_eq!(imported.theme.icon.extra["future"],true);
+        assert_eq!(fs::read(paths.assets_dir.join(imported.theme.background_image.unwrap())).unwrap(),b"background bytes");
+        assert_eq!(fs::read(&paths.library_file).unwrap(),b"library stays unchanged");
+        fs::write(&target,b"{}").unwrap(); assert!(import_settings(&target,&paths).is_err());
+        fs::write(&target,br#"{"schemaVersion":999,"theme":{}}"#).unwrap();
+        assert!(import_settings(&target,&paths).is_err());
+        fs::write(&target,br#"{"theme":{},"hotkey":{"key":123,"modifiers":4}}"#).unwrap();
+        assert!(import_settings(&target,&paths).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

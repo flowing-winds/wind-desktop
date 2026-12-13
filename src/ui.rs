@@ -35,6 +35,9 @@ use crate::shell_icons::{ShellIcon, ShellIconCache};
 use crate::storage::AppData;
 use crate::web_icons::WebIconSource;
 
+mod settings_panel;
+pub use settings_panel::{SettingsAction, SettingsColor};
+
 const SIDEBAR_WIDTH: i32 = 112;
 const SIDEBAR_HOTZONE: i32 = 8;
 const SIDEBAR_BUTTON: i32 = 80;
@@ -47,6 +50,35 @@ const CACHE_ICON_PIXELS: i32 = 256;
 const TRANSPARENT: u32 = 0x00000000;
 const HOVER_DURATION: Duration = Duration::from_millis(160);
 const SIDEBAR_DURATION: Duration = Duration::from_millis(200);
+
+#[link(name = "gdiplus")]
+extern "system" {
+    fn GdipCreateImageAttributes(attributes: *mut *mut c_void) -> i32;
+    fn GdipDisposeImageAttributes(attributes: *mut c_void) -> i32;
+    fn GdipSetImageAttributesColorMatrix(attributes: *mut c_void, kind: i32, enable: i32,
+        matrix: *const f32, gray_matrix: *const f32, flags: i32) -> i32;
+}
+
+struct ImageOpacity(*mut c_void);
+impl ImageOpacity {
+    fn new(opacity: f64) -> Self {
+        let mut attributes = null_mut();
+        if opacity < 0.999 {
+            let mut matrix = [0.0f32;25];
+            for index in 0..5 { matrix[index*5+index] = 1.0; }
+            matrix[18] = opacity.clamp(0.0,1.0) as f32;
+            unsafe {
+                if GdipCreateImageAttributes(&mut attributes) == 0 && !attributes.is_null() {
+                    GdipSetImageAttributesColorMatrix(attributes,1,1,matrix.as_ptr(),std::ptr::null(),0);
+                }
+            }
+        }
+        Self(attributes)
+    }
+}
+impl Drop for ImageOpacity {
+    fn drop(&mut self) { if !self.0.is_null() { unsafe { GdipDisposeImageAttributes(self.0); } } }
+}
 
 #[derive(Clone, Copy)]
 struct SidebarAnimation {
@@ -504,6 +536,8 @@ pub struct LauncherUi {
     hovered_category: Option<String>,
     hovered_sidebar_add: bool,
     sidebar_add_rect: Option<RECT>,
+    sidebar_settings_rect: Option<RECT>,
+    hovered_sidebar_settings: bool,
     sidebar_visible: bool,
     sidebar_animation: Option<SidebarAnimation>,
     sidebar_scroll: usize,
@@ -529,6 +563,7 @@ pub struct LauncherUi {
     dpi: u32,
     add_dialog: Option<AddDialogState>,
     category_dialog: Option<CategoryDialogState>,
+    settings_panel: Option<settings_panel::SettingsPanel>,
 }
 
 impl LauncherUi {
@@ -564,6 +599,8 @@ impl LauncherUi {
             hovered_category: None,
             hovered_sidebar_add: false,
             sidebar_add_rect: None,
+            sidebar_settings_rect: None,
+            hovered_sidebar_settings: false,
             sidebar_visible: false,
             sidebar_animation: None,
             sidebar_scroll: 0,
@@ -589,6 +626,7 @@ impl LauncherUi {
             dpi: dpi.max(96),
             add_dialog: None,
             category_dialog: None,
+            settings_panel: None,
         }
     }
 
@@ -609,6 +647,20 @@ impl LauncherUi {
         self.reset_hover();
         self.hide_sidebar();
         self.missing_paths.clear();
+    }
+
+    pub fn valid_background(&self, path: &Path) -> bool {
+        if self.gdiplus_token == 0 { return false; }
+        let mut image = null_mut();
+        let path = wide(&path.to_string_lossy());
+        let result = unsafe { GdipCreateBitmapFromFile(path.as_ptr(),&mut image) };
+        if image.is_null() { return false; }
+        let mut width = 0; let mut height = 0;
+        unsafe {
+            GdipGetImageWidth(image as *mut GpImage,&mut width); GdipGetImageHeight(image as *mut GpImage,&mut height);
+            GdipDisposeImage(image as *mut GpImage);
+        }
+        result == 0 && width > 0 && height > 0
     }
 
     pub fn paint(&mut self, hdc: *mut c_void, client: RECT, app_data: &AppData) {
@@ -659,7 +711,9 @@ impl LauncherUi {
             GdipSetClipRectI(graphics, dirty.left, dirty.top, dirty.right - dirty.left,
                 dirty.bottom - dirty.top, CombineModeReplace);
         }
-        if self.category_dialog.is_some() {
+        if self.settings_panel.is_some() {
+            self.paint_settings_panel(graphics, client);
+        } else if self.category_dialog.is_some() {
             self.paint_category_dialog(graphics, client);
         } else if self.add_dialog.is_some() {
             self.paint_add_dialog(graphics, client, app_data, preview_only);
@@ -772,6 +826,7 @@ impl LauncherUi {
     fn paint_sidebar(&mut self, graphics: *mut GpGraphics, client: RECT, app_data: &AppData) {
         self.category_hits.clear();
         self.sidebar_add_rect = None;
+        self.sidebar_settings_rect = None;
         let sidebar_width = self.px(SIDEBAR_WIDTH);
         let now = Instant::now();
         let offset = self.sidebar_offset(now);
@@ -787,7 +842,8 @@ impl LauncherUi {
 
         // Reserve a fixed footer for the add button so it stays reachable while
         // scrolling a long category list, like the Python sidebar.
-        let add_top = (client.bottom - self.px(20) - button_size).max(0);
+        let settings_top = (client.bottom-self.px(58)).max(0);
+        let add_top = (settings_top-self.px(12)-button_size).max(0);
         let available = (add_top - self.px(24) - gap - top_base).max(0);
         let visible_count = ((available + gap) / (button_size + gap)).max(0) as usize;
         self.sidebar_capacity = visible_count;
@@ -875,6 +931,15 @@ impl LauncherUi {
                 Width: button_size as f32, Height: self.px(25) as f32 },
             color, StringAlignmentCenter, StringAlignmentCenter, false);
         if self.sidebar_visible { self.sidebar_add_rect = Some(local); }
+        let local = RECT { left: margin, top: settings_top, right: margin+button_size, bottom: settings_top+self.px(38) };
+        let rect = RECT { left: local.left+offset, right: local.right+offset, ..local };
+        if self.hovered_sidebar_settings && drag_cursor.is_none() {
+            fill_round_rect(graphics,rect.left,rect.top,rect.right,rect.bottom,self.px(10),argb(255,255,255,24));
+        }
+        draw_text_cached(graphics,&self.ui_face,self.px(13),false,"设置",
+            RectF { X: rect.left as f32, Y: rect.top as f32, Width: button_size as f32, Height: self.px(38) as f32 },
+            argb(226,232,240,255),StringAlignmentCenter,StringAlignmentCenter,false);
+        if self.sidebar_visible { self.sidebar_settings_rect = Some(local); }
     }
 
     fn paint_clock(&self, graphics: *mut GpGraphics, client: RECT, app_data: &AppData) {
@@ -884,18 +949,33 @@ impl LauncherUi {
         let content_right = client.right - self.px(CONTENT_MARGIN);
         let now = Local::now();
         let time = now.format("%H:%M").to_string();
-        let logical_clock_size = ((theme.clock.size * 16.0) as i32).clamp(32, 150);
+        let logical_clock_size = ((theme.clock.size * 16.0) as i32).clamp(16, 320);
         let clock_size = self.px(logical_clock_size);
         let clock_color = parse_hex_argb(&theme.clock.color).unwrap_or_else(|| argb(255,255,255,255));
-        let shadow_color = if theme.clock.shadow && theme.clock.shadow_opacity > 0 {
-            argb(0, 0, 0, theme.clock.shadow_opacity.clamp(0,100) as u8)
-        } else { TRANSPARENT };
+        let shadow_rgb = parse_hex_argb(&theme.clock.shadow_color).unwrap_or(0xff000000) & 0x00ffffff;
+        let shadow_alpha = (theme.clock.shadow_opacity.clamp(0,100) * 255 / 100) as u32;
         let clock_rect = RectF { X: content_left as f32, Y: self.px(CONTENT_TOP) as f32,
             Width: (content_right - content_left).max(1) as f32, Height: clock_size as f32 + self.px(18) as f32 };
         if theme.clock.shadow && theme.clock.shadow_opacity > 0 {
-            draw_text_cached(graphics, &self.clock_face, clock_size, true, &time,
-                RectF { Y: clock_rect.Y + self.px(theme.clock.shadow_y.max(1)) as f32, ..clock_rect },
-                shadow_color, StringAlignmentCenter, StringAlignmentCenter, false);
+            let shadow_rect = RectF { Y: clock_rect.Y+self.px(theme.clock.shadow_y) as f32, ..clock_rect };
+            let blur = self.px(theme.clock.shadow_blur) as f32;
+            if blur == 0.0 {
+                draw_text_cached(graphics,&self.clock_face,clock_size,true,&time,shadow_rect,
+                    (shadow_alpha<<24)|shadow_rgb,StringAlignmentCenter,StringAlignmentCenter,false);
+            } else {
+                // A fixed, weighted sample kernel avoids work growing with blur radius.
+                for (radius,weight) in [(0.0,0.20),(0.22,0.075),(0.48,0.025)] {
+                    let samples = if radius == 0.0 { 1 } else { 8 };
+                    for index in 0..samples {
+                        let angle = index as f32*std::f32::consts::TAU/samples as f32;
+                        draw_text_cached(graphics,&self.clock_face,clock_size,true,&time,
+                            RectF { X: shadow_rect.X+angle.cos()*blur*radius,
+                                Y: shadow_rect.Y+angle.sin()*blur*radius, ..shadow_rect },
+                            (((shadow_alpha as f32*weight).round() as u32)<<24)|shadow_rgb,
+                            StringAlignmentCenter,StringAlignmentCenter,false);
+                    }
+                }
+            }
         }
         draw_text_cached(graphics, &self.clock_face, clock_size, true, &time, clock_rect,
             clock_color, StringAlignmentCenter, StringAlignmentCenter, false);
@@ -926,7 +1006,7 @@ impl LauncherUi {
         let usable_left = content_left + (content_width - usable_width) / 2;
         let usable_right = usable_left + usable_width;
         let clock_size = if theme.clock.show {
-            self.px(((theme.clock.size * 16.0) as i32).clamp(32, 150))
+            self.px(((theme.clock.size * 16.0) as i32).clamp(16, 320))
         } else {
             0
         };
@@ -941,8 +1021,9 @@ impl LauncherUi {
         self.grid_bottom = grid_bottom;
         self.scrollbar_x = usable_right + self.px(4);
 
-        let icon_size = self.px(theme.icon.size.clamp(20, 160));
-        let name_size = self.px(theme.icon.name_size.clamp(8, 32));
+        let icon_size = self.px(theme.icon.size.clamp(20, 200));
+        let name_size = self.px(theme.icon.name_size.clamp(8, 48));
+        let image_opacity = ImageOpacity::new(theme.icon.opacity);
         let show_name = theme.icon.show_name;
         let card_width = icon_size + self.px(32);
         let card_height = icon_size + self.px(16)
@@ -1079,15 +1160,24 @@ impl LauncherUi {
             };
             if let Some(icon) = icon {
                 if let Some(color) = icon_background {
-                    fill_round_rect(graphics, tile.left, tile.top, tile.right, tile.bottom, radius, color);
+                    fill_round_rect(graphics, tile.left, tile.top, tile.right, tile.bottom, radius,
+                        color_opacity(color,theme.icon.opacity));
                 }
-                draw_shell_icon(graphics, icon, tile, item.icon_scale);
+                let mut icon_state = 0;
+                unsafe {
+                    GdipSaveGraphics(graphics,&mut icon_state);
+                    let path = rounded_rect_path(tile.left,tile.top,tile.right,tile.bottom,radius);
+                    if !path.is_null() { GdipSetClipPath(graphics,path,CombineModeIntersect); GdipDeletePath(path); }
+                }
+                draw_shell_icon_opacity(graphics, icon, tile, item.icon_scale, &image_opacity);
+                unsafe { GdipRestoreGraphics(graphics,icon_state); }
             } else {
                 fill_round_rect(graphics, tile.left, tile.top+self.px(3), tile.right,
-                    tile.bottom+self.px(3), radius, argb(0,0,0,70));
-                fill_round_rect(graphics, tile.left, tile.top, tile.right, tile.bottom, radius, item_tile_color(item));
+                    tile.bottom+self.px(3), radius, color_opacity(argb(0,0,0,70),theme.icon.opacity));
+                fill_round_rect(graphics, tile.left, tile.top, tile.right, tile.bottom, radius,
+                    color_opacity(item_tile_color(item),theme.icon.opacity));
                 let letter = item_icon_text(item);
-                draw_item_letter(graphics, &self.text_face, tile, &letter, self.dpi);
+                draw_item_letter_opacity(graphics, &self.text_face, tile, &letter, self.dpi,theme.icon.opacity);
             }
             let missing = if dirty.is_some() {
                 self.missing_paths.get(&item.id).copied().unwrap_or(false)
@@ -1108,7 +1198,7 @@ impl LauncherUi {
                     RectF { X: card.left as f32 + self.px(2) as f32,
                         Y: tile.bottom as f32 + self.px(8) as f32,
                         Width: card_width as f32 - self.px(4) as f32,
-                        Height: self.px(24) as f32 },
+                        Height: (name_size+self.px(10)) as f32 },
                     name_color, StringAlignmentCenter, StringAlignmentNear, true);
             }
         }
@@ -1918,7 +2008,7 @@ impl LauncherUi {
     }
 
     pub fn modal_active(&self) -> bool {
-        self.add_dialog.is_some() || self.category_dialog.is_some()
+        self.add_dialog.is_some() || self.category_dialog.is_some() || self.settings_panel.is_some()
     }
 
     pub fn category_dialog_active(&self) -> bool { self.category_dialog.is_some() }
@@ -2134,6 +2224,11 @@ impl LauncherUi {
         self.sidebar_add_at_time(x, y, Instant::now())
     }
 
+    pub fn sidebar_settings_at(&self, x: i32, y: i32) -> bool {
+        !self.modal_active() && self.sidebar_visible && self.sidebar_contains(x,y)
+            && self.sidebar_settings_rect.is_some_and(|rect| point_in_rect(x-self.sidebar_offset(Instant::now()),y,rect))
+    }
+
     fn sidebar_add_at_time(&self, x: i32, y: i32, now: Instant) -> bool {
         !self.modal_active() && self.sidebar_visible && self.sidebar_contains_at(x, y, now)
             && self.sidebar_add_rect.is_some_and(|rect| point_in_rect(x-self.sidebar_offset(now), y, rect))
@@ -2149,6 +2244,7 @@ impl LauncherUi {
         self.category_hits.clear();
         self.hovered_category = None;
         self.hovered_sidebar_add = false;
+        self.hovered_sidebar_settings = false;
         true
     }
 
@@ -2198,7 +2294,7 @@ impl LauncherUi {
         });
         self.hovered_category = None;
         self.hovered_sidebar_add = false;
-        if !visible { self.category_hits.clear(); self.sidebar_add_rect = None; }
+        if !visible { self.category_hits.clear(); self.sidebar_add_rect = None; self.sidebar_settings_rect = None; }
         true
     }
 
@@ -2216,12 +2312,15 @@ impl LauncherUi {
         self.category_hits.clear();
         self.hovered_sidebar_add = false;
         self.sidebar_add_rect = None;
+        self.sidebar_settings_rect = None;
+        self.hovered_sidebar_settings = false;
     }
 
     pub fn reset_hover(&mut self) {
         self.hovered_item = None;
         self.hovered_category = None;
         self.hovered_sidebar_add = false;
+        self.hovered_sidebar_settings = false;
         self.hover_animations.clear();
     }
 
@@ -2299,6 +2398,7 @@ impl LauncherUi {
     pub fn reset_card_motions(&mut self) { self.card_motions.clear(); }
 
     pub fn mouse_leave(&mut self) -> bool {
+        if self.settings_active() { return self.settings_mouse_leave(); }
         if let Some(dialog) = self.category_dialog.as_mut() {
             return dialog.hovered.take().is_some();
         }
@@ -2319,9 +2419,12 @@ impl LauncherUi {
         let hovered_category = self.sidebar_category_at(x, y, now)
             .map(|hit| hit.category_id.clone());
         let hovered_add = !dragging && self.sidebar_add_at_time(x, y, now);
-        let changed = sidebar_changed || hovered_category != self.hovered_category || hovered_add != self.hovered_sidebar_add;
+        let hovered_settings = !dragging && self.sidebar_settings_at(x,y);
+        let changed = sidebar_changed || hovered_category != self.hovered_category || hovered_add != self.hovered_sidebar_add
+            || hovered_settings != self.hovered_sidebar_settings;
         self.hovered_category = hovered_category;
         self.hovered_sidebar_add = hovered_add;
+        self.hovered_sidebar_settings = hovered_settings;
         changed
     }
 
@@ -2825,6 +2928,14 @@ fn fill_rect(graphics: *mut GpGraphics, left: i32, top: i32, right: i32, bottom:
 }
 
 fn draw_shell_icon(graphics: *mut GpGraphics, icon: ShellIcon, tile: RECT, scale_percent: i32) {
+    draw_shell_icon_opacity(graphics,icon,tile,scale_percent,&ImageOpacity(null_mut()));
+}
+
+fn color_opacity(color: u32, opacity: f64) -> u32 {
+    (color & 0x00ffffff) | ((((color >> 24) as f64 * opacity.clamp(0.0,1.0)).round() as u32) << 24)
+}
+
+fn draw_shell_icon_opacity(graphics: *mut GpGraphics, icon: ShellIcon, tile: RECT, scale_percent: i32, opacity: &ImageOpacity) {
     if icon.image.is_null() || icon.width <= 0 || icon.height <= 0 {
         return;
     }
@@ -2839,7 +2950,9 @@ fn draw_shell_icon(graphics: *mut GpGraphics, icon: ShellIcon, tile: RECT, scale
     let left = tile.left + (tile_width - width) / 2;
     let top = tile.top + (tile_height - height) / 2;
     unsafe {
-        GdipDrawImageRectI(graphics, icon.image, left, top, width, height);
+        if opacity.0.is_null() { GdipDrawImageRectI(graphics, icon.image, left, top, width, height); }
+        else { GdipDrawImageRectRectI(graphics,icon.image,left,top,width,height,0,0,icon.width,icon.height,
+            UnitPixel,opacity.0 as _,0,null_mut()); }
     }
 }
 
@@ -3091,6 +3204,10 @@ fn item_icon_text(item: &Item) -> String {
 }
 
 fn draw_item_letter(graphics: *mut GpGraphics, face: &[u16], rect: RECT, text: &str, dpi: u32) {
+    draw_item_letter_opacity(graphics,face,rect,text,dpi,1.0);
+}
+
+fn draw_item_letter_opacity(graphics: *mut GpGraphics, face: &[u16], rect: RECT, text: &str, dpi: u32, opacity: f64) {
     let text = text.trim();
     let text = if text.is_empty() { "?" } else { text };
     let length = text.chars().count().max(1);
@@ -3115,7 +3232,7 @@ fn draw_item_letter(graphics: *mut GpGraphics, face: &[u16], rect: RECT, text: &
             Width: (rect.right - rect.left) as f32,
             Height: (rect.bottom - rect.top) as f32,
         },
-        argb(255, 255, 255, 255),
+        color_opacity(argb(255, 255, 255, 255),opacity),
         StringAlignmentCenter,
         StringAlignmentCenter,
         false,

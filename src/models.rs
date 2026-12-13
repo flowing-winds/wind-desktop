@@ -16,6 +16,7 @@ pub struct Settings {
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
     pub theme: Theme,
+    pub hotkey: HotkeySettings,
     #[serde(flatten)]
     pub extra: ExtraFields,
 }
@@ -25,6 +26,7 @@ impl Default for Settings {
         Self {
             schema_version: default_schema_version(),
             theme: Theme::default(),
+            hotkey: HotkeySettings::default(),
             extra: ExtraFields::new(),
         }
     }
@@ -36,6 +38,42 @@ impl Settings {
             self.schema_version = default_schema_version();
         }
         self.theme.normalize();
+        self.hotkey.normalize();
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct HotkeySettings {
+    pub modifiers: u32,
+    pub key: u32,
+    #[serde(flatten)]
+    pub extra: ExtraFields,
+}
+
+impl Default for HotkeySettings {
+    fn default() -> Self { Self { modifiers: 1, key: 0x51, extra: ExtraFields::new() } }
+}
+
+impl HotkeySettings {
+    pub fn valid(modifiers: u32, key: u32) -> bool {
+        modifiers & !7 == 0 && modifiers & 3 != 0
+            && ((0x30..=0x39).contains(&key) || (0x41..=0x5a).contains(&key)
+                || (0x70..=0x7a).contains(&key))
+    }
+
+    fn normalize(&mut self) {
+        if !Self::valid(self.modifiers, self.key) { self.modifiers = 1; self.key = 0x51; }
+    }
+
+    pub fn label(&self) -> String {
+        let mut parts = Vec::new();
+        if self.modifiers & 2 != 0 { parts.push("Ctrl".to_string()); }
+        if self.modifiers & 1 != 0 { parts.push("Alt".to_string()); }
+        if self.modifiers & 4 != 0 { parts.push("Shift".to_string()); }
+        parts.push(if (0x70..=0x7a).contains(&self.key) { format!("F{}", self.key - 0x6f) }
+            else { char::from_u32(self.key).unwrap_or('?').to_string() });
+        parts.join(" + ")
     }
 }
 
@@ -427,5 +465,18 @@ mod tests {
 
         let serialized = serde_json::to_value(&settings).unwrap();
         assert_eq!(serialized["futureField"].as_i64(), Some(42));
+    }
+
+    #[test]
+    fn old_settings_keep_default_hotkey_and_invalid_combinations_are_normalized() {
+        let mut settings: Settings = serde_json::from_str(r#"{"theme":{"mode":"dark"}}"#).unwrap();
+        assert_eq!(settings.hotkey.label(),"Alt + Q");
+        settings.hotkey.modifiers = 4;
+        settings.hotkey.key = 0x7b; // F12 belongs to the debugger.
+        settings.normalize();
+        assert_eq!(settings.hotkey,super::HotkeySettings::default());
+        assert!(super::HotkeySettings::valid(3,0x31));
+        assert!(super::HotkeySettings::valid(6,0x7a));
+        assert!(!super::HotkeySettings::valid(8,0x41));
     }
 }
