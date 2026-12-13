@@ -1858,6 +1858,8 @@ impl LauncherUi {
                     self.selection_anchor = None;
                     self.pointer = None;
                     self.placements.clear();
+                    self.card_hits.clear();
+                    self.grid = None;
                     self.reset_hover();
                     self.scroll_offset = 0;
                     self.max_scroll = 0;
@@ -1879,6 +1881,7 @@ impl LauncherUi {
 
     pub fn pointer_down(&mut self, x: i32, y: i32, ctrl: bool, shift: bool) -> bool {
         if self.add_dialog.is_some() { return false; }
+        if self.pointer.is_some() { self.cancel_pointer(); }
         if self.sidebar_contains(x, y) { return self.click(x, y); }
         let original_selection = self.selected_items.clone();
         if let Some(id) = self.item_at(x, y) {

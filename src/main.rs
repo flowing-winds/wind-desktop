@@ -33,7 +33,7 @@ use windows_sys::Win32::UI::HiDpi::{
     GetDpiForSystem, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, RegisterHotKey, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent,
+    GetCapture, GetKeyState, RegisterHotKey, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent,
     UnregisterHotKey, TRACKMOUSEEVENT, TME_LEAVE,
     MOD_ALT, MOD_NOREPEAT, VK_A, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_Q, VK_RETURN,
 };
@@ -534,7 +534,7 @@ unsafe fn invalidate_canvas(state: *mut AppState) {
 unsafe fn cancel_pointer_window(state: *mut AppState) {
     KillTimer((*state).hwnd, POINTER_TIMER_ID);
     if (*state).ui.cancel_pointer() {
-        ReleaseCapture();
+        if GetCapture() == (*state).hwnd { ReleaseCapture(); }
         invalidate_window((*state).hwnd);
     }
 }
@@ -1438,16 +1438,19 @@ unsafe extern "system" fn window_proc(
                         else { hide_window(hwnd); }
                     }
                     VK_RETURN => {
+                        if (*state).ui.pointer_active() { return 0; }
                         let selected = (*state).ui.selected_ids();
                         for item_id in selected {
                             open_item(hwnd, &(*state).app_data, &item_id);
                         }
                     }
                     VK_A if GetKeyState(VK_CONTROL as i32) < 0 => {
+                        cancel_pointer_window(state);
                         (*state).ui.select_all();
                         invalidate_canvas(state);
                     }
                     VK_DELETE => {
+                        cancel_pointer_window(state);
                         let selected = (*state).ui.selected_ids();
                         delete_items(state, &selected, true);
                     }
