@@ -3112,7 +3112,7 @@ unsafe fn draw_text_gdi(graphics: *mut GpGraphics, face: &[u16], size: i32, bold
     let saved_region = CreateRectRgn(0, 0, 0, 0);
     let had_region = !saved_region.is_null() && GetClipRgn(hdc, saved_region) == 1;
     let previous = SelectObject(hdc, font as HGDIOBJ);
-    SetBkMode(hdc, windows_sys::Win32::Graphics::Gdi::TRANSPARENT);
+    SetBkMode(hdc, windows_sys::Win32::Graphics::Gdi::TRANSPARENT as i32);
     SetTextColor(hdc, ((color & 0xff) << 16) | (color & 0xff00) | ((color >> 16) & 0xff));
     let mut area = RECT { left: rect.X.round() as i32, top: rect.Y.round() as i32,
         right: (rect.X + rect.Width).round() as i32, bottom: (rect.Y + rect.Height).round() as i32 };
