@@ -48,6 +48,11 @@ pub use settings_panel::SettingsAction;
 #[cfg(test)]
 const SIDEBAR_WIDTH: i32 = 112;
 const SIDEBAR_HOTZONE: i32 = 8;
+// A dragged item needs a slightly wider landing strip than a plain mouse
+// move, because the pointer travels fast and overshooting the 8 px edge used
+// to drop nothing. Kept small so dragging an icon to the first column does not
+// open the rail by accident.
+const SIDEBAR_DRAG_HOTZONE: i32 = 16;
 const SIDEBAR_BUTTON: i32 = 80;
 const SIDEBAR_MARGIN: i32 = 16;
 const SIDEBAR_TOP: i32 = 28;
@@ -565,7 +570,6 @@ pub struct LauncherUi {
     last_clock_minute: i32,
     grid_top: i32,
     grid_bottom: i32,
-    scrollbar_x: i32,
     shell_icons: ShellIconCache,
     hover_animations: HashMap<String, HoverAnimation>,
     missing_paths: HashMap<String, bool>,
@@ -629,7 +633,6 @@ impl LauncherUi {
             last_clock_minute: -1,
             grid_top: 0,
             grid_bottom: 0,
-            scrollbar_x: 0,
             shell_icons: ShellIconCache::new(),
             hover_animations: HashMap::new(),
             missing_paths: HashMap::new(),
@@ -865,13 +868,11 @@ impl LauncherUi {
     }
 
     fn paint_sidebar(&mut self, graphics: *mut GpGraphics, client: RECT, app_data: &AppData) {
-        self.category_hits.clear();
         self.sidebar_add_rect = None;
         self.sidebar_settings_rect = None;
         let sidebar_width = self.px(self.sidebar_width);
         let now = Instant::now();
         let offset = self.sidebar_offset(now);
-        if sidebar_width + offset <= 0 { return; }
         let margin = self.px(SIDEBAR_MARGIN);
         // Square buttons like the Python sidebar, centred in the rail.
         let button_size = self.px(SIDEBAR_BUTTON).min((sidebar_width - margin * 2).max(1));
@@ -879,9 +880,6 @@ impl LauncherUi {
         let top_base = self.px(SIDEBAR_TOP);
         let gap = self.px(SIDEBAR_GAP);
         let line_width = self.dpi as f32 / 96.0;
-        fill_rect(graphics, offset, 0, sidebar_width + offset, client.bottom, argb(0, 0, 0, 150));
-        draw_line(graphics, sidebar_width + offset - 1, 0, sidebar_width + offset - 1, client.bottom,
-            argb(255, 255, 255, 26), line_width);
 
         // Reserve a fixed footer for the add and settings buttons so they stay
         // reachable while scrolling a long category list.
@@ -891,10 +889,27 @@ impl LauncherUi {
         let visible_count = ((available + gap) / (button_size + gap)).max(0) as usize;
         self.sidebar_capacity = visible_count;
         self.sidebar_scroll = self.sidebar_scroll.min(app_data.library.categories.len().saturating_sub(visible_count));
-        let drag_cursor = self.item_drag_cursor();
-        for (index, category) in app_data.library.categories.iter().skip(self.sidebar_scroll).take(visible_count).enumerate() {
+        // Publish the button rectangles before any drawing, and even while the
+        // rail is hidden: a fast drag can be released in the same message batch
+        // that reveals the rail, before a frame has painted it.
+        let mut entries: Vec<(&Category, RECT)> = Vec::with_capacity(visible_count);
+        for (index, category) in app_data.library.categories.iter().skip(self.sidebar_scroll)
+            .take(visible_count).enumerate() {
             let top = top_base + index as i32 * (button_size + gap);
-            let hit_rect = RECT { left: button_left, top, right: button_left + button_size, bottom: top + button_size };
+            entries.push((category, RECT { left: button_left, top,
+                right: button_left + button_size, bottom: top + button_size }));
+        }
+        self.category_hits = entries.iter().map(|(category, rect)| CategoryHit {
+            category_id: category.id.clone(), rect: *rect }).collect();
+        if sidebar_width + offset <= 0 { return; }
+
+        let drag_cursor = self.item_drag_cursor();
+        let drop_target_id = drag_cursor.and_then(|(x, y)| self.drop_category_at(x, y));
+        fill_rect(graphics, offset, 0, sidebar_width + offset, client.bottom, argb(0, 0, 0, 150));
+        draw_line(graphics, sidebar_width + offset - 1, 0, sidebar_width + offset - 1, client.bottom,
+            argb(255, 255, 255, 26), line_width);
+
+        for (category, hit_rect) in entries {
             let rect = RECT { left: hit_rect.left + offset, right: hit_rect.right + offset, ..hit_rect };
             let selected = category.id == self.current_category;
             // Calculate from this frame's rectangles so a stationary pointer
@@ -903,7 +918,7 @@ impl LauncherUi {
                 self.sidebar_visible && self.sidebar_contains_at(x, y, now)
                     && point_in_rect(x-offset, y, hit_rect)
             } else { self.hovered_category.as_deref() == Some(category.id.as_str()) };
-            let drop_target = drag_cursor.is_some() && hovered && !selected;
+            let drop_target = drop_target_id.as_deref() == Some(category.id.as_str());
             if drop_target {
                 fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, self.px(20), argb(79,70,229,240));
                 stroke_round_rect(graphics, rect.left+1, rect.top+1, rect.right-1, rect.bottom-1, self.px(20),
@@ -934,11 +949,6 @@ impl LauncherUi {
                     RectF { X: badge.left as f32, Y: badge.top as f32,
                         Width: (badge.right-badge.left) as f32, Height: (badge.bottom-badge.top) as f32 },
                     argb(67,56,202,255), StringAlignmentCenter, StringAlignmentCenter, false);
-            }
-            if self.sidebar_visible {
-                // Store local coordinates so hit testing follows the slide,
-                // including when the pointer moves between animation frames.
-                self.category_hits.push(CategoryHit { category_id: category.id.clone(), rect: hit_rect });
             }
         }
         if visible_count > 0 && app_data.library.categories.len() > visible_count {
@@ -1074,7 +1084,6 @@ impl LauncherUi {
         let viewport_height = (grid_bottom - grid_top).max(1);
         self.grid_top = grid_top;
         self.grid_bottom = grid_bottom;
-        self.scrollbar_x = usable_right + self.px(4);
 
         let icon_size = self.px(theme.icon.size.clamp(20, 200));
         let name_size = self.px(theme.icon.name_size.clamp(8, 48));
@@ -1091,9 +1100,10 @@ impl LauncherUi {
             _ => self.placements.clone(),
         };
         let rows = placements.iter().map(|entry| entry.position.row as i32 + 1).max().unwrap_or(0);
-        // Leave a whole empty screen after the last icon for freely chosen drops.
-        let total_height = (rows * (card_height + gap) - gap).max(0) + viewport_height;
-        self.max_scroll = (total_height - viewport_height).max(0);
+        // Only real content scrolls. A whole spare page after the last row used
+        // to keep the wheel busy, so the wheel could never switch groups.
+        let content_height = (rows * (card_height + gap) - gap).max(0);
+        self.max_scroll = (content_height - viewport_height).max(0);
         if self.pointer.is_some() { self.max_scroll = self.max_scroll.max(self.scroll_offset); }
         self.scroll_offset = self.scroll_offset.clamp(0, self.max_scroll);
         let grid_width = columns as i32 * card_width + columns.saturating_sub(1) as i32 * gap;
@@ -1275,18 +1285,6 @@ impl LauncherUi {
         }
         unsafe { GdipRestoreGraphics(graphics, grid_state); }
         pop_text_clip(grid_text_clip);
-
-        if self.max_scroll > 0 {
-            let track_top = grid_top + self.px(8);
-            let min_thumb = self.px(24);
-            let track_height = (viewport_height - self.px(16)).max(min_thumb);
-            let thumb_height = ((track_height as f32 * viewport_height as f32 / total_height as f32) as i32)
-                .clamp(min_thumb, track_height);
-            let travel = (track_height - thumb_height).max(0);
-            let thumb_top = track_top + (self.scroll_offset as f32 / self.max_scroll as f32 * travel as f32) as i32;
-            fill_round_rect(graphics, self.scrollbar_x, thumb_top, self.scrollbar_x+self.px(8),
-                thumb_top+thumb_height, self.px(4), argb(148,163,184,150));
-        }
     }
 
     fn add_dialog_layout(&self, kind: AddItemKind, client: RECT) -> AddDialogLayout {
@@ -2280,6 +2278,28 @@ impl LauncherUi {
         self.sidebar_category_at(x, y, Instant::now()).map(|hit| hit.category_id.clone())
     }
 
+    /// Group a released drag would land in. `category_at` only matches the
+    /// exact button rectangle, so letting go in the gap between two groups did
+    /// nothing; this snaps to the nearest button instead and keeps the
+    /// highlight and the release in agreement. The settled rail geometry is
+    /// used on purpose: a quick drag can be released while the rail is still
+    /// sliding in.
+    fn drop_category_at(&self, x: i32, y: i32) -> Option<String> {
+        if !self.sidebar_visible || self.category_hits.is_empty() { return None; }
+        if x < 0 || y < 0 || x >= self.px(self.sidebar_width) { return None; }
+        if let Some(hit) = self.category_hits.iter().find(|hit| point_in_rect(x, y, hit.rect)) {
+            return (hit.category_id != self.current_category).then(|| hit.category_id.clone());
+        }
+        let first = self.category_hits.iter().map(|hit| hit.rect.top).min()?;
+        let last = self.category_hits.iter().map(|hit| hit.rect.bottom).max()?;
+        let slack = self.px(SIDEBAR_GAP);
+        if y < first - slack || y > last + slack { return None; }
+        self.category_hits.iter()
+            .filter(|hit| hit.category_id != self.current_category)
+            .min_by_key(|hit| ((hit.rect.top + hit.rect.bottom) / 2 - y).abs())
+            .map(|hit| hit.category_id.clone())
+    }
+
     pub fn sidebar_at(&self, x: i32, y: i32) -> bool { self.sidebar_contains(x, y) }
 
     pub fn sidebar_add_at(&self, x: i32, y: i32) -> bool {
@@ -2473,8 +2493,9 @@ impl LauncherUi {
     }
 
     fn update_sidebar_pointer(&mut self, x: i32, y: i32, now: Instant, dragging: bool) -> bool {
+        let hotzone = self.px(if dragging { SIDEBAR_DRAG_HOTZONE } else { SIDEBAR_HOTZONE });
         let reveal_width = if self.sidebar_visible { self.px(self.sidebar_width) }
-            else { (self.px(self.sidebar_width) + self.sidebar_offset(now)).max(self.px(SIDEBAR_HOTZONE)) };
+            else { (self.px(self.sidebar_width) + self.sidebar_offset(now)).max(hotzone) };
         let sidebar_visible = x >= 0 && y >= 0
             && x < reveal_width;
         let sidebar_changed = self.set_sidebar_visible(sidebar_visible, now);
@@ -2656,7 +2677,7 @@ impl LauncherUi {
 
     pub fn pointer_up(&mut self, x: i32, y: i32) -> Option<PointerDrop> {
         self.pointer_move(x, y);
-        let category = self.category_at(x, y).filter(|id| id != &self.current_category);
+        let category = self.drop_category_at(x, y);
         let result = match self.pointer.take()? {
             PointerGesture::Item { anchor, collapse, dragging, base, preview, .. } => {
                 if !dragging && collapse { self.select_item(&anchor); }
@@ -2798,6 +2819,22 @@ impl LauncherUi {
             }
             true
         }
+    }
+
+    /// The icon area has no scrollbar and most groups fit on one screen, so a
+    /// wheel step walks the group rail instead (wrapping at both ends). Groups
+    /// that still overflow keep scrolling first; `wheel` reports that case.
+    pub fn wheel_category(&mut self, delta: i32, library: &Library) -> bool {
+        let steps = delta / 120;
+        if steps == 0 || library.categories.len() < 2 { return false; }
+        let Some(index) = library.categories.iter()
+            .position(|category| category.id == self.current_category) else { return false; };
+        let count = library.categories.len() as i64;
+        let next = (index as i64 - steps as i64).rem_euclid(count) as usize;
+        let id = library.categories[next].id.clone();
+        if !self.select_category(&id) { return false; }
+        self.reveal_category(&id, library);
+        true
     }
 
     pub fn clock_minute_changed(&self) -> bool {
@@ -3608,6 +3645,30 @@ mod tests {
     }
 
     #[test]
+    fn wheel_walks_the_group_rail_and_wraps_at_both_ends() {
+        let mut ui = launcher(96);
+        let mut library = Library::default();
+        library.categories.extend((1..4).map(|index| Category {
+            id: format!("group-{index}"), ..Category::default() }));
+        assert_eq!(ui.current_category(), "General");
+        // No overflow, so the wheel never scrolls the icon area.
+        assert!(!ui.wheel(-120));
+        assert!(ui.wheel_category(-120, &library));
+        assert_eq!(ui.current_category(), "group-1");
+        assert!(ui.wheel_category(-120, &library));
+        assert!(ui.wheel_category(-120, &library));
+        assert_eq!(ui.current_category(), "group-3");
+        assert!(ui.wheel_category(-120, &library));
+        assert_eq!(ui.current_category(), "General");
+        assert!(ui.wheel_category(120, &library));
+        assert_eq!(ui.current_category(), "group-3");
+        assert!(!ui.wheel_category(0, &library));
+        // A single group has nowhere to go.
+        let mut single = launcher(96);
+        assert!(!single.wheel_category(-120, &Library::default()));
+    }
+
+    #[test]
     fn sidebar_scrolling_reaches_new_groups_and_clamps_after_removal() {
         let mut ui = launcher(96);
         let mut library = Library::default();
@@ -3692,8 +3753,8 @@ mod tests {
     }
 
     #[test]
-    fn current_group_gap_footer_blank_and_outside_drops_do_not_reorder() {
-        for (x, y) in [(56, 65), (56, 115), (56, 400), (56, 540), (-10, 160), (56, 700)] {
+    fn current_group_footer_blank_and_outside_drops_do_not_reorder() {
+        for (x, y) in [(56, 65), (56, 400), (56, 540), (-10, 160), (56, 700)] {
             let mut ui = desktop_launcher(96);
             ui.select_ids(&["a".into(), "b".into()]);
             let original = ui.placements.clone();
@@ -3705,6 +3766,27 @@ mod tests {
             assert_eq!(ui.selected_ids(), ["a", "b"]);
             assert!(!ui.modal_active());
             assert!(!ui.pointer_active());
+        }
+    }
+
+    #[test]
+    fn releasing_in_the_gap_between_groups_still_lands_on_the_nearest_group() {
+        for dpi in [96, 144, 192] {
+            let mut ui = desktop_launcher(dpi);
+            ui.select_item("b");
+            let original = ui.placements.clone();
+            ui.pointer_down(ui.px(200), ui.px(220), false, false);
+            ui.pointer_move(ui.px(340), ui.px(370));
+            reveal_drag_sidebar(&mut ui);
+            // Halfway between "General" (28..108) and "work" (122..202).
+            let x = ui.px(56);
+            let y = ui.px(115);
+            ui.pointer_move(x, y);
+            assert_eq!(ui.pointer_up(x, y), Some(PointerDrop::Category {
+                source: "General".into(), target: "work".into(), item_ids: vec!["b".into()],
+            }));
+            assert_eq!(ui.placements, original);
+            assert_eq!(ui.selected_ids(), ["b"]);
         }
     }
 

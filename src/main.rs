@@ -57,7 +57,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, BringWindowToTop, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
     DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect, GetCursorPos,
     GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, KillTimer,
-    GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsWindowVisible,
+    GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
+    IsIconic, IsWindowVisible,
     LoadCursorW, LoadIconW, MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW,
     RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos,
     SetWindowTextW, SendMessageW, ShowWindow, TrackPopupMenu, TranslateMessage,
@@ -738,8 +739,39 @@ unsafe fn hide_window(hwnd: HWND) {
     ShowWindow(hwnd, SW_HIDE);
 }
 
+/// True when the window already lives on the monitor under the pointer. A
+/// launcher left visible on another monitor still reports `IsWindowVisible`,
+/// which made the hotkey look dead: the first press hid it and the second one
+/// finally showed it on the current screen.
+unsafe fn window_on_cursor_monitor(hwnd: HWND) -> bool {
+    let mut point: POINT = zeroed();
+    if GetCursorPos(&mut point) == 0 {
+        return false;
+    }
+    let cursor_monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
+    let window_monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    !cursor_monitor.is_null() && cursor_monitor == window_monitor
+}
+
 unsafe fn toggle_window(hwnd: HWND) {
     if IsWindowVisible(hwnd) != 0 {
+        hide_window(hwnd);
+    } else {
+        show_window(hwnd);
+    }
+}
+
+/// Hotkey variant of the toggle. A launcher that is still flagged visible but
+/// minimised (Win+D), covered by another app, or parked on a monitor the user
+/// already left used to swallow the press: it only hid, so a second press was
+/// needed to bring it back. Such a press now surfaces it instead.
+unsafe fn toggle_window_from_hotkey(hwnd: HWND) {
+    if IsWindowVisible(hwnd) == 0 {
+        show_window(hwnd);
+        return;
+    }
+    let in_front = GetForegroundWindow() == hwnd && IsIconic(hwnd) == 0;
+    if in_front && window_on_cursor_monitor(hwnd) {
         hide_window(hwnd);
     } else {
         show_window(hwnd);
@@ -2122,7 +2154,7 @@ unsafe extern "system" fn window_proc(
                 let modifiers = (*state).app_data.settings.hotkey.modifiers;
                 (*state).ui.settings_key(key,modifiers,dialog_client_rect(hwnd));
                 invalidate_window(hwnd);
-            } else { toggle_window(hwnd); }
+            } else { toggle_window_from_hotkey(hwnd); }
             0
         }
         WM_SHOW_INSTANCE => {
@@ -2350,7 +2382,13 @@ unsafe extern "system" fn window_proc(
                     }
                     return 0;
                 }
+                // The icon area has no scrollbar: a group that fits on screen
+                // hands the wheel to the group rail, and only content that
+                // really overflows scrolls first.
                 if (*state).ui.wheel(delta) {
+                    invalidate_window(hwnd);
+                } else if !(*state).ui.pointer_active()
+                    && (*state).ui.wheel_category(delta, &(*state).app_data.library) {
                     invalidate_window(hwnd);
                 }
             }
