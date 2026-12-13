@@ -15,12 +15,12 @@ use windows_sys::Win32::Graphics::GdiPlus::{
     GdipDrawString, GdipFillPath, GdipFillRectangleI, GdipGetImageHeight, GdipGetImageWidth,
     GdipCreateBitmapFromScan0, GdipGetImageGraphicsContext, GdipDrawImageRectI,
     GdipRestoreGraphics, GdipSaveGraphics, GdipSetClipPath, GdipSetClipRectI, GdipSetCompositingQuality, GdipSetInterpolationMode,
-    GdipSetPixelOffsetMode, GdipSetSmoothingMode, GdipSetStringFormatAlign,
+    GdipSetPixelOffsetMode, GdipSetSmoothingMode, GdipSetPenDashStyle, GdipSetStringFormatAlign,
     GdipSetStringFormatFlags, GdipSetStringFormatLineAlign, GdipSetStringFormatTrimming,
     GdipSetTextRenderingHint, GdipScaleWorldTransform, GdipTranslateWorldTransform, GdiplusShutdown, GdiplusStartup, GdiplusStartupInput,
     GdiplusStartupOutput, GpBrush, GpFont, GpFontFamily, GpGraphics, GpImage, GpPath, GpPen,
     GpSolidFill, GpStringFormat, Rect as GpRect, RectF, CombineModeReplace, CombineModeIntersect,
-    CompositingQualityHighQuality, FillModeWinding, FontStyleBold, FontStyleRegular,
+    CompositingQualityHighQuality, DashStyleDash, FillModeWinding, FontStyleBold, FontStyleRegular,
     InterpolationModeHighQualityBicubic, LinearGradientModeForwardDiagonal,
     MatrixOrderAppend, PixelOffsetModeHighQuality, SmoothingModeAntiAlias, StringAlignmentCenter,
     StringAlignmentNear, StringFormatFlagsNoWrap, StringTrimmingEllipsisCharacter,
@@ -122,7 +122,7 @@ pub struct CategoryDialogData {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum CategoryDialogTarget { Close, Save, Icon(usize), Destination }
+enum CategoryDialogTarget { Close, Save, Delete, Icon(usize), Destination }
 
 struct CategoryDialogState {
     data: CategoryDialogData,
@@ -132,7 +132,7 @@ struct CategoryDialogState {
     hovered: Option<CategoryDialogTarget>,
 }
 
-pub enum CategoryDialogEvent { Close, Save, ChooseDestination(RECT) }
+pub enum CategoryDialogEvent { Close, Save, Delete, ChooseDestination(RECT) }
 
 pub struct CategoryDialogLayout {
     pub scale: f32,
@@ -142,6 +142,7 @@ pub struct CategoryDialogLayout {
     cancel: RECT,
     save: RECT,
     destination: RECT,
+    delete: Option<RECT>,
     icons: Vec<RECT>,
 }
 
@@ -495,6 +496,8 @@ pub struct LauncherUi {
     card_motions: HashMap<String, CardMotion>,
     hovered_item: Option<String>,
     hovered_category: Option<String>,
+    hovered_sidebar_add: bool,
+    sidebar_add_rect: Option<RECT>,
     sidebar_visible: bool,
     sidebar_animation: Option<SidebarAnimation>,
     sidebar_scroll: usize,
@@ -553,6 +556,8 @@ impl LauncherUi {
             card_motions: HashMap::new(),
             hovered_item: None,
             hovered_category: None,
+            hovered_sidebar_add: false,
+            sidebar_add_rect: None,
             sidebar_visible: false,
             sidebar_animation: None,
             sidebar_scroll: 0,
@@ -760,6 +765,7 @@ impl LauncherUi {
 
     fn paint_sidebar(&mut self, graphics: *mut GpGraphics, client: RECT, app_data: &AppData) {
         self.category_hits.clear();
+        self.sidebar_add_rect = None;
         let sidebar_width = self.px(SIDEBAR_WIDTH);
         let offset = self.sidebar_offset(Instant::now());
         if sidebar_width + offset <= 0 { return; }
@@ -772,8 +778,11 @@ impl LauncherUi {
         draw_line(graphics, sidebar_width + offset - 1, 0, sidebar_width + offset - 1, client.bottom,
             argb(255, 255, 255, 26), line_width);
 
-        let available = (client.bottom - top_base - self.px(24)).max(button_size);
-        let visible_count = ((available + gap) / (button_size + gap)).max(1) as usize;
+        // Reserve a fixed footer for the add button so it stays reachable while
+        // scrolling a long category list, like the Python sidebar.
+        let add_top = (client.bottom - self.px(20) - button_size).max(0);
+        let available = (add_top - self.px(24) - gap - top_base).max(0);
+        let visible_count = ((available + gap) / (button_size + gap)).max(0) as usize;
         self.sidebar_capacity = visible_count;
         self.sidebar_scroll = self.sidebar_scroll.min(app_data.library.categories.len().saturating_sub(visible_count));
         for (index, category) in app_data.library.categories.iter().skip(self.sidebar_scroll).take(visible_count).enumerate() {
@@ -787,12 +796,12 @@ impl LauncherUi {
             } else if hovered {
                 fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, self.px(20), argb(255, 255, 255, 24));
             }
-            let icon_color = if selected { argb(255,255,255,255) } else if hovered { argb(241,245,249,255) } else { argb(148,163,184,255) };
+            let icon_color = if selected || hovered { argb(255,255,255,255) } else { argb(226,232,240,255) };
             draw_category_icon(graphics, &category.icon, rect, icon_color, selected, self.dpi);
             draw_text_cached(graphics, &self.ui_face, self.px(12), selected, &category.label,
                 RectF { X: rect.left as f32 + self.px(4) as f32, Y: rect.top as f32 + self.px(47) as f32,
                     Width: (rect.right - rect.left) as f32 - self.px(8) as f32, Height: self.px(25) as f32 },
-                if selected { argb(255,255,255,255) } else { argb(148,163,184,255) },
+                if selected || hovered { argb(255,255,255,255) } else { argb(226,232,240,255) },
                 StringAlignmentCenter, StringAlignmentCenter, true);
             if self.sidebar_visible {
                 // Store local coordinates so hit testing follows the slide,
@@ -800,15 +809,42 @@ impl LauncherUi {
                 self.category_hits.push(CategoryHit { category_id: category.id.clone(), rect: hit_rect });
             }
         }
-        if app_data.library.categories.len() > visible_count {
+        if visible_count > 0 && app_data.library.categories.len() > visible_count {
             draw_text_cached(graphics, &self.ui_face, self.px(10), false,
                 &format!("{}–{} / {}", self.sidebar_scroll + 1,
                     (self.sidebar_scroll + visible_count).min(app_data.library.categories.len()),
                     app_data.library.categories.len()),
-                RectF { X: offset as f32, Y: (client.bottom - self.px(22)) as f32,
+                RectF { X: offset as f32, Y: (add_top - self.px(24)) as f32,
                     Width: sidebar_width as f32, Height: self.px(18) as f32 },
-                argb(148, 163, 184, 255), StringAlignmentCenter, StringAlignmentCenter, false);
+                argb(203, 213, 225, 255), StringAlignmentCenter, StringAlignmentCenter, false);
         }
+        let local = RECT { left: margin, top: add_top, right: margin + button_size, bottom: add_top + button_size };
+        let rect = RECT { left: local.left + offset, right: local.right + offset, ..local };
+        let color = if self.hovered_sidebar_add { argb(199,210,254,255) } else { argb(226,232,240,255) };
+        if self.hovered_sidebar_add {
+            fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, self.px(20), argb(255,255,255,24));
+        }
+        unsafe {
+            let path = rounded_rect_path(rect.left+1, rect.top+1, rect.right-1, rect.bottom-1, self.px(20));
+            if !path.is_null() {
+                let mut pen: *mut GpPen = null_mut();
+                if GdipCreatePen1(color, 1.5 * line_width, UnitPixel, &mut pen) == 0 && !pen.is_null() {
+                    GdipSetPenDashStyle(pen, DashStyleDash);
+                    GdipDrawPath(graphics, pen, path);
+                    GdipDeletePen(pen);
+                }
+                GdipDeletePath(path);
+            }
+        }
+        let center_x = (rect.left + rect.right) / 2;
+        let center_y = rect.top + self.px(27);
+        draw_line(graphics, center_x-self.px(10), center_y, center_x+self.px(10), center_y, color, 2.0*line_width);
+        draw_line(graphics, center_x, center_y-self.px(10), center_x, center_y+self.px(10), color, 2.0*line_width);
+        draw_text_cached(graphics, &self.ui_face, self.px(12), false, "添加分组",
+            RectF { X: rect.left as f32, Y: (rect.top+self.px(47)) as f32,
+                Width: button_size as f32, Height: self.px(25) as f32 },
+            color, StringAlignmentCenter, StringAlignmentCenter, false);
+        if self.sidebar_visible { self.sidebar_add_rect = Some(local); }
     }
 
     fn paint_clock(&self, graphics: *mut GpGraphics, client: RECT, app_data: &AppData) {
@@ -1920,6 +1956,8 @@ impl LauncherUi {
             scale, panel: rect(0, 0, 536, height), name: rect(28, 96, 480, 44),
             close: rect(480, 18, 30, 30), cancel: rect(312, height-62, 88, 38),
             save: rect(412, height-62, 96, 38), destination: rect(28, 150, 480, 44),
+            delete: if matches!(&self.category_dialog.as_ref()?.data.mode,
+                CategoryDialogMode::Edit(id) if id != "General") { Some(rect(28, height-62, 108, 38)) } else { None },
             icons: (0..ICON_CHOICES.len()).map(|index|
                 rect(28 + (index % 6) as i32 * 81, 182 + (index / 6) as i32 * 76, 74, 68)).collect(),
         })
@@ -1931,6 +1969,7 @@ impl LauncherUi {
             return Some(CategoryDialogTarget::Close);
         }
         if point_in_rect(x, y, layout.save) { return Some(CategoryDialogTarget::Save); }
+        if layout.delete.is_some_and(|rect| point_in_rect(x, y, rect)) { return Some(CategoryDialogTarget::Delete); }
         if matches!(&self.category_dialog.as_ref()?.data.mode, CategoryDialogMode::Delete(_)) {
             if point_in_rect(x, y, layout.destination) { return Some(CategoryDialogTarget::Destination); }
         } else {
@@ -1952,6 +1991,7 @@ impl LauncherUi {
         match self.category_dialog_target(x, y, client)? {
             CategoryDialogTarget::Close => Some(CategoryDialogEvent::Close),
             CategoryDialogTarget::Save => Some(CategoryDialogEvent::Save),
+            CategoryDialogTarget::Delete => Some(CategoryDialogEvent::Delete),
             CategoryDialogTarget::Destination =>
                 Some(CategoryDialogEvent::ChooseDestination(self.category_dialog_layout(client)?.destination)),
             CategoryDialogTarget::Icon(index) => {
@@ -2003,7 +2043,7 @@ impl LauncherUi {
                 fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, px(10),
                     if selected { argb(99,102,241,255) } else if hovered { argb(238,242,255,255) }
                     else { argb(248,250,252,255) });
-                let color = if selected { argb(255,255,255,255) } else { argb(100,116,139,255) };
+                let color = if selected { argb(255,255,255,255) } else { argb(71,85,105,255) };
                 draw_category_icon(graphics, key, RECT { top: rect.top-px(5), ..rect }, color, selected, dpi);
                 draw_text_cached(graphics, &self.ui_face, px(11), selected, label,
                     RectF { X: rect.left as f32, Y: (rect.top+px(45)) as f32,
@@ -2017,6 +2057,15 @@ impl LauncherUi {
             dialog.hovered == Some(CategoryDialogTarget::Close), dpi);
         paint_dialog_button(graphics, &self.ui_face, layout.save, if deleting { "确认删除" } else { "保存" },
             true, dialog.hovered == Some(CategoryDialogTarget::Save), dpi);
+        if let Some(rect) = layout.delete {
+            fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, px(9),
+                if dialog.hovered == Some(CategoryDialogTarget::Delete) { argb(254,226,226,255) }
+                else { argb(254,242,242,255) });
+            draw_text_cached(graphics, &self.ui_face, px(13), false, "删除分组…",
+                RectF { X: rect.left as f32, Y: rect.top as f32,
+                    Width: (rect.right-rect.left) as f32, Height: (rect.bottom-rect.top) as f32 },
+                argb(185,28,28,255), StringAlignmentCenter, StringAlignmentCenter, false);
+        }
     }
 
     pub fn select_category(&mut self, id: &str) -> bool {
@@ -2049,6 +2098,17 @@ impl LauncherUi {
         self.sidebar_category_at(x, y, Instant::now()).map(|hit| hit.category_id.clone())
     }
 
+    pub fn sidebar_at(&self, x: i32, y: i32) -> bool { self.sidebar_contains(x, y) }
+
+    pub fn sidebar_add_at(&self, x: i32, y: i32) -> bool {
+        self.sidebar_add_at_time(x, y, Instant::now())
+    }
+
+    fn sidebar_add_at_time(&self, x: i32, y: i32, now: Instant) -> bool {
+        !self.modal_active() && self.sidebar_visible && self.sidebar_contains_at(x, y, now)
+            && self.sidebar_add_rect.is_some_and(|rect| point_in_rect(x-self.sidebar_offset(now), y, rect))
+    }
+
     pub fn sidebar_wheel(&mut self, delta: i32, category_count: usize) -> bool {
         let steps = delta / 120;
         if steps == 0 { return false; }
@@ -2058,6 +2118,7 @@ impl LauncherUi {
         self.sidebar_scroll = next;
         self.category_hits.clear();
         self.hovered_category = None;
+        self.hovered_sidebar_add = false;
         true
     }
 
@@ -2106,7 +2167,8 @@ impl LauncherUi {
             from, target: if visible { 1.0 } else { 0.0 }, started: now,
         });
         self.hovered_category = None;
-        if !visible { self.category_hits.clear(); }
+        self.hovered_sidebar_add = false;
+        if !visible { self.category_hits.clear(); self.sidebar_add_rect = None; }
         true
     }
 
@@ -2122,11 +2184,14 @@ impl LauncherUi {
         self.sidebar_animation = None;
         self.hovered_category = None;
         self.category_hits.clear();
+        self.hovered_sidebar_add = false;
+        self.sidebar_add_rect = None;
     }
 
     pub fn reset_hover(&mut self) {
         self.hovered_item = None;
         self.hovered_category = None;
+        self.hovered_sidebar_add = false;
         self.hover_animations.clear();
     }
 
@@ -2228,9 +2293,11 @@ impl LauncherUi {
         } else { None };
         let hovered_category = self.sidebar_category_at(x, y, now)
             .map(|hit| hit.category_id.clone());
-        let changed = sidebar_changed || hovered_category != self.hovered_category;
+        let hovered_add = self.sidebar_add_at_time(x, y, now);
+        let changed = sidebar_changed || hovered_category != self.hovered_category || hovered_add != self.hovered_sidebar_add;
         self.set_hovered_item(hovered_item);
         self.hovered_category = hovered_category;
+        self.hovered_sidebar_add = hovered_add;
         changed
     }
 
@@ -2935,19 +3002,20 @@ fn draw_category_icon(
             draw_line(graphics, left+p(8), top+p(22), right-p(8), top+p(22), color, width);
         }
         _ => {
-            let points = [
-                (center_x, top+p(2)),
-                (right-p(3), top+p(10)),
-                (center_x, top+p(18)),
-                (left+p(3), top+p(10)),
-            ];
-            for index in 0..4 {
-                let (x1,y1)=points[index]; let (x2,y2)=points[(index+1)%4];
-                draw_line(graphics,x1,y1,x2,y2,color,width);
+            // Same three layers as the Python SVG: a closed top diamond and
+            // two independent downward chevrons, without crossing diagonals.
+            let unit = |value: i32| (value as f32 * 32.0 / 24.0 * scale).round() as i32;
+            for points in [
+                &[(12,2),(2,7),(12,12),(22,7),(12,2)][..],
+                &[(2,12),(12,17),(22,12)][..],
+                &[(2,17),(12,22),(22,17)][..],
+            ] {
+                for segment in points.windows(2) {
+                    let (x1,y1) = segment[0]; let (x2,y2) = segment[1];
+                    draw_line(graphics, center_x-p(16)+unit(x1), top+unit(y1),
+                        center_x-p(16)+unit(x2), top+unit(y2), color, width);
+                }
             }
-            draw_line(graphics,left+p(8),top+p(17),right-p(8),top+p(25),color,width);
-            draw_line(graphics,right-p(8),top+p(25),center_x,top+p(31),color,width);
-            draw_line(graphics,center_x,top+p(31),left+p(8),top+p(25),color,width);
         }
     }
 }
@@ -3091,6 +3159,50 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn sidebar_add_button_follows_slide_and_cannot_start_desktop_gestures() {
+        for dpi in [96, 144, 192] {
+            let mut ui = desktop_launcher(dpi);
+            let now = Instant::now();
+            ui.set_sidebar_visible(true, now);
+            let rect = RECT { left: ui.px(16), top: ui.px(500),
+                right: ui.px(96), bottom: ui.px(580) };
+            ui.sidebar_add_rect = Some(rect);
+            let halfway = now + SIDEBAR_DURATION / 2;
+            let x = ui.px(56) + ui.sidebar_offset(halfway);
+            let y = ui.px(540);
+            assert!(ui.sidebar_add_at_time(x, y, halfway));
+            assert!(!ui.sidebar_add_at_time(ui.px(96) + ui.sidebar_offset(halfway), y, halfway));
+            assert!(!ui.sidebar_add_at_time(-1, y, halfway));
+            assert!(ui.category_at(x, y).is_none());
+            finish_sidebar_animation(&mut ui);
+            assert!(!ui.pointer_down(ui.px(56), y, false, false));
+            assert!(!ui.pointer_active());
+            ui.mouse_move(ui.px(56), y);
+            assert!(ui.hovered_sidebar_add);
+            ui.mouse_leave();
+            assert!(!ui.hovered_sidebar_add);
+            assert!(!ui.sidebar_add_at_time(x, y, halfway));
+        }
+    }
+
+    #[test]
+    fn deletion_is_reached_through_custom_group_editor_only() {
+        let mut ui = launcher(96);
+        let mut library = Library::default();
+        library.categories.push(Category { id: "work".into(), ..Category::default() });
+        let client = RECT { left: 0, top: 0, right: 800, bottom: 600 };
+        for mode in [super::CategoryDialogMode::Create, super::CategoryDialogMode::Edit("General".into()),
+            super::CategoryDialogMode::Delete("work".into())] {
+            ui.open_category_dialog(mode, &library);
+            assert!(ui.category_dialog_layout(client).unwrap().delete.is_none());
+        }
+        ui.open_category_dialog(super::CategoryDialogMode::Edit("work".into()), &library);
+        let rect = ui.category_dialog_layout(client).unwrap().delete.unwrap();
+        assert!(matches!(ui.category_dialog_click((rect.left+rect.right)/2, (rect.top+rect.bottom)/2, client),
+            Some(super::CategoryDialogEvent::Delete)));
     }
 
     #[test]

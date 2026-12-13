@@ -134,9 +134,7 @@ const ID_ITEM_OPEN: usize = 2101;
 const ID_ITEM_REVEAL: usize = 2102;
 const ID_ITEM_EDIT: usize = 2103;
 const ID_ITEM_DELETE: usize = 2104;
-const ID_CATEGORY_ADD: usize = 2201;
 const ID_CATEGORY_EDIT: usize = 2202;
-const ID_CATEGORY_DELETE: usize = 2203;
 const ID_CATEGORY_DESTINATION_BASE: usize = 5001;
 const EDIT_CATEGORY_NAME_ID: usize = 3010;
 const ID_ICON_SOURCE_BASE: usize = 4001;
@@ -863,12 +861,7 @@ unsafe fn choose_category_destination(state: *mut AppState, anchor: RECT) {
 unsafe fn show_category_menu(state: *mut AppState, category_id: &str) {
     let menu = CreatePopupMenu();
     if menu.is_null() { return; }
-    AppendMenuW(menu, MF_STRING, ID_CATEGORY_ADD, wide("新增分组").as_ptr());
     AppendMenuW(menu, MF_STRING, ID_CATEGORY_EDIT, wide("编辑分组").as_ptr());
-    if category_id != "General" {
-        AppendMenuW(menu, MF_SEPARATOR, 0, null());
-        AppendMenuW(menu, MF_STRING, ID_CATEGORY_DELETE, wide("删除分组…").as_ptr());
-    }
     let mut cursor: POINT = zeroed();
     if GetCursorPos(&mut cursor) == 0 { DestroyMenu(menu); return; }
     SetForegroundWindow((*state).hwnd);
@@ -876,11 +869,8 @@ unsafe fn show_category_menu(state: *mut AppState, category_id: &str) {
         cursor.x, cursor.y, 0, (*state).hwnd, null());
     DestroyMenu(menu);
     PostMessageW((*state).hwnd, WM_NULL, 0, 0);
-    match command as usize {
-        ID_CATEGORY_ADD => open_category_dialog_window(state, ui::CategoryDialogMode::Create),
-        ID_CATEGORY_EDIT => open_category_dialog_window(state, ui::CategoryDialogMode::Edit(category_id.into())),
-        ID_CATEGORY_DELETE => open_category_dialog_window(state, ui::CategoryDialogMode::Delete(category_id.into())),
-        _ => {}
+    if command as usize == ID_CATEGORY_EDIT {
+        open_category_dialog_window(state, ui::CategoryDialogMode::Edit(category_id.into()));
     }
 }
 
@@ -903,12 +893,6 @@ unsafe fn show_launcher_menu(state: *mut AppState) {
     AppendMenuW(menu, MF_STRING, ID_MENU_ADD_FILE, add_file.as_ptr());
     AppendMenuW(menu, MF_STRING, ID_MENU_ADD_FOLDER, add_folder.as_ptr());
     AppendMenuW(menu, MF_STRING, ID_MENU_ADD_URL, add_url.as_ptr());
-    AppendMenuW(menu, MF_SEPARATOR, 0, null());
-    AppendMenuW(menu, MF_STRING, ID_CATEGORY_ADD, wide("新增分组").as_ptr());
-    AppendMenuW(menu, MF_STRING, ID_CATEGORY_EDIT, wide("编辑当前分组").as_ptr());
-    if (*state).ui.current_category() != "General" {
-        AppendMenuW(menu, MF_STRING, ID_CATEGORY_DELETE, wide("删除当前分组…").as_ptr());
-    }
     SetForegroundWindow(hwnd);
     let command = TrackPopupMenu(
         menu,
@@ -925,15 +909,6 @@ unsafe fn show_launcher_menu(state: *mut AppState) {
         ID_MENU_ADD_FILE => open_add_dialog_window(state, ui::AddItemKind::File),
         ID_MENU_ADD_FOLDER => open_add_dialog_window(state, ui::AddItemKind::Folder),
         ID_MENU_ADD_URL => open_add_dialog_window(state, ui::AddItemKind::Url),
-        ID_CATEGORY_ADD => open_category_dialog_window(state, ui::CategoryDialogMode::Create),
-        ID_CATEGORY_EDIT => {
-            let id = (*state).ui.current_category().to_string();
-            open_category_dialog_window(state, ui::CategoryDialogMode::Edit(id));
-        }
-        ID_CATEGORY_DELETE => {
-            let id = (*state).ui.current_category().to_string();
-            open_category_dialog_window(state, ui::CategoryDialogMode::Delete(id));
-        }
         _ => {}
     }
 }
@@ -1732,6 +1707,13 @@ unsafe extern "system" fn window_proc(
                             ui::CategoryDialogEvent::Close => close_category_dialog_window(state),
                             ui::CategoryDialogEvent::Save => save_category_dialog(state),
                             ui::CategoryDialogEvent::ChooseDestination(anchor) => choose_category_destination(state, anchor),
+                            ui::CategoryDialogEvent::Delete => {
+                                if let Some(ui::CategoryDialogData { mode: ui::CategoryDialogMode::Edit(id), .. })
+                                    = (*state).ui.category_dialog_data() {
+                                    close_category_dialog_window(state);
+                                    open_category_dialog_window(state, ui::CategoryDialogMode::Delete(id));
+                                }
+                            }
                         }
                     }
                     invalidate_window(hwnd);
@@ -1747,6 +1729,10 @@ unsafe extern "system" fn window_proc(
                     invalidate_window(hwnd);
                 } else {
                     SetFocus(hwnd);
+                    if (*state).ui.sidebar_add_at(x, y) {
+                        open_category_dialog_window(state, ui::CategoryDialogMode::Create);
+                        return 0;
+                    }
                     if (*state).ui.pointer_down(x, y, wparam & 0x0008 != 0, wparam & 0x0004 != 0) {
                         invalidate_window(hwnd);
                     }
@@ -1818,6 +1804,8 @@ unsafe extern "system" fn window_proc(
                 cancel_pointer_window(state);
                 if let Some(category_id) = (*state).ui.category_at(x, y) {
                     show_category_menu(state, &category_id);
+                } else if (*state).ui.sidebar_at(x, y) {
+                    return 0;
                 } else if let Some(item_id) = (*state).ui.item_at(x, y) {
                     if !(*state).ui.is_selected(&item_id) { (*state).ui.select_item(&item_id); }
                     invalidate_window(hwnd);
