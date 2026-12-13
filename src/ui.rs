@@ -644,10 +644,6 @@ impl LauncherUi {
         scale_px(value, self.dpi)
     }
 
-    pub fn dpi(&self) -> u32 {
-        self.dpi
-    }
-
     /// Follow the window DPI. Every cached pixel size (fonts, icons, background
     /// bitmap) is derived from `dpi`, so drop the caches and let the next frame
     /// rebuild them at the new scale.
