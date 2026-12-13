@@ -653,7 +653,8 @@ mod tests {
             let repeated = ui.capture_group_layer(client, &data, bounds).unwrap();
             println!("transition_prepare_cached {width}x{height}: {:.2} ms", before.elapsed().as_secs_f64()*1000.0);
             assert!(Rc::ptr_eq(&incoming, &repeated));
-            let transition = GroupTransition { outgoing, incoming, started: Instant::now(), direction: 1, distance: 100 };
+            let transition = GroupTransition { outgoing, incoming, started: Instant::now(), direction: 1,
+                distance: bounds.bottom - bounds.top };
             let scene = Bitmap::new(width,height).unwrap();
             let target = Bitmap::new(width,height).unwrap();
             let mut graphics = null_mut();
@@ -717,7 +718,8 @@ mod tests {
             let outgoing = ui.capture_group_layer(client(), &data, bounds).unwrap();
             let incoming = ui.capture_group_layer(client(), &data, bounds).unwrap();
             assert!(!incoming.labels.is_empty());
-            let transition = GroupTransition { outgoing, incoming, started: Instant::now(), direction: 1, distance: 80 };
+            let transition = GroupTransition { outgoing, incoming, started: Instant::now(), direction: 1,
+                distance: bounds.bottom - bounds.top };
             for elapsed in [Duration::ZERO, DURATION] {
                 let actual = super::super::name_labels::tests::render(800, 600, 0xFF123751, |graphics|
                     transition.paint(graphics, &mut ui.name_labels, transition.started + elapsed));
