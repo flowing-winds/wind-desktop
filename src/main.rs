@@ -169,6 +169,9 @@ const WM_APP: u32 = 0x8000;
 const WM_TRAYICON: u32 = WM_APP + 1;
 const WM_SHOW_INSTANCE: u32 = WM_APP + 2;
 const WM_ACTIVATE_MESSAGE: u32 = 0x0006;
+const WM_SYSCOMMAND_MESSAGE: u32 = 0x0112;
+const SC_KEYMENU_COMMAND: usize = 0xF100;
+const VK_MENU_KEY: u16 = 0x12;
 const ID_TRAY_TOGGLE: usize = 1001;
 const ID_TRAY_EXIT: usize = 1002;
 const ID_SETTINGS: usize = 1003;
@@ -1926,6 +1929,13 @@ unsafe extern "system" fn window_proc(
             }
             result
         }
+        WM_SYSCOMMAND_MESSAGE if (wparam & 0xFFF0) == SC_KEYMENU_COMMAND => {
+            // DefWindowProc turns releasing Alt into SC_KEYMENU. A global
+            // Alt+key hotkey can activate this window before Alt is released,
+            // so the release arrives here and starts a menu loop even though
+            // this borderless launcher has no menu. Consume the no-op command.
+            0
+        }
         WM_PAINT => {
             let mut paint: PAINTSTRUCT = zeroed();
             let hdc = BeginPaint(hwnd, &mut paint);
@@ -2199,7 +2209,18 @@ unsafe extern "system" fn window_proc(
                     invalidate_window(hwnd);
                     return 0;
                 }
-                if message == WM_SYSKEYDOWN { return DefWindowProcW(hwnd,message,wparam,lparam); }
+                if message == WM_SYSKEYDOWN {
+                    let hotkey = &(*state).app_data.settings.hotkey;
+                    let alt_hotkey = hotkey.modifiers & 1 != 0;
+                    let sys_key = wparam as u16;
+                    if alt_hotkey && (sys_key == VK_MENU_KEY || sys_key == hotkey.key as u16) {
+                        // RegisterHotKey still delivers WM_HOTKEY separately;
+                        // swallowing the matching system-key messages prevents
+                        // DefWindowProc from entering the Alt menu loop.
+                        return 0;
+                    }
+                    return DefWindowProcW(hwnd,message,wparam,lparam);
+                }
                 if (*state).ui.category_dialog_active() {
                     match wparam as u16 {
                         VK_ESCAPE => close_category_dialog_window(state),
