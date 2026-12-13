@@ -82,6 +82,7 @@ impl HotkeySettings {
 pub struct Theme {
     pub mode: String,
     pub background_image: Option<String>,
+    pub sidebar_width: i32,
     pub clock: ClockSettings,
     pub icon: IconSettings,
     #[serde(flatten)]
@@ -93,6 +94,7 @@ impl Default for Theme {
         Self {
             mode: "light".to_string(),
             background_image: None,
+            sidebar_width: 112,
             clock: ClockSettings::default(),
             icon: IconSettings::default(),
             extra: ExtraFields::new(),
@@ -110,6 +112,7 @@ impl Theme {
             .take()
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());
+        self.sidebar_width = self.sidebar_width.clamp(96, 320);
         self.clock.normalize();
         self.icon.normalize();
     }
@@ -147,6 +150,16 @@ impl Default for ClockSettings {
 }
 
 impl ClockSettings {
+    // Keep the stored scale compatible with existing settings and Python exports.
+    // All native UI controls and layout calculations use logical pixels.
+    pub fn size_px(&self) -> i32 {
+        (self.size * 16.0).round().clamp(16.0, 320.0) as i32
+    }
+
+    pub fn set_size_px(&mut self, value: i32) {
+        self.size = value.clamp(16, 320) as f64 / 16.0;
+    }
+
     fn normalize(&mut self) {
         if !self.size.is_finite() {
             self.size = 4.5;
@@ -478,5 +491,28 @@ mod tests {
         assert!(super::HotkeySettings::valid(3,0x31));
         assert!(super::HotkeySettings::valid(6,0x7a));
         assert!(!super::HotkeySettings::valid(8,0x41));
+    }
+
+    #[test]
+    fn sidebar_width_defaults_clamps_and_round_trips_with_pixel_clock_sizes() {
+        let mut settings: Settings = serde_json::from_str(r#"{"theme":{"clock":{"size":4.5}}}"#).unwrap();
+        assert_eq!(settings.theme.sidebar_width,112);
+        assert_eq!(settings.theme.clock.size_px(),72);
+        settings.theme.sidebar_width = 1; settings.normalize();
+        assert_eq!(settings.theme.sidebar_width,96);
+        settings.theme.sidebar_width = 999; settings.normalize();
+        assert_eq!(settings.theme.sidebar_width,320);
+        settings.theme.sidebar_width = 240;
+        settings.theme.clock.set_size_px(73);
+        let value = serde_json::to_value(&settings).unwrap();
+        assert_eq!(value["theme"]["sidebarWidth"],240);
+        let loaded: Settings = serde_json::from_value(value).unwrap();
+        assert_eq!(loaded.theme.sidebar_width,240);
+        assert_eq!(loaded.theme.clock.size_px(),73);
+        for pixel_size in 16..=320 {
+            settings.theme.clock.set_size_px(pixel_size);
+            settings.normalize();
+            assert_eq!(settings.theme.clock.size_px(),pixel_size);
+        }
     }
 }

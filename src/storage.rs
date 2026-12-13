@@ -829,6 +829,7 @@ mod tests {
         let mut settings = Settings::default();
         settings.theme.background_image = Some(import_background(&source,&paths).unwrap());
         settings.theme.icon.size = 100; settings.theme.icon.extra.insert("future".into(),serde_json::json!(true));
+        settings.theme.sidebar_width = 240; settings.theme.clock.set_size_px(73);
         settings.hotkey.modifiers = 6; settings.hotkey.key = 0x4b;
         let target = root.join("export.json"); export_settings(&target,&settings,&paths).unwrap();
         // The source installation's asset can disappear after exporting.
@@ -836,6 +837,8 @@ mod tests {
         let imported = import_settings(&target,&paths).unwrap();
         assert_eq!(imported.hotkey.label(),"Ctrl + Shift + K");
         assert_eq!(imported.theme.icon.size,100);
+        assert_eq!(imported.theme.sidebar_width,240);
+        assert_eq!(imported.theme.clock.size_px(),73);
         assert_eq!(imported.theme.icon.extra["future"],true);
         assert_eq!(fs::read(paths.assets_dir.join(imported.theme.background_image.unwrap())).unwrap(),b"background bytes");
         assert_eq!(fs::read(&paths.library_file).unwrap(),b"library stays unchanged");

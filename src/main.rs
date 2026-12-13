@@ -912,7 +912,7 @@ unsafe fn show_launcher_menu(state: *mut AppState) {
     AppendMenuW(menu, MF_STRING, ID_MENU_ADD_FOLDER, add_folder.as_ptr());
     AppendMenuW(menu, MF_STRING, ID_MENU_ADD_URL, add_url.as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
-    AppendMenuW(menu, MF_STRING, ID_SETTINGS, wide("设置\tCtrl+,").as_ptr());
+    AppendMenuW(menu, MF_STRING, ID_SETTINGS, wide("设置").as_ptr());
     SetForegroundWindow(hwnd);
     let command = TrackPopupMenu(
         menu,
@@ -1508,7 +1508,7 @@ unsafe fn save_settings_window(state: *mut AppState) {
         (*state).hotkey_id = next_id;
         (*state).hotkey_registered = true;
     }
-    (*state).ui.release_resources();
+    (*state).ui.apply_theme(&(*state).app_data.settings.theme);
     close_settings_window(state);
 }
 
@@ -1802,7 +1802,6 @@ unsafe extern "system" fn window_proc(
                     return 0;
                 }
                 match wparam as u16 {
-                    0xbc if GetKeyState(VK_CONTROL as i32) < 0 => open_settings_window(state),
                     VK_ESCAPE => {
                         if (*state).ui.pointer_active() { cancel_pointer_window(state); }
                         else { hide_window(hwnd); }

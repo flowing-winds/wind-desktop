@@ -6,12 +6,12 @@ pub enum SettingsColor { Clock, Shadow, Name }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsAction { Close, Save, PickBackground, PickColor(SettingsColor), Import, Export, Reset }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Number { ClockSize, Blur, ShadowY, ShadowOpacity, Size, Radius, Opacity, Gap, NameSize, Width }
+enum Number { SidebarWidth, ClockSize, Blur, ShadowY, ShadowOpacity, Size, Radius, Opacity, Gap, NameSize, Width }
 
 impl Number {
     fn range(self) -> (i32, i32) {
         match self {
-            Self::ClockSize => (10, 200), Self::Blur => (0, 80), Self::ShadowY => (0, 40),
+            Self::SidebarWidth => (96, 320), Self::ClockSize => (16, 320), Self::Blur => (0, 80), Self::ShadowY => (0, 40),
             Self::ShadowOpacity | Self::Opacity => (0, 100), Self::Size => (20, 200),
             Self::Radius => (0, 100), Self::Gap => (0, 240), Self::NameSize => (8, 48), Self::Width => (40, 100),
         }
@@ -19,7 +19,7 @@ impl Number {
     fn value(self, s: &Settings) -> i32 {
         let c = &s.theme.clock; let i = &s.theme.icon;
         match self {
-            Self::ClockSize => (c.size * 10.0).round() as i32, Self::Blur => c.shadow_blur,
+            Self::SidebarWidth => s.theme.sidebar_width, Self::ClockSize => c.size_px(), Self::Blur => c.shadow_blur,
             Self::ShadowY => c.shadow_y, Self::ShadowOpacity => c.shadow_opacity, Self::Size => i.size,
             Self::Radius => i.radius, Self::Opacity => (i.opacity * 100.0).round() as i32,
             Self::Gap => i.gap, Self::NameSize => i.name_size, Self::Width => i.max_width,
@@ -29,7 +29,7 @@ impl Number {
         let (min, max) = self.range(); let value = value.clamp(min, max);
         let c = &mut s.theme.clock; let i = &mut s.theme.icon;
         match self {
-            Self::ClockSize => c.size = value as f64 / 10.0, Self::Blur => c.shadow_blur = value,
+            Self::SidebarWidth => s.theme.sidebar_width = value, Self::ClockSize => c.set_size_px(value), Self::Blur => c.shadow_blur = value,
             Self::ShadowY => c.shadow_y = value, Self::ShadowOpacity => c.shadow_opacity = value,
             Self::Size => i.size = value, Self::Radius => i.radius = value,
             Self::Opacity => i.opacity = value as f64 / 100.0, Self::Gap => i.gap = value,
@@ -39,7 +39,6 @@ impl Number {
     fn label(self, s: &Settings) -> String {
         let value = self.value(s);
         match self {
-            Self::ClockSize => format!("{:.1} rem", value as f64 / 10.0),
             Self::Opacity | Self::ShadowOpacity | Self::Width => format!("{value}%"),
             _ => format!("{value} px"),
         }
@@ -76,17 +75,33 @@ mod tests {
     #[test]
     fn settings_layout_scrolling_and_keyboard_reach_all_controls_at_multiple_dpi() {
         for dpi in [96,144,192] {
-            for (width,height) in [(480,360),(620,420),(800,600),(1200,900)] {
+            for (width,height) in [(480,360),(620,420),(800,600),(1200,900),(3840,2160)] {
                 let mut ui = launcher(dpi);
                 ui.open_settings(&Settings::default());
                 ui.activate_settings_target(Target::Page(2));
                 let client = RECT { left: 0, top: 0, right: width, bottom: height };
                 let layout = ui.settings_layout(client);
                 assert!(layout.panel.left >= 0);
+                assert_eq!(layout.panel.right-layout.panel.left,width/4);
                 assert!(layout.viewport.top < layout.viewport.bottom);
                 assert!(layout.cancel.left >= layout.panel.left);
                 assert!(layout.save.bottom <= height);
                 assert!(layout.nav.iter().all(|r| r.bottom < layout.viewport.bottom));
+                for page in 0..4 {
+                    for (index,row) in rows(page).iter().enumerate() {
+                        let rect = ui.settings_row_rect(&layout,index);
+                        let control = ui.settings_control(rect,row.target);
+                        assert!(control.left >= rect.left && control.right <= rect.right);
+                        assert!(control.top >= rect.top && control.bottom < rect.bottom);
+                        if rect.right-rect.left < ui.px(460) {
+                            assert!(control.top >= rect.top+ui.px(30));
+                        }
+                        if let Target::Number(_) = row.target {
+                            let track = ui.settings_slider_track(control);
+                            assert!(track.left < track.right && track.right < control.right);
+                        }
+                    }
+                }
                 ui.settings_wheel(-12000,client);
                 let max = ui.settings_max_scroll(&layout);
                 assert_eq!(ui.settings_panel.as_ref().unwrap().scroll,max);
@@ -100,6 +115,59 @@ mod tests {
                 for _ in 0..16 { ui.settings_key(9,0,client); }
                 assert!(ui.settings_panel.as_ref().unwrap().focus.is_some());
             }
+        }
+    }
+
+    #[test]
+    fn clock_controls_preserve_legacy_size_and_adjust_one_pixel_per_keypress() {
+        let mut source = Settings::default();
+        source.theme.clock.size = 4.5;
+        let mut ui = launcher(144);
+        ui.open_settings(&source);
+        ui.activate_settings_target(Target::Page(1));
+        ui.settings_panel.as_mut().unwrap().focus = Some(Target::Number(Number::ClockSize));
+        let client = RECT { left: 0, top: 0, right: 1800, bottom: 1200 };
+        assert_eq!(Number::ClockSize.label(&ui.settings_draft().unwrap()),"72 px");
+        ui.settings_key(0x27,0,client);
+        assert_eq!(ui.settings_draft().unwrap().theme.clock.size_px(),73);
+        ui.settings_key(0x25,0,client);
+        assert_eq!(ui.settings_draft().unwrap().theme.clock.size,4.5);
+        ui.settings_key(0x23,0,client);
+        assert_eq!(ui.settings_draft().unwrap().theme.clock.size_px(),320);
+        ui.settings_key(0x24,0,client);
+        assert_eq!(ui.settings_draft().unwrap().theme.clock.size_px(),16);
+        assert_eq!(source.theme.clock.size,4.5);
+    }
+
+    #[test]
+    fn sidebar_width_draft_cancel_and_apply_keep_slide_and_hits_in_sync() {
+        for dpi in [96,144,192] {
+            let mut ui = launcher(dpi);
+            let source = Settings::default();
+            ui.open_settings(&source);
+            Number::SidebarWidth.set(&mut ui.settings_panel.as_mut().unwrap().draft,240);
+            assert_eq!(ui.sidebar_width,112);
+            ui.close_settings();
+            assert_eq!(ui.sidebar_width,112);
+            ui.open_settings(&source);
+            assert_eq!(Number::SidebarWidth.value(&ui.settings_draft().unwrap()),112);
+            Number::SidebarWidth.set(&mut ui.settings_panel.as_mut().unwrap().draft,240);
+            let draft = ui.settings_draft().unwrap();
+            ui.apply_theme(&draft.theme);
+            ui.close_settings();
+            let client = RECT { left: 0, top: 0, right: 1200, bottom: 900 };
+            assert_eq!(ui.sidebar_rect(client).right,ui.px(240));
+            assert_eq!(ui.sidebar_offset(Instant::now()),-ui.px(240));
+            let now = Instant::now();
+            ui.set_sidebar_visible(true,now);
+            let visible = now+SIDEBAR_DURATION;
+            assert_eq!(ui.sidebar_offset(visible),0);
+            assert!(ui.sidebar_contains_at(ui.px(239),10,visible));
+            assert!(!ui.sidebar_contains_at(ui.px(240),10,visible));
+            assert!(ui.sidebar_blocks_drop(ui.px(239),10));
+            assert!(!ui.sidebar_blocks_drop(ui.px(240),10));
+            ui.hide_sidebar();
+            assert!(!ui.sidebar_contains_at(0,10,Instant::now()));
         }
     }
 
@@ -138,11 +206,11 @@ enum Target { Page(usize), Action(SettingsAction), Dark, Clock, Shadow, Names, N
 struct Row { label: &'static str, target: Target }
 
 fn rows(page: usize) -> Vec<Row> {
-    use self::Number::{ClockSize, Blur, ShadowY, ShadowOpacity, Size, Radius, Opacity, Gap, NameSize, Width};
+    use self::Number::{SidebarWidth, ClockSize, Blur, ShadowY, ShadowOpacity, Size, Radius, Opacity, Gap, NameSize, Width};
     use SettingsAction::*; use Target::*;
     let entries = match page {
         0 => vec![("深色模式", Dark), ("背景图片", Action(PickBackground)),
-            ("当前背景", ClearBackground), ("显示 / 隐藏热键", Capture)],
+            ("当前背景", ClearBackground), ("左侧栏宽度", Number(SidebarWidth)), ("显示 / 隐藏热键", Capture)],
         1 => vec![("显示时钟", Clock), ("时钟大小", Number(ClockSize)),
             ("时钟颜色", Action(PickColor(SettingsColor::Clock))), ("显示阴影", Shadow),
             ("阴影模糊", Number(Blur)), ("阴影下移", Number(ShadowY)),
@@ -204,7 +272,7 @@ impl LauncherUi {
         if let Some(p) = self.settings_panel.as_mut() { p.draft.theme.background_image = Some(path); p.error.clear(); }
     }
     fn settings_layout(&self, client: RECT) -> Layout {
-        let width = self.px(860).min(client.right.max(1));
+        let width = ((client.right-client.left).max(1)/4).max(1);
         let panel = RECT { left: client.right - width, top: 0, right: client.right, bottom: client.bottom };
         let compact = width < self.px(650);
         let margin = self.px(22).min(width / 20);
@@ -212,28 +280,34 @@ impl LauncherUi {
         let footer_height = self.px(92).min(client.bottom/4);
         let footer = client.bottom-footer_height;
         let nav_gap = self.px(8).min(client.bottom/40);
-        let nav_height = self.px(38).min(client.bottom/10);
+        let nav_columns = if compact { 2 } else { 1 };
+        let nav_step = (width-margin*2)/nav_columns;
+        let nav_height = self.px(if compact && nav_step-self.px(4) < self.px(96) { 58 } else { 38 }).min(client.bottom/10);
         let button_gap = self.px(12);
         let button_width = self.px(100).min((width-margin*2-button_gap).max(2)/2);
         let nav_width = self.px(152);
+        let content_left = panel.left+if compact { margin } else { nav_width+margin };
+        let content_right = client.right-margin;
+        let stacked_rows = content_right-content_left-self.px(12) < self.px(460);
         let nav = (0..4).map(|index| if compact {
-            let step = (width - margin*2) / 4;
-            RECT { left: panel.left+margin+index*step, top: header+nav_gap,
-                right: panel.left+margin+(index+1)*step-self.px(4), bottom: header+nav_gap+nav_height }
+            let top = header+nav_gap+(index/2)*(nav_height+nav_gap);
+            RECT { left: panel.left+margin+(index%2)*nav_step, top,
+                right: panel.left+margin+(index%2+1)*nav_step-self.px(4), bottom: top+nav_height }
         } else {
             RECT { left: panel.left+margin, top: header+self.px(18)+index*self.px(52),
                 right: panel.left+nav_width-self.px(12), bottom: header+self.px(62)+index*self.px(52) }
         }).collect();
         Layout { panel, nav,
-            viewport: RECT { left: panel.left+if compact { margin } else { nav_width+margin },
-                top: header+if compact { nav_gap+nav_height+nav_gap } else { self.px(18) },
-                right: client.right-margin, bottom: footer-self.px(6) },
+            viewport: RECT { left: content_left,
+                top: header+if compact { nav_gap+(nav_height+nav_gap)*2 } else { self.px(18) },
+                right: content_right, bottom: footer-self.px(6) },
             cancel: RECT { left: client.right-margin-button_width*2-button_gap, top: footer+footer_height*44/100,
                 right: client.right-margin-button_width-button_gap, bottom: footer+footer_height*86/100 },
             save: RECT { left: client.right-margin-button_width, top: footer+footer_height*44/100,
                 right: client.right-margin, bottom: footer+footer_height*86/100 },
             close: RECT { left: client.right-margin-self.px(36), top: header/4,
-                right: client.right-margin, bottom: header*3/4 }, row_height: self.px(68) }
+                right: client.right-margin, bottom: header*3/4 },
+            row_height: self.px(if stacked_rows { 86 } else { 68 }) }
     }
     fn settings_max_scroll(&self, layout: &Layout) -> i32 {
         let count = self.settings_panel.as_ref().map(|p| rows(p.page).len()).unwrap_or(0);
@@ -246,6 +320,12 @@ impl LauncherUi {
     }
     fn settings_control(&self, rect: RECT, target: Target) -> RECT {
         let width = rect.right-rect.left;
+        if width < self.px(460) {
+            return RECT { left: if matches!(target,Target::Dark | Target::Clock | Target::Shadow | Target::Names) {
+                    rect.right-self.px(46).min(width)
+                } else { rect.left }, right: rect.right,
+                top: rect.top+self.px(34), bottom: rect.top+self.px(70) };
+        }
         let control_width = match target { Target::Number(_) => width*48/100,
             Target::Dark | Target::Clock | Target::Shadow | Target::Names => self.px(46),
             _ => self.px(182).min(width*52/100) };
@@ -388,12 +468,26 @@ impl LauncherUi {
         let header_bottom = layout.close.bottom*4/3;
         draw_line(graphics,layout.panel.left,header_bottom,client.right,header_bottom,line,1.0);
         let labels = ["外观", "时钟", "图标", "数据管理"];
+        let glyphs = [SettingsGlyph::Appearance,SettingsGlyph::Clock,SettingsGlyph::Icons,SettingsGlyph::Data];
         for (index, rect) in layout.nav.iter().enumerate() {
             if p.page == index || p.hover == Some(Target::Page(index)) {
                 fill_round_rect(graphics,rect.left,rect.top,rect.right,rect.bottom,self.px(8),
                     if dark { 0xff303650 } else { 0xffeef2ff });
             }
-            text(labels[index],*rect,14,p.page == index,if p.page == index { accent } else { muted },StringAlignmentCenter);
+            let color = if p.page == index { accent } else { muted };
+            let stacked = rect.right-rect.left < self.px(96);
+            let height = rect.bottom-rect.top;
+            let icon_size = self.px(18).min(height*if stacked { 45 } else { 60 }/100).max(1);
+            let group_width = icon_size+self.px(7)+self.px(labels[index].chars().count() as i32*12);
+            let icon_left = if stacked { (rect.left+rect.right-icon_size)/2 }
+                else { rect.left+((rect.right-rect.left-group_width)/2).max(self.px(4)) };
+            let icon_top = if stacked { rect.top+self.px(4).min(height/12) } else { (rect.top+rect.bottom-icon_size)/2 };
+            draw_settings_icon(graphics,glyphs[index],RECT { left: icon_left, top: icon_top,
+                right: icon_left+icon_size, bottom: icon_top+icon_size },color,self.dpi);
+            let label = if stacked { RECT { top: icon_top+icon_size+self.px(1), ..*rect } }
+                else { RECT { left: icon_left+icon_size+self.px(7), right: rect.right-self.px(4), ..*rect } };
+            let font_size = ((label.bottom-label.top)*96/self.dpi as i32).clamp(8,12);
+            text(labels[index],label,font_size,p.page == index,color,if stacked { StringAlignmentCenter } else { StringAlignmentNear });
         }
         let mut state = 0;
         unsafe { GdipSaveGraphics(graphics,&mut state);
@@ -401,12 +495,14 @@ impl LauncherUi {
                 (layout.viewport.bottom-layout.viewport.top).max(1),CombineModeIntersect); }
         let heading = RECT { top: layout.viewport.top-p.scroll, bottom: layout.viewport.top+self.px(30)-p.scroll, ..layout.viewport };
         text(["外观与快捷键","时钟","图标与名称","数据管理"][p.page],heading,20,true,fg,StringAlignmentNear);
-        text(["选择主题、背景和唤起方式。","调整桌面时钟的显示效果。","调整图标布局和名称显示。","仅管理设置；项目和分组保持原样。"][p.page],
+        text(["主题、背景、侧栏和热键。","调整时钟的显示效果。","调整图标布局和名称。","导入、导出与恢复设置。"][p.page],
             RECT { top: heading.bottom+self.px(4), bottom: heading.bottom+self.px(32), ..heading },12,false,muted,StringAlignmentNear);
         for (index,row) in rows(p.page).iter().enumerate() {
             let rect = self.settings_row_rect(&layout,index);
             let control = self.settings_control(rect,row.target);
-            let label_rect = RECT { right: control.left-self.px(12), bottom: rect.top+self.px(52), ..rect };
+            let stacked = rect.right-rect.left < self.px(460);
+            let label_rect = if stacked { RECT { bottom: rect.top+self.px(30), ..rect } }
+                else { RECT { right: control.left-self.px(12), bottom: rect.top+self.px(52), ..rect } };
             text(row.label,label_rect,13,false,fg,StringAlignmentNear);
             draw_line(graphics,rect.left,rect.bottom-self.px(3),rect.right,rect.bottom-self.px(3),line,1.0);
             match row.target {
@@ -448,7 +544,8 @@ impl LauncherUi {
                     if row.target == Target::ClearBackground {
                         if let Some(path) = p.draft.theme.background_image.as_ref() {
                             text(Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path),
-                                RECT { top: label_rect.bottom-self.px(10), bottom: rect.bottom-self.px(4), ..label_rect },
+                                if stacked { RECT { top: control.bottom+self.px(1), bottom: rect.bottom-self.px(2), ..rect } }
+                                else { RECT { top: label_rect.bottom-self.px(10), bottom: rect.bottom-self.px(4), ..label_rect } },
                                 10,false,muted,StringAlignmentNear);
                         }
                     }
@@ -464,9 +561,10 @@ impl LauncherUi {
         }
         let footer_top = layout.viewport.bottom+self.px(6);
         draw_line(graphics,layout.panel.left,footer_top,client.right,footer_top,line,1.0);
-        text(if p.error.is_empty() { "修改将在保存后生效。Tab 切换，方向键微调。" } else { &p.error },
-            RECT { left: layout.panel.left+self.px(22), top: footer_top+self.px(5), right: client.right-self.px(22),
-                bottom: layout.cancel.top-self.px(3) },11,false,if p.error.is_empty() { muted } else { 0xffe57373 },StringAlignmentNear);
+        if !p.error.is_empty() {
+            text(&p.error,RECT { left: layout.viewport.left, top: footer_top+self.px(5), right: layout.viewport.right,
+                bottom: layout.cancel.top-self.px(3) },11,false,0xffe57373,StringAlignmentNear);
+        }
         for (rect,label,primary) in [(layout.cancel,"取消",false),(layout.save,"保存设置",true)] {
             fill_round_rect(graphics,rect.left,rect.top,rect.right,rect.bottom,self.px(8),if primary { 0xff6366f1 } else { bg });
             if !primary { stroke_round_rect(graphics,rect.left,rect.top,rect.right,rect.bottom,self.px(8),line,1.0); }

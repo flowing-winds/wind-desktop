@@ -38,6 +38,7 @@ use crate::web_icons::WebIconSource;
 mod settings_panel;
 pub use settings_panel::{SettingsAction, SettingsColor};
 
+#[cfg(test)]
 const SIDEBAR_WIDTH: i32 = 112;
 const SIDEBAR_HOTZONE: i32 = 8;
 const SIDEBAR_BUTTON: i32 = 80;
@@ -539,6 +540,7 @@ pub struct LauncherUi {
     sidebar_settings_rect: Option<RECT>,
     hovered_sidebar_settings: bool,
     sidebar_visible: bool,
+    sidebar_width: i32,
     sidebar_animation: Option<SidebarAnimation>,
     sidebar_scroll: usize,
     sidebar_capacity: usize,
@@ -602,6 +604,7 @@ impl LauncherUi {
             sidebar_settings_rect: None,
             hovered_sidebar_settings: false,
             sidebar_visible: false,
+            sidebar_width: app_data.settings.theme.sidebar_width.clamp(96, 320),
             sidebar_animation: None,
             sidebar_scroll: 0,
             sidebar_capacity: 1,
@@ -632,6 +635,11 @@ impl LauncherUi {
 
     fn px(&self, value: i32) -> i32 {
         scale_px(value, self.dpi)
+    }
+
+    pub fn apply_theme(&mut self, theme: &Theme) {
+        self.sidebar_width = theme.sidebar_width.clamp(96, 320);
+        self.release_resources();
     }
 
     pub fn release_resources(&mut self) {
@@ -827,12 +835,13 @@ impl LauncherUi {
         self.category_hits.clear();
         self.sidebar_add_rect = None;
         self.sidebar_settings_rect = None;
-        let sidebar_width = self.px(SIDEBAR_WIDTH);
+        let sidebar_width = self.px(self.sidebar_width);
         let now = Instant::now();
         let offset = self.sidebar_offset(now);
         if sidebar_width + offset <= 0 { return; }
         let button_size = self.px(SIDEBAR_BUTTON);
         let margin = self.px(SIDEBAR_MARGIN);
+        let button_width = sidebar_width - margin * 2;
         let top_base = self.px(SIDEBAR_TOP);
         let gap = self.px(SIDEBAR_GAP);
         let line_width = self.dpi as f32 / 96.0;
@@ -851,7 +860,7 @@ impl LauncherUi {
         let drag_cursor = self.item_drag_cursor();
         for (index, category) in app_data.library.categories.iter().skip(self.sidebar_scroll).take(visible_count).enumerate() {
             let top = top_base + index as i32 * (button_size + gap);
-            let hit_rect = RECT { left: margin, top, right: margin + button_size, bottom: top + button_size };
+            let hit_rect = RECT { left: margin, top, right: margin + button_width, bottom: top + button_size };
             let rect = RECT { left: hit_rect.left + offset, right: hit_rect.right + offset, ..hit_rect };
             let selected = category.id == self.current_category;
             // Calculate from this frame's rectangles so a stationary pointer
@@ -903,7 +912,7 @@ impl LauncherUi {
                     Width: sidebar_width as f32, Height: self.px(18) as f32 },
                 argb(203, 213, 225, 255), StringAlignmentCenter, StringAlignmentCenter, false);
         }
-        let local = RECT { left: margin, top: add_top, right: margin + button_size, bottom: add_top + button_size };
+        let local = RECT { left: margin, top: add_top, right: margin + button_width, bottom: add_top + button_size };
         let rect = RECT { left: local.left + offset, right: local.right + offset, ..local };
         let hovered_add = self.hovered_sidebar_add && drag_cursor.is_none();
         let color = if hovered_add { argb(199,210,254,255) } else { argb(226,232,240,255) };
@@ -928,17 +937,23 @@ impl LauncherUi {
         draw_line(graphics, center_x, center_y-self.px(10), center_x, center_y+self.px(10), color, 2.0*line_width);
         draw_text_cached(graphics, &self.ui_face, self.px(12), false, "添加分组",
             RectF { X: rect.left as f32, Y: (rect.top+self.px(47)) as f32,
-                Width: button_size as f32, Height: self.px(25) as f32 },
+                Width: button_width as f32, Height: self.px(25) as f32 },
             color, StringAlignmentCenter, StringAlignmentCenter, false);
         if self.sidebar_visible { self.sidebar_add_rect = Some(local); }
-        let local = RECT { left: margin, top: settings_top, right: margin+button_size, bottom: settings_top+self.px(38) };
+        let local = RECT { left: margin, top: settings_top, right: margin+button_width, bottom: settings_top+self.px(38) };
         let rect = RECT { left: local.left+offset, right: local.right+offset, ..local };
         if self.hovered_sidebar_settings && drag_cursor.is_none() {
             fill_round_rect(graphics,rect.left,rect.top,rect.right,rect.bottom,self.px(10),argb(255,255,255,24));
         }
+        let icon_left = (rect.left+rect.right-self.px(54))/2;
+        let icon_top = (rect.top+rect.bottom-self.px(20))/2;
+        let color = if self.hovered_sidebar_settings { argb(255,255,255,255) } else { argb(226,232,240,255) };
+        draw_settings_icon(graphics,SettingsGlyph::Gear,RECT { left: icon_left, top: icon_top,
+            right: icon_left+self.px(20), bottom: icon_top+self.px(20) },color,self.dpi);
         draw_text_cached(graphics,&self.ui_face,self.px(13),false,"设置",
-            RectF { X: rect.left as f32, Y: rect.top as f32, Width: button_size as f32, Height: self.px(38) as f32 },
-            argb(226,232,240,255),StringAlignmentCenter,StringAlignmentCenter,false);
+            RectF { X: (icon_left+self.px(28)) as f32, Y: rect.top as f32,
+                Width: self.px(28) as f32, Height: self.px(38) as f32 },
+            color,StringAlignmentNear,StringAlignmentCenter,false);
         if self.sidebar_visible { self.sidebar_settings_rect = Some(local); }
     }
 
@@ -949,7 +964,7 @@ impl LauncherUi {
         let content_right = client.right - self.px(CONTENT_MARGIN);
         let now = Local::now();
         let time = now.format("%H:%M").to_string();
-        let logical_clock_size = ((theme.clock.size * 16.0) as i32).clamp(16, 320);
+        let logical_clock_size = theme.clock.size_px();
         let clock_size = self.px(logical_clock_size);
         let clock_color = parse_hex_argb(&theme.clock.color).unwrap_or_else(|| argb(255,255,255,255));
         let shadow_rgb = parse_hex_argb(&theme.clock.shadow_color).unwrap_or(0xff000000) & 0x00ffffff;
@@ -1006,7 +1021,7 @@ impl LauncherUi {
         let usable_left = content_left + (content_width - usable_width) / 2;
         let usable_right = usable_left + usable_width;
         let clock_size = if theme.clock.show {
-            self.px(((theme.clock.size * 16.0) as i32).clamp(16, 320))
+            self.px(theme.clock.size_px())
         } else {
             0
         };
@@ -2259,7 +2274,7 @@ impl LauncherUi {
     }
 
     pub fn sidebar_rect(&self, client: RECT) -> RECT {
-        RECT { right: (client.left + self.px(SIDEBAR_WIDTH)).min(client.right), ..client }
+        RECT { right: (client.left + self.px(self.sidebar_width)).min(client.right), ..client }
     }
 
     fn sidebar_progress(&self, now: Instant) -> f32 {
@@ -2268,11 +2283,11 @@ impl LauncherUi {
     }
 
     fn sidebar_offset(&self, now: Instant) -> i32 {
-        (self.px(SIDEBAR_WIDTH) as f32 * (self.sidebar_progress(now) - 1.0)).round() as i32
+        (self.px(self.sidebar_width) as f32 * (self.sidebar_progress(now) - 1.0)).round() as i32
     }
 
     fn sidebar_contains_at(&self, x: i32, y: i32, now: Instant) -> bool {
-        x >= 0 && x < self.px(SIDEBAR_WIDTH) + self.sidebar_offset(now) && y >= 0
+        x >= 0 && x < self.px(self.sidebar_width) + self.sidebar_offset(now) && y >= 0
     }
 
     fn sidebar_contains(&self, x: i32, y: i32) -> bool {
@@ -2411,8 +2426,8 @@ impl LauncherUi {
     }
 
     fn update_sidebar_pointer(&mut self, x: i32, y: i32, now: Instant, dragging: bool) -> bool {
-        let reveal_width = if self.sidebar_visible { self.px(SIDEBAR_WIDTH) }
-            else { (self.px(SIDEBAR_WIDTH) + self.sidebar_offset(now)).max(self.px(SIDEBAR_HOTZONE)) };
+        let reveal_width = if self.sidebar_visible { self.px(self.sidebar_width) }
+            else { (self.px(self.sidebar_width) + self.sidebar_offset(now)).max(self.px(SIDEBAR_HOTZONE)) };
         let sidebar_visible = x >= 0 && y >= 0
             && x < reveal_width;
         let sidebar_changed = self.set_sidebar_visible(sidebar_visible, now);
@@ -2532,7 +2547,7 @@ impl LauncherUi {
 
     fn sidebar_blocks_drop(&self, x: i32, y: i32) -> bool {
         self.sidebar_contains(x, y)
-            || (self.sidebar_visible && x >= 0 && x < self.px(SIDEBAR_WIDTH) && y >= 0)
+            || (self.sidebar_visible && x >= 0 && x < self.px(self.sidebar_width) && y >= 0)
     }
 
     pub fn pointer_move(&mut self, x: i32, y: i32) -> bool {
@@ -3078,6 +3093,49 @@ fn draw_globe_choice_icon(graphics: *mut GpGraphics, rect: RECT, color: u32, dpi
     draw_line(graphics, left + band_inset, upper_y, right - band_inset, upper_y, color, width);
     draw_line(graphics, left + band_inset, lower_y, right - band_inset, lower_y, color, width);
 }
+#[derive(Clone, Copy)]
+enum SettingsGlyph { Gear, Appearance, Clock, Icons, Data }
+
+fn draw_settings_icon(graphics: *mut GpGraphics, glyph: SettingsGlyph, rect: RECT, color: u32, dpi: u32) {
+    let size = (rect.right-rect.left).min(rect.bottom-rect.top).max(1);
+    let left = (rect.left+rect.right-size)/2;
+    let top = (rect.top+rect.bottom-size)/2;
+    let x = |value: i32| left+value*size/24;
+    let y = |value: i32| top+value*size/24;
+    let stroke = (1.6*dpi as f32/96.0).max(1.0);
+    let line = |x1,y1,x2,y2| draw_line(graphics,x(x1),y(y1),x(x2),y(y2),color,stroke);
+    let outline = |l,t,r,b,radius| stroke_round_rect(graphics,x(l),y(t),x(r),y(b),radius*size/24,color,stroke);
+    match glyph {
+        SettingsGlyph::Gear => {
+            let point = |index: usize| {
+                let angle = (index as f32-0.5)*std::f32::consts::TAU/32.0;
+                let radius = if index%4 == 0 || index%4 == 3 { 8.0 } else { 10.5 };
+                (left+((12.0+angle.cos()*radius)*size as f32/24.0).round() as i32,
+                    top+((12.0+angle.sin()*radius)*size as f32/24.0).round() as i32)
+            };
+            for index in 0..32 {
+                let (x1,y1) = point(index); let (x2,y2) = point((index+1)%32);
+                draw_line(graphics,x1,y1,x2,y2,color,stroke);
+            }
+            outline(8,8,16,16,4);
+        }
+        SettingsGlyph::Appearance => {
+            outline(7,7,17,17,5);
+            for (x1,y1,x2,y2) in [(12,1,12,4),(12,20,12,23),(1,12,4,12),(20,12,23,12),
+                (4,4,6,6),(18,18,20,20),(4,20,6,18),(18,6,20,4)] { line(x1,y1,x2,y2); }
+        }
+        SettingsGlyph::Clock => {
+            outline(2,2,22,22,10); line(12,6,12,12); line(12,12,17,15);
+        }
+        SettingsGlyph::Icons => {
+            for (l,t) in [(3,3),(14,3),(3,14),(14,14)] { outline(l,t,l+7,t+7,1); }
+        }
+        SettingsGlyph::Data => {
+            for t in [3,10,17] { outline(3,t,21,t+5,1); line(6,t+2,7,t+2); }
+        }
+    }
+}
+
 fn draw_category_icon(
     graphics: *mut GpGraphics,
     kind: &str,
