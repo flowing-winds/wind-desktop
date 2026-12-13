@@ -16,6 +16,7 @@ use windows_sys::Win32::Graphics::GdiPlus::{
 };
 
 use super::{CardHit, GridGeometry, HoverAnimation, ImageOpacity, LauncherUi, PointerGesture};
+use super::name_labels::{Label, NameLabels};
 use crate::desktop::Placement;
 use crate::motion::CardMotion;
 use crate::storage::AppData;
@@ -42,6 +43,7 @@ impl Drop for CaptureGuard {
 struct Layer {
     image: *mut GpImage,
     bounds: RECT,
+    labels: Vec<Label>,
 }
 
 impl Layer {
@@ -52,7 +54,7 @@ impl Layer {
         let mut bitmap = null_mut();
         if unsafe { GdipCreateBitmapFromScan0(width, height, 0, PIXEL_FORMAT_PARGB,
             null_mut(), &mut bitmap) } != 0 || bitmap.is_null() { return None; }
-        let layer = Self { image: bitmap as *mut GpImage, bounds };
+        let layer = Self { image: bitmap as *mut GpImage, bounds, labels: Vec::new() };
         let mut graphics = null_mut();
         if unsafe { GdipGetImageGraphicsContext(layer.image, &mut graphics) } != 0
             || graphics.is_null() { return None; }
@@ -121,20 +123,45 @@ impl Frame {
 }
 
 impl GroupTransition {
-    fn paint(&self, graphics: *mut GpGraphics, now: Instant) {
+    fn frame(&self, now: Instant) -> Frame {
+        Frame::at(now.saturating_duration_since(self.started), self.direction, self.distance)
+    }
+
+    fn paint_images(&self, graphics: *mut GpGraphics, frame: &Frame) {
         let bounds = self.incoming.bounds;
         let mut saved = 0;
         unsafe {
             GdipSaveGraphics(graphics, &mut saved);
             GdipSetClipRectI(graphics, bounds.left, bounds.top, bounds.right - bounds.left,
                 bounds.bottom - bounds.top, CombineModeIntersect);
-            // Whole layers move at integer pixels, with no repeated text or icon rasterization.
+            // Icons move at integer pixels. Names are drawn against the final
+            // background afterwards, retaining native ClearType subpixels.
             GdipSetInterpolationMode(graphics, InterpolationModeNearestNeighbor);
         }
-        let frame = Frame::at(now.saturating_duration_since(self.started), self.direction, self.distance);
         self.outgoing.paint(graphics, frame.outgoing_y, 1.0 - frame.incoming_alpha);
         self.incoming.paint(graphics, frame.incoming_y, frame.incoming_alpha);
         unsafe { GdipRestoreGraphics(graphics, saved); }
+    }
+
+    fn paint(&self, graphics: *mut GpGraphics, names: &mut NameLabels, now: Instant) {
+        let frame = self.frame(now);
+        self.paint_images(graphics, &frame);
+        names.paint(graphics, &self.outgoing.labels, frame.outgoing_y,
+            1.0 - frame.incoming_alpha, self.incoming.bounds);
+        names.paint(graphics, &self.incoming.labels, frame.incoming_y,
+            frame.incoming_alpha, self.incoming.bounds);
+    }
+
+    fn snapshot(&self, bounds: RECT, now: Instant) -> Option<Layer> {
+        // Flatten icon pixels, but retain text instructions. Baking ClearType
+        // into an RGBA snapshot would lose its destination-dependent coverage.
+        let frame = self.frame(now);
+        let mut layer = Layer::capture(bounds, |graphics| self.paint_images(graphics, &frame))?;
+        for (source, offset, alpha) in [(&self.outgoing, frame.outgoing_y, 1.0 - frame.incoming_alpha),
+            (&self.incoming, frame.incoming_y, frame.incoming_alpha)] {
+            layer.labels.extend(source.labels.iter().filter_map(|label| label.transformed(offset, alpha, bounds)));
+        }
+        Some(layer)
     }
 }
 
@@ -223,10 +250,17 @@ impl LauncherUi {
     }
 
     fn capture_group_layer(&mut self, client: RECT, app_data: &AppData, bounds: RECT) -> Option<Layer> {
-        Layer::capture(bounds, |graphics| {
+        self.name_labels.begin_capture();
+        // Capture the complete viewport even when the current WM_PAINT is local.
+        let saved_clip = super::TEXT_CLIP.with(|cell| cell.replace(Some(bounds)));
+        let mut layer = Layer::capture(bounds, |graphics| {
             let items = super::visible_items(&app_data.library, &self.current_category);
             self.paint_cards(graphics, client, &app_data.settings.theme, &items, &app_data.paths.assets_dir);
-        })
+        });
+        super::pop_text_clip(saved_clip);
+        let labels = self.name_labels.finish_capture();
+        if let Some(layer) = layer.as_mut() { layer.labels = labels; }
+        layer
     }
 
     pub(super) fn paint_group_transition(&mut self, graphics: *mut GpGraphics, client: RECT,
@@ -248,7 +282,7 @@ impl LauncherUi {
             let outgoing = if let Some(previous) = self.group_transition.take() {
                 // A rapid switch starts from the current composite, including both
                 // partly visible pages, instead of snapping to the previous target.
-                Layer::capture(bounds, |target| previous.paint(target, Instant::now()))
+                previous.snapshot(bounds, Instant::now())
             } else {
                 outgoing_page.swap(self);
                 let layer = self.capture_group_layer(client, app_data, bounds);
@@ -272,7 +306,7 @@ impl LauncherUi {
             self.group_transition = None;
         }
         if let Some(transition) = self.group_transition.as_ref() {
-            transition.paint(graphics, now);
+            transition.paint(graphics, &mut self.name_labels, now);
             true
         } else { false }
     }
@@ -316,53 +350,59 @@ mod tests {
     }
 
     #[test]
-    fn layers_keep_their_alpha_and_translate_opaque_text_together_with_icons() {
+    fn layers_keep_icon_alpha_and_record_names_without_baking_their_subpixels() {
         let data = data();
         let mut ui = LauncherUi::new(&data, 96);
         let bounds = RECT { left: 100, top: 80, right: 260, bottom: 160 };
-        let layer = Layer::capture(bounds, |graphics| {
+        ui.name_labels.begin_capture();
+        let mut layer = Layer::capture(bounds, |graphics| {
             super::super::fill_rect(graphics, 104, 84, 120, 100, 0xFF336699);
             ui.name_labels.draw(graphics, &ui.text_face, 18, false, "Test",
                 RectF { X: 124.0, Y: 84.0, Width: 100.0, Height: 32.0 },
                 0xFFFFFFFF, false, false);
         }).expect("transparent card layer");
+        layer.labels = ui.name_labels.finish_capture();
         assert_eq!(pixel(&layer, 0, 0), 0, "background must remain transparent");
         assert_eq!(pixel(&layer, 8, 8), 0xFF336699);
         let text_pixels = (24..100).flat_map(|x| (4..36).map(move |y| (x,y)))
             .filter(|(x,y)| pixel(&layer, *x, *y) >> 24 > 0).count();
-        assert!(text_pixels > 30, "opaque labels must write alpha into the layer");
+        assert_eq!(text_pixels, 0, "ClearType names must be composed on the actual background");
+        assert_eq!(layer.labels.len(), 1);
         assert!(!capturing(), "the normal GDI text path must be restored");
         assert!(Layer::capture(RECT { right: 100, ..bounds }, |_| panic!("invalid size")).is_none());
     }
 
     #[test]
-    fn long_names_keep_identical_pixels_in_normal_rendering_and_transition_layers() {
+    fn long_names_match_normal_rendering_at_both_transition_endpoints() {
         let mut data = data();
         for (index, item) in data.library.items.iter_mut().enumerate() {
             item.name = ["OpenAI ChatGPT 名称", "工作资料和学习工具长名称", "DeepSeek Haichat Long Name"][index].into();
         }
         for dpi in [96, 144, 192] {
             let mut ui = LauncherUi::new(&data, dpi);
-            ui.current_category = "work".into();
             let bounds = ui.cards_viewport(client(), &data.settings.theme);
-            let normal = Layer::capture(bounds, |graphics| {
-                // Exercise the steady renderer with its regular GDI preference.
-                let _normal_guard = CaptureGuard(CAPTURING.with(|cell| cell.replace(false)));
+            let normal = super::super::name_labels::tests::render(800, 600, 0xFF123751, |graphics| {
                 let items = super::super::visible_items(&data.library, &ui.current_category);
                 ui.paint_cards(graphics, client(), &data.settings.theme, &items, &data.paths.assets_dir);
-            }).unwrap();
-            let cached = ui.capture_group_layer(client(), &data, bounds).unwrap();
-            let width = bounds.right - bounds.left;
-            let height = bounds.bottom - bounds.top;
-            for y in 0..height {
-                for x in 0..width {
-                    assert_eq!(pixel(&normal,x,y), pixel(&cached,x,y),
-                        "label appearance must not change at DPI {dpi}, pixel ({x},{y})");
+            });
+            let outgoing = ui.capture_group_layer(client(), &data, bounds).unwrap();
+            let incoming = ui.capture_group_layer(client(), &data, bounds).unwrap();
+            assert!(!incoming.labels.is_empty());
+            let transition = GroupTransition { outgoing, incoming, started: Instant::now(), direction: 1, distance: 80 };
+            for elapsed in [Duration::ZERO, DURATION] {
+                let actual = super::super::name_labels::tests::render(800, 600, 0xFF123751, |graphics|
+                    transition.paint(graphics, &mut ui.name_labels, transition.started + elapsed));
+                // GDI+ icon interpolation may differ by a byte between the two
+                // surfaces. Compare the text bands exactly, outside the icons.
+                for label in &transition.incoming.labels {
+                    let Some(rect) = super::super::intersect_rect(label.rect, bounds) else { continue; };
+                    for y in rect.top..rect.bottom {
+                        let start = ((y * 800 + rect.left) * 4) as usize;
+                        let end = ((y * 800 + rect.right) * 4) as usize;
+                        assert_eq!(&actual[start..end], &normal[start..end], "name endpoint at DPI {dpi}");
+                    }
                 }
             }
-            let count_before = ui.name_labels.count();
-            let _again = ui.capture_group_layer(client(), &data, bounds).unwrap();
-            assert_eq!(ui.name_labels.count(), count_before, "both renderers must share glyphs");
         }
     }
 
@@ -423,14 +463,42 @@ mod tests {
         let _first = ui.capture_group_layer(client(), &data, bounds).unwrap();
         ui.select_category("work");
         assert!(paint_transition(&mut ui, &data, true));
-        // Freeze at the first frame: the composite is the old page, whereas
-        // the logical current group already owns the incoming page and hits.
+        // Freeze at a partial frame and compare the displayed text as well as
+        // icon pixels after retargeting; opacity and moving clips must survive.
+        let frozen = Instant::now();
+        ui.group_transition.as_mut().unwrap().started = frozen - Duration::from_millis(140);
+        let expected = super::super::name_labels::tests::render(800, 600, 0xFF123751, |graphics|
+            ui.group_transition.as_ref().unwrap().paint(graphics, &mut ui.name_labels, frozen));
+        let snapshot = ui.group_transition.as_ref().unwrap().snapshot(bounds, frozen).unwrap();
+        let actual = super::super::name_labels::tests::render(800, 600, 0xFF123751, |graphics| {
+            let mut saved = 0;
+            unsafe {
+                GdipSaveGraphics(graphics, &mut saved);
+                GdipSetInterpolationMode(graphics, InterpolationModeNearestNeighbor);
+            }
+            snapshot.paint(graphics, 0, 1.0);
+            ui.name_labels.paint(graphics, &snapshot.labels, 0, 1.0, bounds);
+            unsafe { GdipRestoreGraphics(graphics, saved); }
+        });
+        // Transparent icon layers may round when flattened; text is retained
+        // separately and must keep the same names, clips and effective alpha.
+        for label in &snapshot.labels {
+            let Some(rect) = super::super::intersect_rect(label.rect, label.clip) else { continue; };
+            for y in rect.top..rect.bottom {
+                let start = ((y * 800 + rect.left) * 4) as usize;
+                let end = ((y * 800 + rect.right) * 4) as usize;
+                for (actual, expected) in actual[start..end].iter().zip(&expected[start..end]) {
+                    assert!((*actual as i32 - *expected as i32).abs() <= 2, "retarget keeps ClearType names");
+                }
+            }
+        }
+        // The next switch must use that snapshot path, including text records.
         ui.group_transition.as_mut().unwrap().started = Instant::now() + Duration::from_secs(60);
-        let expected = Layer::capture(bounds, |graphics|
-            ui.group_transition.as_ref().unwrap().paint(graphics, Instant::now())).unwrap();
+        let expected = ui.group_transition.as_ref().unwrap().snapshot(bounds, Instant::now()).unwrap();
         ui.select_category("empty");
         assert!(paint_transition(&mut ui, &data, true));
         let outgoing = &ui.group_transition.as_ref().unwrap().outgoing;
+        assert_eq!(outgoing.labels.len(), expected.labels.len());
         for y in (0..bounds.bottom-bounds.top).step_by(11) {
             for x in (0..bounds.right-bounds.left).step_by(11) {
                 assert_eq!(pixel(outgoing,x,y), pixel(&expected,x,y), "retarget must preserve the composite");

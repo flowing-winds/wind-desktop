@@ -1,150 +1,162 @@
-use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW,
-    GdiFlush, SelectObject, SetBkMode, SetTextColor, ANTIALIASED_QUALITY, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
-    DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
-    FF_DONTCARE, HDC, HFONT, HGDIOBJ, OUT_TT_PRECIS, TRANSPARENT,
+    AlphaBlend, BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject,
+    DrawTextW, SelectObject, SetBkMode, SetTextColor, AC_SRC_OVER, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS,
+    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HDC, HGDIOBJ, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::Graphics::GdiPlus::{
-    GdipCreateBitmapFromScan0, GdipDisposeImage, GdipDrawImageRectRectI,
-    GdipRestoreGraphics, GdipSaveGraphics, GdipSetInterpolationMode,
-    GpGraphics, GpImage, InterpolationModeNearestNeighbor, RectF, UnitPixel,
+    GdipGetDC, GdipReleaseDC, GpGraphics, RectF, StringAlignmentCenter, StringAlignmentNear,
 };
 
-const MAX_BYTES: usize = 2 * 1024 * 1024;
-const MAX_ENTRIES: usize = 256;
-const PIXEL_FORMAT_PARGB: i32 = 0x000E200B;
+use super::{intersect_rect, pop_text_clip, push_text_clip, text_font, TEXT_CLIP};
 
-#[derive(Clone, Hash, PartialEq, Eq)]
-struct Key {
+/// Keep layout instructions rather than transparent glyph pixels. ClearType
+/// needs the actual destination RGB background for its subpixel antialiasing.
+#[derive(Clone)]
+pub(super) struct Label {
     face: Vec<u16>,
     text: String,
     size: i32,
-    width: i32,
-    height: i32,
-    color: u32,
-    flags: u32,
     bold: bool,
-}
-
-/// Native GDI supplies the font metrics and ellipsis. Its grayscale coverage
-/// becomes premultiplied pixels shared by the desktop and transition layers.
-struct Label {
-    image: *mut GpImage,
-    pixels: Vec<u8>,
+    pub(super) rect: RECT,
+    pub(super) clip: RECT,
+    color: u32,
+    ellipsis: bool,
+    center_vertically: bool,
+    opacity: f32,
 }
 
 impl Label {
-    fn new(key: &Key) -> Option<Self> {
-        let byte_count = (key.width as usize).checked_mul(key.height as usize)?.checked_mul(4)?;
-        if key.width <= 0 || key.height <= 0 || byte_count > MAX_BYTES { return None; }
-        let mask = Mask::new(key, byte_count)?;
-        let coverage = unsafe { std::slice::from_raw_parts(mask.bits as *const u8, byte_count) };
-        let mut pixels = vec![0u8; byte_count];
-        let color_alpha = key.color >> 24;
-        for (source, target) in coverage.chunks_exact(4).zip(pixels.chunks_exact_mut(4)) {
-            let coverage = (source[0] as u32 + source[1] as u32 + source[2] as u32 + 1) / 3;
-            let alpha = (coverage * color_alpha + 127) / 255;
-            target[0] = (((key.color & 255) * alpha + 127) / 255) as u8;
-            target[1] = ((((key.color >> 8) & 255) * alpha + 127) / 255) as u8;
-            target[2] = ((((key.color >> 16) & 255) * alpha + 127) / 255) as u8;
-            target[3] = alpha as u8;
-        }
-        let mut bitmap = null_mut();
-        if unsafe { GdipCreateBitmapFromScan0(key.width, key.height, key.width.checked_mul(4)?,
-            PIXEL_FORMAT_PARGB, pixels.as_ptr(), &mut bitmap) } != 0 || bitmap.is_null() {
-            return None;
-        }
-        Some(Self { image: bitmap as *mut GpImage, pixels })
+    pub(super) fn transformed(&self, offset: i32, opacity: f32, bounds: RECT) -> Option<Self> {
+        let mut label = self.clone();
+        label.rect.top += offset;
+        label.rect.bottom += offset;
+        label.clip.top += offset;
+        label.clip.bottom += offset;
+        label.clip = intersect_rect(label.clip, bounds)?;
+        label.opacity *= opacity;
+        if ((label.color >> 24) as f32 * label.opacity).round() <= 0.0
+            || intersect_rect(label.clip, label.rect).is_none() { return None; }
+        Some(label)
     }
 
-    fn paint(&self, graphics: *mut GpGraphics, key: &Key, x: i32, y: i32) {
-        let mut saved = 0;
+    fn paint(&self, graphics: *mut GpGraphics, surface: &mut Option<Surface>) {
+        let clip = match TEXT_CLIP.with(|cell| cell.get()) {
+            Some(dirty) => intersect_rect(self.clip, dirty),
+            None => Some(self.clip),
+        };
+        let Some(visible) = clip.and_then(|clip| intersect_rect(clip, self.rect)) else { return; };
+        let alpha = (((self.color >> 24) as f32 * self.opacity).round() as i32).clamp(0, 255) as u8;
+        if alpha == 0 { return; }
+        if alpha == 255 {
+            let saved = push_text_clip(visible);
+            unsafe {
+                super::draw_text_gdi(graphics, &self.face, self.size, self.bold, &self.text,
+                    RectF { X: self.rect.left as f32, Y: self.rect.top as f32,
+                        Width: (self.rect.right - self.rect.left) as f32,
+                        Height: (self.rect.bottom - self.rect.top) as f32 },
+                    self.color, StringAlignmentCenter,
+                    if self.center_vertically { StringAlignmentCenter } else { StringAlignmentNear },
+                    self.ellipsis);
+            }
+            pop_text_clip(saved);
+            return;
+        }
+
+        let width = visible.right - visible.left;
+        let height = visible.bottom - visible.top;
+        if surface.as_ref().map_or(true, |scratch| scratch.width < width || scratch.height < height) {
+            *surface = Surface::new(width, height);
+        }
+        let Some(scratch) = surface.as_ref() else { return; };
+        let font = text_font(&self.face, self.size, self.bold);
+        if font.is_null() { return; }
+        let mut target = null_mut();
         unsafe {
-            GdipSaveGraphics(graphics, &mut saved);
-            GdipSetInterpolationMode(graphics, InterpolationModeNearestNeighbor);
-            GdipDrawImageRectRectI(graphics, self.image, x, y, key.width, key.height,
-                0, 0, key.width, key.height, UnitPixel, null_mut(), 0, null_mut());
-            GdipRestoreGraphics(graphics, saved);
+            if GdipGetDC(graphics, &mut target) != 0 || target.is_null() { return; }
+            // Copy just the visible label area after the icons have been composed.
+            // Fade the resulting RGB rectangle; no subpixel channel is averaged
+            // into a grayscale alpha, and no wallpaper patch moves with the text.
+            if BitBlt(scratch.hdc, 0, 0, width, height, target, visible.left, visible.top, SRCCOPY) != 0 {
+                let previous = SelectObject(scratch.hdc, font);
+                let old_mode = SetBkMode(scratch.hdc, TRANSPARENT as i32);
+                let old_color = SetTextColor(scratch.hdc, ((self.color & 255) << 16)
+                    | (self.color & 0xFF00) | ((self.color >> 16) & 255));
+                let mut rect = RECT { left: self.rect.left - visible.left, top: self.rect.top - visible.top,
+                    right: self.rect.right - visible.left, bottom: self.rect.bottom - visible.top };
+                let text: Vec<u16> = self.text.encode_utf16().collect();
+                let flags = DT_SINGLELINE | DT_NOPREFIX | DT_CENTER
+                    | if self.ellipsis { DT_END_ELLIPSIS } else { 0 }
+                    | if self.center_vertically { DT_VCENTER } else { 0 };
+                DrawTextW(scratch.hdc, text.as_ptr(), text.len() as i32, &mut rect, flags);
+                SetTextColor(scratch.hdc, old_color);
+                SetBkMode(scratch.hdc, old_mode);
+                SelectObject(scratch.hdc, previous);
+                AlphaBlend(target, visible.left, visible.top, width, height, scratch.hdc,
+                    0, 0, width, height, BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8,
+                        BlendFlags: 0, SourceConstantAlpha: alpha, AlphaFormat: 0 });
+            }
+            GdipReleaseDC(graphics, target);
         }
     }
 }
 
-impl Drop for Label {
-    fn drop(&mut self) { unsafe { GdipDisposeImage(self.image); } }
-}
-
-/// A top-down 32 bit DIB is only used while creating a new cached label.
-struct Mask {
+/// Reused for one visible name at a time, never for a whole page or wallpaper.
+struct Surface {
     hdc: HDC,
     bitmap: HGDIOBJ,
-    previous_bitmap: HGDIOBJ,
-    font: HFONT,
-    previous_font: HGDIOBJ,
-    bits: *mut c_void,
+    previous: HGDIOBJ,
+    width: i32,
+    height: i32,
+    #[cfg(test)]
+    bits: *mut u8,
 }
 
-impl Mask {
-    fn new(key: &Key, byte_count: usize) -> Option<Self> {
+impl Surface {
+    fn new(width: i32, height: i32) -> Option<Self> {
+        if width <= 0 || height <= 0 { return None; }
         unsafe {
-            let mut mask = Self { hdc: CreateCompatibleDC(null_mut()), bitmap: null_mut(),
-                previous_bitmap: null_mut(), font: null_mut(), previous_font: null_mut(), bits: null_mut() };
-            if mask.hdc.is_null() { return None; }
+            let mut surface = Self { hdc: CreateCompatibleDC(null_mut()), bitmap: null_mut(),
+                previous: null_mut(), width, height, #[cfg(test)] bits: null_mut() };
+            if surface.hdc.is_null() { return None; }
             let mut info: BITMAPINFO = zeroed();
             info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-            info.bmiHeader.biWidth = key.width;
-            info.bmiHeader.biHeight = -key.height;
+            info.bmiHeader.biWidth = width;
+            info.bmiHeader.biHeight = -height;
             info.bmiHeader.biPlanes = 1;
             info.bmiHeader.biBitCount = 32;
             info.bmiHeader.biCompression = BI_RGB;
-            mask.bitmap = CreateDIBSection(mask.hdc, &info, DIB_RGB_COLORS, &mut mask.bits, null_mut(), 0);
-            if mask.bitmap.is_null() || mask.bits.is_null() { return None; }
-            mask.previous_bitmap = SelectObject(mask.hdc, mask.bitmap);
-            if mask.previous_bitmap.is_null() { return None; }
-            mask.font = CreateFontW(-key.size.max(1), 0, 0, 0, if key.bold { 700 } else { 400 },
-                0, 0, 0, DEFAULT_CHARSET as u32, OUT_TT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32,
-                ANTIALIASED_QUALITY as u32, DEFAULT_PITCH as u32 | FF_DONTCARE as u32, key.face.as_ptr());
-            if mask.font.is_null() { return None; }
-            mask.previous_font = SelectObject(mask.hdc, mask.font);
-            if mask.previous_font.is_null() { return None; }
-            std::ptr::write_bytes(mask.bits as *mut u8, 0, byte_count);
-            SetBkMode(mask.hdc, TRANSPARENT as i32);
-            SetTextColor(mask.hdc, 0x00FFFFFF);
-            let mut area = RECT { left: 0, top: 0, right: key.width, bottom: key.height };
-            let text: Vec<u16> = key.text.encode_utf16().collect();
-            DrawTextW(mask.hdc, text.as_ptr(), text.len() as i32, &mut area, key.flags);
-            // GDI batches drawing; finish before reading the DIB coverage.
-            if GdiFlush() == 0 { return None; }
-            Some(mask)
+            let mut bits: *mut c_void = null_mut();
+            surface.bitmap = CreateDIBSection(surface.hdc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            if surface.bitmap.is_null() || bits.is_null() { return None; }
+            surface.previous = SelectObject(surface.hdc, surface.bitmap);
+            if surface.previous.is_null() { return None; }
+            #[cfg(test)]
+            { surface.bits = bits as *mut u8; }
+            Some(surface)
         }
     }
 }
 
-impl Drop for Mask {
+impl Drop for Surface {
     fn drop(&mut self) {
         unsafe {
-            if !self.previous_font.is_null() { SelectObject(self.hdc, self.previous_font); }
-            if !self.font.is_null() { DeleteObject(self.font); }
-            if !self.previous_bitmap.is_null() { SelectObject(self.hdc, self.previous_bitmap); }
+            if !self.previous.is_null() { SelectObject(self.hdc, self.previous); }
             if !self.bitmap.is_null() { DeleteObject(self.bitmap); }
             if !self.hdc.is_null() { DeleteDC(self.hdc); }
         }
     }
 }
 
-struct Entry { label: Label, used: u64 }
-
 #[derive(Default)]
 pub(super) struct NameLabels {
-    entries: HashMap<Key, Entry>,
-    bytes: usize,
-    tick: u64,
+    recording: Option<Vec<Label>>,
+    surface: Option<Surface>,
 }
 
 impl NameLabels {
@@ -152,114 +164,171 @@ impl NameLabels {
     pub(super) fn draw(&mut self, graphics: *mut GpGraphics, face: &[u16], size: i32, bold: bool,
         text: &str, rect: RectF, color: u32, ellipsis: bool, center_vertically: bool) {
         if text.is_empty() { return; }
-        let x = rect.X.round() as i32;
-        let y = rect.Y.round() as i32;
-        let key = Key { face: face.to_vec(), text: text.into(), size, bold, color,
-            width: (rect.X + rect.Width).round() as i32 - x,
-            height: (rect.Y + rect.Height).round() as i32 - y,
-            flags: DT_SINGLELINE | DT_NOPREFIX | DT_CENTER
-                | if ellipsis { DT_END_ELLIPSIS } else { 0 }
-                | if center_vertically { DT_VCENTER } else { 0 },
-        };
-        self.tick = self.tick.wrapping_add(1);
-        if !self.entries.contains_key(&key) {
-            let Some(label) = Label::new(&key) else { return; };
-            while !self.entries.is_empty() && (self.bytes + label.pixels.len() > MAX_BYTES
-                || self.entries.len() >= MAX_ENTRIES) {
-                let oldest = self.entries.iter().min_by_key(|(_, entry)| entry.used)
-                    .map(|(key, _)| key.clone());
-                if let Some(oldest) = oldest {
-                    if let Some(entry) = self.entries.remove(&oldest) { self.bytes -= entry.label.pixels.len(); }
-                }
+        let rect = RECT { left: rect.X.round() as i32, top: rect.Y.round() as i32,
+            right: (rect.X + rect.Width).round() as i32, bottom: (rect.Y + rect.Height).round() as i32 };
+        let clip = TEXT_CLIP.with(|cell| cell.get()).unwrap_or(rect);
+        let label = Label { face: face.to_vec(), text: text.into(), size, bold, rect, clip, color,
+            ellipsis, center_vertically, opacity: 1.0 };
+        if let Some(recording) = self.recording.as_mut() { recording.push(label); }
+        else { label.paint(graphics, &mut self.surface); }
+    }
+
+    pub(super) fn begin_capture(&mut self) { self.recording = Some(Vec::new()); }
+    pub(super) fn finish_capture(&mut self) -> Vec<Label> { self.recording.take().unwrap_or_default() }
+
+    pub(super) fn paint(&mut self, graphics: *mut GpGraphics, labels: &[Label],
+        offset: i32, opacity: f32, bounds: RECT) {
+        for label in labels {
+            if let Some(label) = label.transformed(offset, opacity, bounds) {
+                label.paint(graphics, &mut self.surface);
             }
-            self.bytes += label.pixels.len();
-            self.entries.insert(key.clone(), Entry { label, used: self.tick });
-        }
-        if let Some(entry) = self.entries.get_mut(&key) {
-            entry.used = self.tick;
-            entry.label.paint(graphics, &key, x, y);
         }
     }
 
-    pub(super) fn clear(&mut self) {
-        self.entries.clear();
-        self.bytes = 0;
-    }
-
-    #[cfg(test)]
-    pub(super) fn count(&self) -> usize { self.entries.len() }
+    pub(super) fn clear(&mut self) { self.recording = None; self.surface = None; }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
-    use crate::models::Settings;
+    use crate::models::{Library, Settings};
     use crate::storage::{AppData, StoragePaths};
-    use crate::models::Library;
     use super::super::LauncherUi;
+    use windows_sys::Win32::Graphics::Gdi::{
+        CreateFontW, GdiFlush, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
+        DEFAULT_PITCH, FF_DONTCARE, OUT_TT_PRECIS,
+    };
+    use windows_sys::Win32::Graphics::GdiPlus::{
+        GdipCreateFromHDC, GdipDeleteGraphics, GdipSetPixelOffsetMode, PixelOffsetModeNone,
+    };
 
-    fn key(text: &str, color: u32) -> Key {
-        Key { face: super::super::wide("Segoe UI"), text: text.into(), size: 16,
-            bold: true, width: 112, height: 30, color,
-            flags: DT_SINGLELINE | DT_NOPREFIX | DT_CENTER | DT_END_ELLIPSIS }
-    }
-
-    fn ui() -> LauncherUi {
+    pub(super) fn ui() -> LauncherUi {
         LauncherUi::new(&AppData { settings: Settings::default(), library: Library::default(),
             paths: StoragePaths::discover().expect("storage locations") }, 96)
     }
 
+    pub(in crate::ui) fn render(width: i32, height: i32, background: u32,
+        paint: impl FnOnce(*mut GpGraphics)) -> Vec<u8> {
+        let surface = Surface::new(width, height).expect("opaque RGB test surface");
+        unsafe {
+            let pixels = std::slice::from_raw_parts_mut(surface.bits, (width * height * 4) as usize);
+            for (index, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+                // Include a varying background: copying black/white or a fixed
+                // wallpaper color behind the text cannot pass this comparison.
+                let color = if (index / width as usize) % 19 < 9 { background } else { background ^ 0x003B1729 };
+                pixel.copy_from_slice(&color.to_le_bytes());
+            }
+            let mut graphics = null_mut();
+            assert_eq!(GdipCreateFromHDC(surface.hdc, &mut graphics), 0);
+            GdipSetPixelOffsetMode(graphics, PixelOffsetModeNone);
+            paint(graphics);
+            GdipDeleteGraphics(graphics);
+            assert_ne!(GdiFlush(), 0);
+            // A GDI destination's alpha byte is unspecified; compare actual RGB.
+            for pixel in pixels.chunks_exact_mut(4) { pixel[3] = 255; }
+            pixels.to_vec()
+        }
+    }
+
+    fn record(names: &mut NameLabels, size: i32, text: &str, color: u32, center: bool) -> Vec<Label> {
+        names.begin_capture();
+        names.draw(null_mut(), &super::super::wide("Segoe UI"), size, true, text,
+            RectF { X: 11.0, Y: 9.0, Width: 112.0 * size as f32 / 16.0,
+                Height: 34.0 * size as f32 / 16.0 }, color, true, center);
+        names.finish_capture()
+    }
+
+    fn native(graphics: *mut GpGraphics, label: &Label) {
+        // Independent reference: the original GDI font quality, DrawTextW layout
+        // and ellipsis, with no mask conversion and no GDI+ DrawString fallback.
+        unsafe {
+            let font = CreateFontW(-label.size, 0, 0, 0, 700, 0, 0, 0, DEFAULT_CHARSET as u32,
+                OUT_TT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, CLEARTYPE_QUALITY as u32,
+                DEFAULT_PITCH as u32 | FF_DONTCARE as u32, label.face.as_ptr());
+            assert!(!font.is_null());
+            let mut hdc = null_mut();
+            assert_eq!(GdipGetDC(graphics, &mut hdc), 0);
+            let previous = SelectObject(hdc, font);
+            SetBkMode(hdc, TRANSPARENT as i32);
+            SetTextColor(hdc, ((label.color & 255) << 16) | (label.color & 0xFF00) | ((label.color >> 16) & 255));
+            let mut rect = label.rect;
+            let text: Vec<u16> = label.text.encode_utf16().collect();
+            DrawTextW(hdc, text.as_ptr(), text.len() as i32, &mut rect, DT_SINGLELINE | DT_NOPREFIX
+                | DT_CENTER | DT_END_ELLIPSIS | if label.center_vertically { DT_VCENTER } else { 0 });
+            SelectObject(hdc, previous);
+            DeleteObject(font);
+            GdipReleaseDC(graphics, hdc);
+        }
+    }
+
     #[test]
-    fn native_name_layout_and_ellipsis_are_preserved_in_premultiplied_pixels() {
+    fn names_match_original_native_cleartype_on_light_dark_and_patterned_backgrounds() {
         let _ui = ui();
-        for name in ["DeepSeek Haichat Long Name", "工作资料和学习工具长名称", "OpenAI ChatGPT"] {
-            let key = key(name, 0x804080C0);
-            let byte_count = (key.width * key.height * 4) as usize;
-            let mask = Mask::new(&key, byte_count).expect("native name layout");
-            let coverage = unsafe { std::slice::from_raw_parts(mask.bits as *const u8, byte_count) };
-            let label = Label::new(&key).expect("transparent name cache");
-            assert!(label.pixels.chunks_exact(4).any(|p| p[3] > 0));
-            for (source, actual) in coverage.chunks_exact(4).zip(label.pixels.chunks_exact(4)) {
-                let coverage = (source[0] as u32 + source[1] as u32 + source[2] as u32 + 1) / 3;
-                let alpha = ((coverage * 128 + 127) / 255) as u8;
-                assert_eq!(actual[3], alpha, "GDI layout and ellipsis must survive mask conversion");
-                assert!(actual[..3].iter().all(|channel| *channel <= alpha));
-                if alpha == 0 { assert_eq!(actual, &[0,0,0,0], "transparent edges must not have halos"); }
+        let bounds = RECT { left: 0, top: 0, right: 300, bottom: 100 };
+        for size in [16, 24, 32] {
+            for text in ["DeepSeek Haichat Long Name", "工作资料和学习工具长名称", "OpenAI ChatGPT 名称"] {
+                for (background, color) in [(0xFF172135, 0xFFFFFFFF), (0xFFF2EBDD, 0xFF172135)] {
+                    let mut names = NameLabels::default();
+                    let labels = record(&mut names, size, text, color, size == 24);
+                    let expected = render(300, 100, background, |graphics| native(graphics, &labels[0]));
+                    let actual = render(300, 100, background, |graphics| names.paint(graphics, &labels, 0, 1.0, bounds));
+                    assert_eq!(actual, expected, "original ClearType pixels: {text}, {size}px");
+                    assert_ne!(actual, render(300, 100, background, |_| {}), "text must actually be visible");
+                }
             }
         }
     }
 
     #[test]
-    fn label_cache_reuses_translated_names_and_stays_within_its_memory_limit() {
+    fn fading_preserves_cleartype_channels_and_the_actual_background() {
         let _ui = ui();
-        let key = key("DeepSeek Haichat Long Name", 0xFF102030);
-        let label = Label::new(&key).unwrap();
-        let image = label.image;
-        let mut cache = NameLabels::default();
-        cache.bytes = label.pixels.len();
-        cache.entries.insert(key, Entry { label, used: 0 });
-        let mut bitmap = null_mut();
-        assert_eq!(unsafe { GdipCreateBitmapFromScan0(300, 80, 0, PIXEL_FORMAT_PARGB,
-            null_mut(), &mut bitmap) }, 0);
-        let target = Label { image: bitmap as *mut GpImage, pixels: Vec::new() };
-        let mut graphics = null_mut();
-        assert_eq!(unsafe { windows_sys::Win32::Graphics::GdiPlus::GdipGetImageGraphicsContext(
-            target.image, &mut graphics) }, 0);
-        for y in [0.0, 15.0, 31.0] {
-            cache.draw(graphics, &super::super::wide("Segoe UI"), 16, true,
-                "DeepSeek Haichat Long Name", RectF { X: 5.0, Y: y, Width: 112.0, Height: 30.0 },
-                0xFF102030, true, false);
+        let bounds = RECT { left: 0, top: 0, right: 300, bottom: 100 };
+        for (background, color) in [(0xFF183157, 0xFFFFFFFF), (0xFFF0E5D3, 0xFF172135)] {
+            let mut names = NameLabels::default();
+            let labels = record(&mut names, 16, "DeepSeek Haichat Long Name", color, false);
+            let base = render(300, 100, background, |_| {});
+            let full = render(300, 100, background, |graphics| native(graphics, &labels[0]));
+            for alpha in [0u8, 1, 64, 128, 254, 255] {
+                let actual = render(300, 100, background, |graphics|
+                    names.paint(graphics, &labels, 0, alpha as f32 / 255.0, bounds));
+                for (index, ((actual, base), full)) in actual.iter().zip(&base).zip(&full).enumerate() {
+                    if index % 4 == 3 { continue; }
+                    let expected = (*full as i32 * alpha as i32 + *base as i32 * (255 - alpha as i32) + 127) / 255;
+                    assert!((*actual as i32 - expected).abs() <= 1, "RGB channel fade at alpha {alpha}, byte {index}");
+                }
+                if alpha == 0 { assert_eq!(actual, base); }
+                if alpha == 255 { assert_eq!(actual, full); }
+            }
+            names.clear();
+            assert!(names.surface.is_none() && names.recording.is_none());
         }
-        assert_eq!(cache.entries.len(), 1);
-        assert_eq!(cache.entries.values().next().unwrap().label.image, image);
-        for index in 0..300 {
-            cache.draw(graphics, &super::super::wide("Segoe UI"), 16, true, &format!("Long name {index}"),
-                RectF { X: 0.0, Y: 0.0, Width: 112.0, Height: 30.0 }, 0xFF102030, true, false);
-            assert!(cache.bytes <= MAX_BYTES && cache.entries.len() <= MAX_ENTRIES);
+    }
+
+    #[test]
+    fn animated_names_respect_dirty_rectangles_and_moving_viewport_clips() {
+        let _ui = ui();
+        let bounds = RECT { left: 0, top: 0, right: 300, bottom: 100 };
+        let mut names = NameLabels::default();
+        let mut labels = record(&mut names, 16, "DeepSeek Haichat Long Name", 0xFFFFFFFF, false);
+        labels[0].clip = RECT { left: 20, top: 14, right: 105, bottom: 38 };
+        let dirty = RECT { left: 35, top: 20, right: 95, bottom: 48 };
+        let base = render(300, 100, 0xFF173147, |_| {});
+        for alpha in [0.5, 1.0] {
+            let actual = render(300, 100, 0xFF173147, |graphics| {
+                let saved = push_text_clip(dirty);
+                names.paint(graphics, &labels, 5, alpha, bounds);
+                pop_text_clip(saved);
+            });
+            let transformed = labels[0].transformed(5, alpha, bounds).unwrap();
+            let allowed = intersect_rect(transformed.clip, dirty).unwrap();
+            for y in 0..100 {
+                for x in 0..300 {
+                    if x >= allowed.left && x < allowed.right && y >= allowed.top && y < allowed.bottom { continue; }
+                    let index = ((y * 300 + x) * 4) as usize;
+                    assert_eq!(&actual[index..index+4], &base[index..index+4], "text leaked beyond its clip");
+                }
+            }
+            assert_ne!(actual, base, "partly clipped text remains visible");
         }
-        cache.clear();
-        assert_eq!(cache.bytes, 0);
-        assert!(cache.entries.is_empty());
-        unsafe { windows_sys::Win32::Graphics::GdiPlus::GdipDeleteGraphics(graphics); }
     }
 }
