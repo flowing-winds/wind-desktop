@@ -83,7 +83,7 @@ impl Layer {
         let height = self.bounds.bottom - self.bounds.top;
         unsafe {
             GdipDrawImageRectRectI(graphics, self.image, self.bounds.left, self.bounds.top + offset,
-                width, height, 0, 0, width, height, UnitPixel, opacity.0, None, null_mut());
+                width, height, 0, 0, width, height, UnitPixel, opacity.0 as _, 0, null_mut());
         }
     }
 }
@@ -294,7 +294,7 @@ mod tests {
         library.categories.push(Category { id: "empty".into(), ..Category::default() });
         for (id, category, row) in [("a", "General", 0), ("b", "General", 8), ("c", "work", 0)] {
             library.items.push(Item { id: id.into(), name: id.into(), kind: "url".into(),
-                category: category.into(), position: Some(crate::models::GridPosition { column: 0, row }),
+                category: category.into(), grid_position: Some(crate::models::GridPosition { column: 0, row }),
                 ..Item::default() });
         }
         AppData { settings, library, paths: StoragePaths::discover().expect("storage locations") }
