@@ -2,6 +2,7 @@
 
 mod desktop;
 mod models;
+mod motion;
 mod shell_icons;
 mod storage;
 mod ui;
@@ -536,6 +537,7 @@ unsafe fn cancel_pointer_window(state: *mut AppState) {
     if (*state).ui.cancel_pointer() {
         if GetCapture() == (*state).hwnd { ReleaseCapture(); }
         invalidate_window((*state).hwnd);
+        schedule_hover_frame(state);
     }
 }
 
@@ -544,6 +546,7 @@ unsafe fn save_desktop_placement(state: *mut AppState, placements: &[desktop::Pl
     desktop::save_positions(&mut (*state).app_data.library, placements);
     if let Err(error) = (*state).app_data.save_library() {
         (*state).app_data.library = previous;
+        (*state).ui.restore_positions(&(*state).app_data.library);
         show_error((*state).hwnd, "移动失败", &format!("无法保存图标位置：{error}"));
     }
 }
@@ -609,7 +612,12 @@ unsafe fn schedule_hover_frame(state: *mut AppState) {
     if let Some(rect) = (*state).ui.sidebar_dirty_rect(dialog_client_rect((*state).hwnd)) {
         InvalidateRect((*state).hwnd, &rect, 0);
     }
-    if (*state).ui.interaction_animation_active() {
+    sync_interaction_timer(state);
+}
+
+unsafe fn sync_interaction_timer(state: *mut AppState) {
+    if IsWindowVisible((*state).hwnd) != 0 && !(*state).ui.add_dialog_active()
+        && (*state).ui.interaction_animation_active() {
         if !(*state).hover_timer_running {
             (*state).hover_timer_running = SetTimer((*state).hwnd, HOVER_TIMER_ID, HOVER_FRAME_MS, None) != 0;
         }
@@ -1330,6 +1338,7 @@ unsafe extern "system" fn window_proc(
                 }
             }
             EndPaint(hwnd, &paint);
+            if !state.is_null() { sync_interaction_timer(state); }
             0
         }
         WM_CTLCOLOREDIT => {
@@ -1407,6 +1416,7 @@ unsafe extern "system" fn window_proc(
                 cancel_pointer_window(state);
                 (*state).scene_dirty = true;
                 (*state).ui.reset_hover();
+                (*state).ui.reset_card_motions();
                 sync_dialog_control_positions(state);
             }
             invalidate_window(hwnd);
@@ -1524,6 +1534,7 @@ unsafe extern "system" fn window_proc(
                 ReleaseCapture();
                 if let Some(placements) = placements { save_desktop_placement(state, &placements); }
                 invalidate_window(hwnd);
+                schedule_hover_frame(state);
             }
             0
         }

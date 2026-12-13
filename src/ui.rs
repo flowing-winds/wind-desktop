@@ -29,6 +29,7 @@ use windows_sys::Win32::Graphics::GdiPlus::{
 
 use crate::desktop::{self, Placement};
 use crate::models::{GridPosition, Item, Library, Theme};
+use crate::motion::{CardMotion, CardPose, LAND_DURATION, REORDER_DURATION};
 use crate::shell_icons::{ShellIcon, ShellIconCache};
 use crate::storage::AppData;
 use crate::web_icons::WebIconSource;
@@ -130,6 +131,30 @@ impl GridGeometry {
         let top = self.viewport.top + position.row as i32 * self.step_y - scroll;
         RECT { left, top, right: left + self.card_width, bottom: top + self.card_height }
     }
+
+    fn pose(&self, position: GridPosition) -> CardPose {
+        let card = self.card(position, 0);
+        CardPose { x: card.left as f32, y: card.top as f32, lift: 0.0 }
+    }
+
+    fn drag_target(&self, pose: CardPose, previous: Option<GridPosition>, slop: i32) -> GridPosition {
+        let mut target = GridPosition {
+            column: (((pose.x - self.left as f32) / self.step_x as f32).round() as i32)
+                .clamp(0, self.columns as i32 - 1) as u32,
+            row: (((pose.y - self.viewport.top as f32) / self.step_y as f32).round() as i32)
+                .clamp(0, desktop::MAX_GRID_ROW as i32) as u32,
+        };
+        if let Some(previous) = previous {
+            let center = self.pose(previous);
+            if (pose.x - center.x).abs() < self.step_x as f32 / 2.0 + slop as f32 {
+                target.column = previous.column;
+            }
+            if (pose.y - center.y).abs() < self.step_y as f32 / 2.0 + slop as f32 {
+                target.row = previous.row;
+            }
+        }
+        target
+    }
 }
 
 enum PointerGesture {
@@ -140,6 +165,9 @@ enum PointerGesture {
         original_selection: HashSet<String>,
         collapse: bool,
         dragging: bool,
+        grab: (f32, f32),
+        origins: HashMap<String, CardPose>,
+        target_cell: Option<GridPosition>,
         base: Vec<Placement>,
         preview: Option<Vec<Placement>>,
     },
@@ -424,6 +452,7 @@ pub struct LauncherUi {
     grid: Option<GridGeometry>,
     placements: Vec<Placement>,
     pointer: Option<PointerGesture>,
+    card_motions: HashMap<String, CardMotion>,
     hovered_item: Option<String>,
     hovered_category: Option<String>,
     sidebar_visible: bool,
@@ -478,6 +507,7 @@ impl LauncherUi {
             grid: None,
             placements: Vec::new(),
             pointer: None,
+            card_motions: HashMap::new(),
             hovered_item: None,
             hovered_category: None,
             sidebar_visible: false,
@@ -511,6 +541,7 @@ impl LauncherUi {
 
     pub fn release_resources(&mut self) {
         self.cancel_pointer();
+        self.card_motions.clear();
         if !self.background_image.is_null() {
             unsafe { GdipDisposeImage(self.background_image) };
             self.background_image = null_mut();
@@ -811,17 +842,23 @@ impl LauncherUi {
             left: start_x, columns: columns as u32, card_width, card_height,
             step_x: card_width + gap, step_y: card_height + gap,
         };
+        if self.grid.is_some_and(|old| old.left != geometry.left || old.columns != geometry.columns
+            || old.step_x != geometry.step_x || old.step_y != geometry.step_y
+            || old.viewport.top != geometry.viewport.top) {
+            self.card_motions.clear();
+        }
         self.grid = Some(geometry);
+        self.sync_card_motions(Instant::now());
         let name_color = parse_hex_argb(&theme.icon.name_color).unwrap_or_else(||
             if theme.mode == "dark" { argb(255,255,255,255) } else { argb(15,23,42,255) });
 
         if dirty.is_none() {
-            self.card_hits.clear();
             self.missing_paths.clear();
             // Keep every visible icon resident, plus one separate dialog preview.
             let visible_rows = (viewport_height / (card_height + gap)).max(0) as usize + 2;
             self.shell_icons.reserve_visible(items.len().min(visible_rows * columns) + 1);
         }
+        self.card_hits.clear();
         let now = Instant::now();
         let viewport = RECT { left: usable_left, top: grid_top, right: usable_right, bottom: grid_bottom };
         let mut grid_state = 0;
@@ -838,17 +875,38 @@ impl LauncherUi {
                 for column in 0..geometry.columns {
                     let cell = geometry.card(GridPosition { column, row: row as u32 }, self.scroll_offset);
                     stroke_round_rect(graphics, cell.left, cell.top, cell.right, cell.bottom, 0,
-                        argb(129,140,248,60), 1.0);
+                        argb(129,140,248,28), 1.0);
                 }
             }
+            for entry in placements.iter().filter(|entry| self.selected_items.contains(&entry.item_id)) {
+                let cell = geometry.card(entry.position, self.scroll_offset);
+                let inset = self.px(8);
+                fill_round_rect(graphics, cell.left + inset, cell.top + inset,
+                    cell.right - inset, cell.bottom - inset, self.px(8), argb(99,102,241,18));
+                stroke_round_rect(graphics, cell.left + inset, cell.top + inset,
+                    cell.right - inset, cell.bottom - inset, self.px(8), argb(129,140,248,135),
+                    self.dpi as f32 / 96.0);
+            }
         }
-        for entry in &placements {
+        let mut paint_order: Vec<_> = placements.iter().collect();
+        // Lifted/landing cards stay above the icons that are making room.
+        paint_order.sort_by_key(|entry| self.card_motions.get(&entry.item_id)
+            .is_some_and(|motion| motion.value(now).lift > 0.001) || self.drag_pose(&entry.item_id).is_some());
+        for entry in paint_order {
             let Some(item) = by_id.get(entry.item_id.as_str()).copied() else { continue; };
-            let card = geometry.card(entry.position, self.scroll_offset);
-            let Some(visible_card) = intersect_rect(card, viewport) else { continue; };
-            if dirty.is_none() {
+            let pose = self.card_motions.get(&entry.item_id).map(|motion| motion.value(now))
+                .unwrap_or_else(|| geometry.pose(entry.position));
+            let lift = pose.lift.clamp(0.0, 1.0);
+            let left = pose.x.round() as i32;
+            let top = pose.y.round() as i32 - self.scroll_offset - (self.px(5) as f32 * lift).round() as i32;
+            let card = RECT { left, top, right: left + card_width, bottom: top + card_height };
+            let paint_bounds = RECT { left: card.left - self.px(12), top: card.top - self.px(12),
+                right: card.right + self.px(12), bottom: card.bottom + self.px(16) };
+            let Some(visible_paint) = intersect_rect(paint_bounds, viewport) else { continue; };
+            if let Some(visible_card) = intersect_rect(card, viewport) {
                 self.card_hits.push(CardHit { item_id: item.id.clone(), rect: visible_card });
-            } else if !dirty.is_some_and(|rect| intersect_rect(rect, visible_card).is_some()) {
+            }
+            if dirty.is_some_and(|rect| intersect_rect(rect, visible_paint).is_none()) {
                 continue;
             }
             let selected = self.selected_items.contains(&item.id);
@@ -864,7 +922,7 @@ impl LauncherUi {
             let mut tile_state = 0;
             unsafe {
                 GdipSaveGraphics(graphics, &mut tile_state);
-                let zoom = 1.0 + self.px(6) as f32 / icon_size.max(1) as f32 * hover;
+                let zoom = 1.0 + self.px(6) as f32 / icon_size.max(1) as f32 * hover + 0.055 * lift;
                 let center_x = (tile.left + tile.right) as f32 / 2.0;
                 let center_y = (tile.top + tile.bottom) as f32 / 2.0;
                 GdipTranslateWorldTransform(graphics, -center_x, -center_y, MatrixOrderAppend);
@@ -872,6 +930,14 @@ impl LauncherUi {
                 GdipTranslateWorldTransform(graphics, center_x, center_y, MatrixOrderAppend);
             }
 
+            if lift > 0.001 {
+                let shadow_y = (self.px(7) as f32 * lift).round() as i32;
+                for (spread, alpha) in [(self.px(7), 7.0), (self.px(4), 12.0), (self.px(1), 20.0)] {
+                    fill_round_rect(graphics, tile.left - spread, tile.top - spread + shadow_y,
+                        tile.right + spread, tile.bottom + spread + shadow_y,
+                        (radius + spread).min(icon_size / 2), argb(15,23,42,(alpha * lift) as u8));
+                }
+            }
             if selected {
                 fill_rect(graphics, tile.left-edge, tile.top-edge, tile.right+edge, tile.bottom+edge,
                     argb(99,102,241,46));
@@ -1808,15 +1874,63 @@ impl LauncherUi {
         let now = Instant::now();
         self.sidebar_animation.is_some_and(|animation| animation.active(now))
             || self.hover_animations.values().any(|animation| animation.active(now))
+            || self.card_motions.values().any(|animation| animation.needs_frame(now))
     }
 
     pub fn hover_dirty_rects(&mut self) -> Vec<RECT> {
         let now = Instant::now();
-        let rects = self.card_hits.iter().filter(|hit| self.hover_animations.contains_key(&hit.item_id))
+        let mut rects: Vec<RECT> = self.card_hits.iter().filter(|hit| self.hover_animations.contains_key(&hit.item_id))
             .map(|hit| hit.rect).collect();
         self.hover_animations.retain(|_, animation| animation.target > 0.0 || animation.active(now));
+        let mut moving = false;
+        for motion in self.card_motions.values_mut() { moving |= motion.take_redraw(now); }
+        if moving {
+            if let Some(rect) = self.canvas_rect() { rects.push(rect); }
+        }
         rects
     }
+
+    fn drag_pose(&self, id: &str) -> Option<CardPose> {
+        let PointerGesture::Item { anchor, cursor, grab, origins, dragging: true, .. } = self.pointer.as_ref()? else {
+            return None;
+        };
+        let origin = origins.get(id)?;
+        let anchor_origin = origins.get(anchor)?;
+        Some(CardPose {
+            x: cursor.0 as f32 - grab.0 + origin.x - anchor_origin.x,
+            y: (cursor.1 + self.scroll_offset) as f32 - grab.1 + origin.y - anchor_origin.y,
+            lift: 1.0,
+        })
+    }
+
+    fn sync_card_motions(&mut self, now: Instant) {
+        let Some(grid) = self.grid else { return; };
+        let placements = match self.pointer.as_ref() {
+            Some(PointerGesture::Item { preview: Some(preview), .. }) => preview,
+            _ => &self.placements,
+        };
+        let targets: Vec<_> = placements.iter().map(|entry| {
+            (entry.item_id.clone(), grid.pose(entry.position), self.drag_pose(&entry.item_id))
+        }).collect();
+        let ids: HashSet<_> = targets.iter().map(|(id, _, _)| id.clone()).collect();
+        self.card_motions.retain(|id, _| ids.contains(id));
+        for (id, target, dragged) in targets {
+            let motion = self.card_motions.entry(id).or_insert_with(|| CardMotion::resting(target, now));
+            if let Some(pose) = dragged {
+                motion.follow(pose, now);
+            } else {
+                let duration = if motion.target.lift > 0.0 { LAND_DURATION } else { REORDER_DURATION };
+                motion.retarget(target, duration, now);
+            }
+        }
+    }
+
+    pub fn restore_positions(&mut self, library: &Library) {
+        self.placements = desktop::arrange(&desktop::ordered_items(library, &self.current_category), self.columns());
+        self.sync_card_motions(Instant::now());
+    }
+
+    pub fn reset_card_motions(&mut self) { self.card_motions.clear(); }
 
     pub fn mouse_leave(&mut self) -> bool {
         if let Some(dialog) = self.add_dialog.as_mut() {
@@ -1860,6 +1974,7 @@ impl LauncherUi {
                     self.placements.clear();
                     self.card_hits.clear();
                     self.grid = None;
+                    self.card_motions.clear();
                     self.reset_hover();
                     self.scroll_offset = 0;
                     self.max_scroll = 0;
@@ -1908,9 +2023,21 @@ impl LauncherUi {
             self.selected_item = if self.selected_items.contains(&id) { Some(id.clone()) }
                 else { self.selected_items.iter().next().cloned() };
             if self.selected_items.contains(&id) {
+                let now = Instant::now();
+                let origins: HashMap<_, _> = self.placements.iter()
+                    .filter(|entry| self.selected_items.contains(&entry.item_id))
+                    .filter_map(|entry| self.grid.map(|grid| (entry.item_id.clone(),
+                        self.card_motions.get(&entry.item_id).map(|motion| motion.value(now))
+                            .unwrap_or_else(|| grid.pose(entry.position)))))
+                    .collect();
+                let anchor_pose = origins.get(&id).copied().unwrap_or_default();
+                let target_cell = self.placements.iter().find(|entry| entry.item_id == id)
+                    .map(|entry| entry.position);
                 self.pointer = Some(PointerGesture::Item {
                     anchor: id, start: (x, y), cursor: (x, y), original_selection,
                     collapse, dragging: false, base: self.placements.clone(), preview: None,
+                    grab: (x as f32 - anchor_pose.x, (y + self.scroll_offset) as f32 - anchor_pose.y),
+                    origins, target_cell,
                 });
             }
             self.reset_hover();
@@ -1936,16 +2063,25 @@ impl LauncherUi {
         let threshold = self.px(4);
         if let Some(grid) = self.grid {
             match &mut pointer {
-                PointerGesture::Item { anchor, start, cursor, base, preview, dragging, .. } => {
+                PointerGesture::Item { anchor, start, cursor, base, preview, dragging,
+                    grab, target_cell, .. } => {
                     *cursor = (x, y);
                     if (x - start.0).abs() >= threshold || (y - start.1).abs() >= threshold {
                         *dragging = true;
                     }
                     if *dragging {
+                        let pose = CardPose {
+                            x: x as f32 - grab.0, y: (y + self.scroll_offset) as f32 - grab.1, lift: 1.0,
+                        };
+                        let next_cell = grid.drag_target(pose, *target_cell, self.px(8));
                         *preview = if point_in_rect(x, y, grid.viewport) && !self.sidebar_contains(x, y) {
-                            Some(desktop::move_items(base, &self.selected_items, anchor,
-                                grid.position(x, y, self.scroll_offset), grid.columns))
+                            if target_cell.as_ref() == Some(&next_cell) && preview.is_some() {
+                                preview.take()
+                            } else {
+                                Some(desktop::move_items(base, &self.selected_items, anchor, next_cell, grid.columns))
+                            }
                         } else { None };
+                        *target_cell = Some(next_cell);
                     }
                 }
                 PointerGesture::Marquee { start, cursor, base, toggle, active, .. } => {
@@ -1974,21 +2110,27 @@ impl LauncherUi {
             }
         }
         self.pointer = Some(pointer);
+        self.sync_card_motions(Instant::now());
         true
     }
 
     pub fn pointer_up(&mut self, x: i32, y: i32) -> Option<Vec<Placement>> {
         self.pointer_move(x, y);
-        match self.pointer.take()? {
+        let result = match self.pointer.take()? {
             PointerGesture::Item { anchor, collapse, dragging, base, preview, .. } => {
                 if !dragging && collapse { self.select_item(&anchor); }
-                if dragging { preview.filter(|preview| preview != &base) } else { None }
+                if dragging {
+                    self.placements = preview.clone().unwrap_or_else(|| base.clone());
+                    preview.filter(|preview| preview != &base)
+                } else { None }
             }
             PointerGesture::Marquee { .. } => {
                 self.selection_anchor = self.selected_item.clone();
                 None
             }
-        }
+        };
+        self.sync_card_motions(Instant::now());
+        result
     }
 
     pub fn cancel_pointer(&mut self) -> bool {
@@ -1998,6 +2140,7 @@ impl LauncherUi {
                 | PointerGesture::Marquee { original_selection, .. } => original_selection,
         };
         self.selected_item = self.selected_items.iter().next().cloned();
+        self.sync_card_motions(Instant::now());
         true
     }
 
@@ -2074,6 +2217,7 @@ impl LauncherUi {
     }
 
     pub fn remove_item(&mut self, item_id: &str) {
+        self.card_motions.remove(item_id);
         self.selected_items.remove(item_id);
         self.placements.retain(|entry| entry.item_id != item_id);
         if self.selection_anchor.as_deref() == Some(item_id) { self.selection_anchor = None; }
@@ -2586,6 +2730,7 @@ mod tests {
     use super::{item_tile_color, AddItemKind, CardHit, CategoryHit, GridGeometry, HoverAnimation, LauncherUi,
         SidebarAnimation, HOVER_DURATION, SIDEBAR_DURATION, SIDEBAR_HOTZONE, SIDEBAR_WIDTH};
     use crate::desktop::{position_at, Placement};
+    use crate::motion::{CardMotion, CardPose, LAND_DURATION, REORDER_DURATION};
     use crate::models::{Item, Library, Settings};
     use crate::storage::{AppData, StoragePaths};
     use std::time::{Duration, Instant};
@@ -2623,7 +2768,112 @@ mod tests {
             item_id: entry.item_id.clone(), rect: grid.card(entry.position, 0),
         }).collect();
         ui.grid = Some(grid);
+        ui.sync_card_motions(Instant::now());
         ui
+    }
+
+    #[test]
+    fn drag_preserves_grab_offset_and_multi_selection_spacing_at_each_dpi() {
+        for dpi in [96, 144, 192] {
+            let mut ui = desktop_launcher(dpi);
+            ui.select_ids(&["a".into(), "b".into()]);
+            let grid = ui.grid.unwrap();
+            let origin = grid.pose(position_at(0, 4));
+            ui.pointer_down(ui.px(105), ui.px(260), false, false);
+            ui.pointer_move(ui.px(245), ui.px(410));
+            let pose = ui.drag_pose("a").unwrap();
+            assert_eq!(pose.x, origin.x + ui.px(140) as f32);
+            assert_eq!(pose.y, origin.y + ui.px(150) as f32);
+            let second = ui.drag_pose("b").unwrap();
+            assert_eq!(second.x - pose.x, grid.step_x as f32);
+            assert_eq!(second.y, pose.y);
+            let moved = ui.pointer_up(ui.px(245), ui.px(410)).unwrap();
+            assert_eq!(moved.iter().find(|entry| entry.item_id == "a").unwrap().position, position_at(5, 4));
+        }
+    }
+
+    #[test]
+    fn occupied_cells_ease_away_and_retarget_without_a_position_jump() {
+        let mut ui = desktop_launcher(96);
+        let start = ui.card_motions["b"].value(Instant::now());
+        ui.pointer_down(60, 220, false, false);
+        ui.pointer_move(200, 220);
+        let motion = ui.card_motions["b"];
+        assert_eq!(motion.from, start);
+        assert_eq!(motion.target, ui.grid.unwrap().pose(position_at(2, 4)));
+        assert!(motion.active(Instant::now()));
+        let later = Instant::now() + REORDER_DURATION / 2;
+        ui.sync_card_motions(later);
+        assert_eq!(ui.card_motions["b"].value(later), motion.value(later));
+        ui.pointer_move(340, 220);
+        let redirected = ui.card_motions["b"];
+        assert_eq!(redirected.target, start);
+        assert!(redirected.from.x >= start.x && redirected.from.x <= motion.target.x);
+    }
+
+    #[test]
+    fn cell_boundary_hysteresis_prevents_repeated_neighbor_shuffling() {
+        let ui = desktop_launcher(96);
+        let grid = ui.grid.unwrap();
+        let a = position_at(0, 4);
+        let b = position_at(1, 4);
+        let origin = grid.pose(a);
+        let pose = |dx| CardPose { x: origin.x + dx, ..origin };
+        assert_eq!(grid.drag_target(pose(74.0), Some(a), 8), a);
+        assert_eq!(grid.drag_target(pose(80.0), Some(a), 8), b);
+        assert_eq!(grid.drag_target(pose(68.0), Some(b), 8), b);
+        assert_eq!(grid.drag_target(pose(60.0), Some(b), 8), a);
+    }
+
+    #[test]
+    fn release_animates_from_hand_to_cell_and_cancellation_returns_every_icon() {
+        let mut ui = desktop_launcher(96);
+        ui.pointer_down(60, 220, false, false);
+        ui.pointer_move(220, 240);
+        let hand = ui.drag_pose("a").unwrap();
+        let moved = ui.pointer_up(220, 240).unwrap();
+        let landing = ui.card_motions["a"];
+        assert_eq!(landing.from.x, hand.x);
+        assert_eq!(landing.from.y, hand.y);
+        assert_eq!(landing.target, ui.grid.unwrap().pose(position_at(1, 4)));
+        assert_eq!(ui.placements, moved);
+        assert!(ui.interaction_animation_active());
+        assert!(!ui.hover_dirty_rects().is_empty());
+
+        let mut ui = desktop_launcher(96);
+        ui.pointer_down(60, 220, false, false);
+        ui.pointer_move(220, 240);
+        ui.cancel_pointer();
+        assert_eq!(ui.card_motions["a"].target, ui.grid.unwrap().pose(position_at(0, 4)));
+        assert_eq!(ui.card_motions["b"].target, ui.grid.unwrap().pose(position_at(1, 4)));
+    }
+
+    #[test]
+    fn scrolling_keeps_the_dragged_icon_at_the_same_screen_position() {
+        let mut ui = desktop_launcher(96);
+        ui.pointer_down(60, 220, false, false);
+        ui.pointer_move(60, 599);
+        let before = ui.drag_pose("a").unwrap();
+        assert!(ui.pointer_scroll_tick());
+        let after = ui.drag_pose("a").unwrap();
+        assert_eq!(after.y - ui.scroll_offset as f32, before.y);
+        assert_eq!(after.x, before.x);
+    }
+
+    #[test]
+    fn completed_card_animation_stops_and_hidden_windows_release_motion_state() {
+        let mut ui = desktop_launcher(96);
+        let now = Instant::now();
+        let mut motion = CardMotion::resting(CardPose { x: 10.0, y: 20.0, lift: 1.0 }, now - LAND_DURATION);
+        motion.retarget(CardPose { x: 140.0, y: 180.0, lift: 0.0 }, LAND_DURATION, now - LAND_DURATION);
+        ui.card_motions.insert("a".into(), motion);
+        assert!(ui.interaction_animation_active());
+        assert!(!ui.hover_dirty_rects().is_empty());
+        assert!(!ui.interaction_animation_active());
+        assert!(ui.hover_dirty_rects().is_empty());
+        ui.release_resources();
+        assert!(ui.card_motions.is_empty());
+        assert!(!ui.interaction_animation_active());
     }
 
     #[test]
