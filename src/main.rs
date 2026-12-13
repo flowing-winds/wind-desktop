@@ -139,7 +139,10 @@ const HOVER_TIMER_ID: usize = 3;
 const POINTER_TIMER_ID: usize = 4;
 const POINTER_SCROLL_MS: u32 = 30;
 const PREVIEW_REDRAW_DELAY_MS: u32 = 32;
-const HOVER_FRAME_MS: u32 = 16;
+// WM_TIMER rounds to the system tick. A 16 ms request can take two
+// 15.6 ms ticks (about 32 FPS); the minimum request allows one tick per frame.
+// This timer only runs while an interaction is animating.
+const HOVER_FRAME_MS: u32 = 10;
 const HOTKEY_ID: i32 = 1;
 const TRAY_ICON_ID: u32 = 1;
 const WINDOW_CLASS: &str = "WindDesktop.Rust.Window";
@@ -2674,6 +2677,44 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{colorref_from_hex, hex_from_colorref};
+
+    #[test]
+    #[ignore = "measure Windows message pacing separately from parallel rendering tests"]
+    fn measure_animation_timer_cadence() {
+        use std::ptr::null_mut;
+        use std::time::Instant;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW, KillTimer,
+            SetTimer, HWND_MESSAGE, MSG, WM_TIMER,
+        };
+        unsafe {
+            let class = super::wide("STATIC");
+            let window = CreateWindowExW(0, class.as_ptr(), class.as_ptr(), 0, 0, 0, 0, 0,
+                HWND_MESSAGE, null_mut(), null_mut(), null_mut());
+            assert!(!window.is_null());
+            for requested in [16, super::HOVER_FRAME_MS] {
+                assert_ne!(SetTimer(window, 1, requested, None), 0);
+                let mut previous = None;
+                let mut samples = Vec::new();
+                while samples.len() < 48 {
+                    let mut message: MSG = std::mem::zeroed();
+                    assert!(GetMessageW(&mut message, window, 0, 0) > 0);
+                    if message.message == WM_TIMER {
+                        let now = Instant::now();
+                        if let Some(previous) = previous {
+                            samples.push(now.duration_since(previous).as_secs_f64()*1000.0);
+                        }
+                        previous = Some(now);
+                    } else { DispatchMessageW(&message); }
+                }
+                KillTimer(window, 1);
+                samples.sort_by(f64::total_cmp);
+                println!("animation_timer requested={requested} ms: median {:.2} ms, p95 {:.2} ms",
+                    samples[24], samples[45]);
+            }
+            DestroyWindow(window);
+        }
+    }
 
     #[test]
     fn batch_item_ids_are_unique_even_when_the_clock_has_low_resolution() {
