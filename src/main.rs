@@ -39,8 +39,8 @@ use windows_sys::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetCapture, GetKeyState, RegisterHotKey, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent,
-    UnregisterHotKey, TRACKMOUSEEVENT, TME_LEAVE,
+    GetCapture, GetKeyState, RegisterHotKey, ReleaseCapture, SetActiveWindow, SetCapture, SetFocus,
+    TrackMouseEvent, UnregisterHotKey, TRACKMOUSEEVENT, TME_LEAVE,
     MOD_NOREPEAT, VK_A, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_F11, VK_RETURN,
 };
 use windows_sys::Win32::UI::Controls::Dialogs::{
@@ -60,8 +60,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
     IsIconic, IsWindowVisible,
     LoadCursorW, LoadIconW, MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW,
-    RegisterWindowMessageW, SetActiveWindow, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
-    SetWindowPos,
+    RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos,
     SetWindowTextW, SendMessageW, ShowWindow, TrackPopupMenu, TranslateMessage,
     CS_DBLCLKS,
     CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HTCAPTION, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
