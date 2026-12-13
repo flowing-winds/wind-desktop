@@ -63,6 +63,10 @@ const CACHE_ICON_PIXELS: i32 = 256;
 const TRANSPARENT: u32 = 0x00000000;
 const HOVER_DURATION: Duration = Duration::from_millis(160);
 const SIDEBAR_DURATION: Duration = Duration::from_millis(200);
+const GROUP_SWITCH_DURATION: Duration = Duration::from_millis(170);
+const GROUP_SWITCH_STAGGER: Duration = Duration::from_millis(8);
+const GROUP_SWITCH_STAGGER_STEPS: usize = 5;
+const GROUP_SWITCH_RISE: i32 = 12;
 
 #[link(name = "gdiplus")]
 extern "system" {
@@ -136,6 +140,41 @@ impl HoverAnimation {
 
     fn active(&self, now: Instant) -> bool {
         now.saturating_duration_since(self.started) < HOVER_DURATION
+    }
+}
+
+/// A group switch used to cut straight to the next grid. The new grid fades
+/// in from a few pixels below, row by row, so the change reads as one motion
+/// instead of a hard swap. Alpha rides on each primitive's own colour (and on
+/// the icon opacity) rather than on an offscreen layer: interaction frames
+/// repaint the grid over the cached scene anyway, so no extra buffer is
+/// needed and the fade stays cheap.
+#[derive(Clone, Copy)]
+struct GroupTransition {
+    started: Instant,
+    // Paint one more frame at full opacity so the last translucent frame is
+    // erased even when the timer arrives after the animation has ended.
+    final_frame: bool,
+}
+
+impl GroupTransition {
+    fn span() -> Duration {
+        GROUP_SWITCH_DURATION + GROUP_SWITCH_STAGGER * GROUP_SWITCH_STAGGER_STEPS as u32
+    }
+
+    fn active(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.started) < Self::span()
+    }
+
+    fn needs_frame(&self, now: Instant) -> bool { self.active(now) || self.final_frame }
+
+    /// Eased 0→1 for one stagger step. Lower rows start a little later, which
+    /// is enough to make the grid cascade without stretching the switch.
+    fn progress(&self, now: Instant, step: usize) -> f32 {
+        let delay = GROUP_SWITCH_STAGGER * step.min(GROUP_SWITCH_STAGGER_STEPS) as u32;
+        let elapsed = now.saturating_duration_since(self.started).saturating_sub(delay);
+        let linear = (elapsed.as_secs_f32() / GROUP_SWITCH_DURATION.as_secs_f32()).clamp(0.0, 1.0);
+        1.0 - (1.0 - linear).powi(3)
     }
 }
 
@@ -558,6 +597,7 @@ pub struct LauncherUi {
     sidebar_capacity: usize,
     scroll_offset: i32,
     max_scroll: i32,
+    group_transition: Option<GroupTransition>,
     card_hits: Vec<CardHit>,
     category_hits: Vec<CategoryHit>,
     gdiplus_token: usize,
@@ -621,6 +661,7 @@ impl LauncherUi {
             sidebar_capacity: 1,
             scroll_offset: 0,
             max_scroll: 0,
+            group_transition: None,
             card_hits: Vec::new(),
             category_hits: Vec::new(),
             gdiplus_token: token,
@@ -1132,6 +1173,14 @@ impl LauncherUi {
         }
         self.card_hits.clear();
         let now = Instant::now();
+        let transition = if self.modal_active() { None } else { self.group_transition };
+        // One alpha bucket per stagger step: a frame needs a handful of image
+        // attributes, not one per card.
+        let faded_icons: Vec<ImageOpacity> = match transition {
+            Some(transition) => (0..=GROUP_SWITCH_STAGGER_STEPS).map(|step|
+                ImageOpacity::new(theme.icon.opacity * transition.progress(now, step) as f64)).collect(),
+            None => Vec::new(),
+        };
         let viewport = RECT { left: usable_left, top: grid_top, right: usable_right, bottom: grid_bottom };
         let mut grid_state = 0;
         unsafe {
@@ -1170,8 +1219,14 @@ impl LauncherUi {
             let pose = self.card_motions.get(&entry.item_id).map(|motion| motion.value(now))
                 .unwrap_or_else(|| geometry.pose(entry.position));
             let lift = pose.lift.clamp(0.0, 1.0);
+            let step = (entry.position.row as usize).min(GROUP_SWITCH_STAGGER_STEPS);
+            let fade = transition.map(|transition| transition.progress(now, step)).unwrap_or(1.0);
+            // Fade and rise share one curve, so a card never slides while it
+            // is already fully opaque.
+            let rise = ((1.0 - fade) * self.px(GROUP_SWITCH_RISE) as f32).round() as i32;
             let left = pose.x.round() as i32;
-            let top = pose.y.round() as i32 - self.scroll_offset - (self.px(5) as f32 * lift).round() as i32;
+            let top = pose.y.round() as i32 - self.scroll_offset
+                - (self.px(5) as f32 * lift).round() as i32 + rise;
             let card = RECT { left, top, right: left + card_width, bottom: top + card_height };
             let paint_bounds = RECT { left: card.left - self.px(12), top: card.top - self.px(12),
                 right: card.right + self.px(12), bottom: card.bottom + self.px(16) };
@@ -1228,7 +1283,7 @@ impl LauncherUi {
             if let Some(icon) = icon {
                 if let Some(color) = icon_background {
                     fill_round_rect(graphics, tile.left, tile.top, tile.right, tile.bottom, radius,
-                        color_opacity(color,theme.icon.opacity));
+                        color_opacity(color, theme.icon.opacity * fade as f64));
                 }
                 let mut icon_state = 0;
                 unsafe {
@@ -1236,15 +1291,17 @@ impl LauncherUi {
                     let path = rounded_rect_path(tile.left,tile.top,tile.right,tile.bottom,radius);
                     if !path.is_null() { GdipSetClipPath(graphics,path,CombineModeIntersect); GdipDeletePath(path); }
                 }
-                draw_shell_icon_opacity(graphics, icon, tile, item.icon_scale, &image_opacity);
+                draw_shell_icon_opacity(graphics, icon, tile, item.icon_scale,
+                    faded_icons.get(step).unwrap_or(&image_opacity));
                 unsafe { GdipRestoreGraphics(graphics,icon_state); }
             } else {
+                let icon_opacity = theme.icon.opacity * fade as f64;
                 fill_round_rect(graphics, tile.left, tile.top+self.px(3), tile.right,
-                    tile.bottom+self.px(3), radius, color_opacity(argb(0,0,0,70),theme.icon.opacity));
+                    tile.bottom+self.px(3), radius, color_opacity(argb(0,0,0,70), icon_opacity));
                 fill_round_rect(graphics, tile.left, tile.top, tile.right, tile.bottom, radius,
-                    color_opacity(item_tile_color(item),theme.icon.opacity));
+                    color_opacity(item_tile_color(item), icon_opacity));
                 let letter = item_icon_text(item);
-                draw_item_letter_opacity(graphics, &self.text_face, tile, &letter, self.dpi,theme.icon.opacity);
+                draw_item_letter_opacity(graphics, &self.text_face, tile, &letter, self.dpi, icon_opacity);
             }
             let missing = if dirty.is_some() {
                 self.missing_paths.get(&item.id).copied().unwrap_or(false)
@@ -1256,7 +1313,8 @@ impl LauncherUi {
             if missing {
                 let inset = self.px(2);
                 stroke_round_rect(graphics, tile.left+inset, tile.top+inset, tile.right-inset, tile.bottom-inset,
-                    (radius-inset).max(self.px(2)), argb(245,158,11,255), 2.0 * self.dpi as f32 / 96.0);
+                    (radius-inset).max(self.px(2)), fade_color(argb(245,158,11,255), fade),
+                    2.0 * self.dpi as f32 / 96.0);
             }
             unsafe { GdipRestoreGraphics(graphics, tile_state); }
 
@@ -1266,15 +1324,16 @@ impl LauncherUi {
                         Y: tile.bottom as f32 + self.px(8) as f32,
                         Width: card_width as f32 - self.px(4) as f32,
                         Height: (name_size+self.px(10)) as f32 },
-                    name_color, StringAlignmentCenter, StringAlignmentNear, true);
+                    fade_color(name_color, fade), StringAlignmentCenter, StringAlignmentNear, true);
             }
         }
 
         if items.is_empty() && self.pointer.is_none() {
+            let fade = transition.map(|transition| transition.progress(now, 0)).unwrap_or(1.0);
             draw_text_cached(graphics, &self.ui_face, self.px(14), false, "把文件拖到这里，或右键添加",
                 RectF { X: usable_left as f32, Y: grid_top as f32 + self.px(40) as f32,
                     Width: usable_width as f32, Height: self.px(40) as f32 },
-                argb(148,163,184,255), StringAlignmentCenter, StringAlignmentCenter, false);
+                fade_color(argb(148,163,184,255), fade), StringAlignmentCenter, StringAlignmentCenter, false);
         }
         if let Some(PointerGesture::Marquee { start, cursor, active: true, .. }) = self.pointer.as_ref() {
             let rect = selection_rect(*start, (cursor.0, cursor.1 + self.scroll_offset));
@@ -2263,6 +2322,7 @@ impl LauncherUi {
         self.reset_hover();
         self.scroll_offset = 0;
         self.max_scroll = 0;
+        self.group_transition = Some(GroupTransition { started: Instant::now(), final_frame: true });
         true
     }
 
@@ -2408,6 +2468,9 @@ impl LauncherUi {
         self.sidebar_add_rect = None;
         self.sidebar_settings_rect = None;
         self.hovered_sidebar_settings = false;
+        // Dialogs and hiding drop the grid back to its static state, so the
+        // switch fade must not linger behind a modal.
+        self.group_transition = None;
     }
 
     pub fn reset_hover(&mut self) {
@@ -2434,6 +2497,8 @@ impl LauncherUi {
         self.sidebar_animation.is_some_and(|animation| animation.active(now))
             || self.hover_animations.values().any(|animation| animation.active(now))
             || self.card_motions.values().any(|animation| animation.needs_frame(now))
+            || (!self.modal_active()
+                && self.group_transition.is_some_and(|transition| transition.needs_frame(now)))
     }
 
     pub fn hover_dirty_rects(&mut self) -> Vec<RECT> {
@@ -2445,6 +2510,14 @@ impl LauncherUi {
         for motion in self.card_motions.values_mut() { moving |= motion.take_redraw(now); }
         if moving {
             if let Some(rect) = self.canvas_rect() { rects.push(rect); }
+        }
+        // The switch fade repaints the whole grid: every card sits at a
+        // different opacity, so a per-card dirty rect would only add seams.
+        if let Some(transition) = self.group_transition {
+            if transition.needs_frame(now) {
+                if let Some(rect) = self.canvas_rect() { rects.push(rect); }
+            }
+            if !transition.active(now) { self.group_transition = None; }
         }
         rects
     }
@@ -3046,6 +3119,12 @@ fn color_opacity(color: u32, opacity: f64) -> u32 {
     (color & 0x00ffffff) | ((((color >> 24) as f64 * opacity.clamp(0.0,1.0)).round() as u32) << 24)
 }
 
+/// Scale a colour's own alpha by the group-switch fade. Fully opaque colours
+/// pass through untouched so the settled grid draws exactly as before.
+fn fade_color(color: u32, fade: f32) -> u32 {
+    if fade >= 1.0 { color } else { color_opacity(color, fade as f64) }
+}
+
 fn draw_shell_icon_opacity(graphics: *mut GpGraphics, icon: ShellIcon, tile: RECT, scale_percent: i32, opacity: &ImageOpacity) {
     if icon.image.is_null() || icon.width <= 0 || icon.height <= 0 {
         return;
@@ -3536,8 +3615,9 @@ fn intersect_rect(left:RECT,right:RECT)->Option<RECT> {
 
 #[cfg(test)]
 mod tests {
-    use super::{item_tile_color, AddItemKind, CardHit, CategoryHit, GridGeometry, HoverAnimation, LauncherUi,
-        PointerDrop, SidebarAnimation, HOVER_DURATION, SIDEBAR_DURATION, SIDEBAR_HOTZONE, SIDEBAR_WIDTH};
+    use super::{item_tile_color, AddItemKind, CardHit, CategoryHit, GridGeometry, GroupTransition,
+        HoverAnimation, LauncherUi, PointerDrop, SidebarAnimation, GROUP_SWITCH_DURATION,
+        GROUP_SWITCH_STAGGER_STEPS, HOVER_DURATION, SIDEBAR_DURATION, SIDEBAR_HOTZONE, SIDEBAR_WIDTH};
     use crate::desktop::{position_at, Placement};
     use crate::motion::{CardMotion, CardPose, LAND_DURATION, REORDER_DURATION};
     use crate::models::{Category, Item, Library, Settings};
@@ -3654,6 +3734,41 @@ mod tests {
         assert!(ui.card_hits.is_empty());
         assert_eq!(ui.scroll_offset, 0);
         assert!(ui.grid.is_none());
+    }
+
+    #[test]
+    fn group_switch_fades_the_new_grid_in_and_stops_after_its_last_frame() {
+        let mut ui = desktop_launcher(96);
+        assert!(!ui.interaction_animation_active());
+        assert!(ui.select_category("work"));
+        let transition = ui.group_transition.expect("a switch starts the fade");
+        assert!(ui.interaction_animation_active());
+        // Invisible at the start, fully settled by the end of the span.
+        assert_eq!(transition.progress(transition.started, 0), 0.0);
+        let halfway = transition.started + GROUP_SWITCH_DURATION / 2;
+        let first_row = transition.progress(halfway, 0);
+        assert!(first_row > 0.0 && first_row < 1.0);
+        // Lower rows lag behind instead of every card landing together.
+        assert!(first_row > transition.progress(halfway, GROUP_SWITCH_STAGGER_STEPS));
+        let end = transition.started + GroupTransition::span();
+        for step in 0..=GROUP_SWITCH_STAGGER_STEPS {
+            assert_eq!(transition.progress(end, step), 1.0);
+        }
+        assert!(!transition.active(end));
+
+        // Every frame repaints the whole grid, and the fade clears itself once
+        // the last full-opacity frame has been asked for.
+        let viewport = RECT { left: 0, top: 100, right: 800, bottom: 600 };
+        ui.grid = Some(GridGeometry { viewport, left: 0, columns: 4, card_width: 100,
+            card_height: 100, step_x: 110, step_y: 110 });
+        ui.group_transition.as_mut().unwrap().started = Instant::now() - GroupTransition::span();
+        let rects = ui.hover_dirty_rects();
+        assert_eq!(rects.len(), 1);
+        assert_eq!((rects[0].left, rects[0].top, rects[0].right, rects[0].bottom),
+            (viewport.left, viewport.top, viewport.right, viewport.bottom));
+        assert!(ui.group_transition.is_none());
+        assert!(ui.hover_dirty_rects().is_empty());
+        assert!(!ui.interaction_animation_active());
     }
 
     #[test]
