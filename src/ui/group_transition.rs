@@ -283,8 +283,7 @@ mod tests {
     use super::*;
     use crate::models::{Category, Item, Library, Settings};
     use crate::storage::StoragePaths;
-    use windows_sys::Win32::Graphics::GdiPlus::{GdipBitmapGetPixel, RectF,
-        StringAlignmentNear};
+    use windows_sys::Win32::Graphics::GdiPlus::{GdipBitmapGetPixel, RectF};
 
     fn data() -> AppData {
         let mut settings = Settings::default();
@@ -319,13 +318,13 @@ mod tests {
     #[test]
     fn layers_keep_their_alpha_and_translate_opaque_text_together_with_icons() {
         let data = data();
-        let ui = LauncherUi::new(&data, 96);
+        let mut ui = LauncherUi::new(&data, 96);
         let bounds = RECT { left: 100, top: 80, right: 260, bottom: 160 };
         let layer = Layer::capture(bounds, |graphics| {
             super::super::fill_rect(graphics, 104, 84, 120, 100, 0xFF336699);
-            super::super::draw_text_cached(graphics, &ui.text_face, 18, false, "Test",
+            ui.name_labels.draw(graphics, &ui.text_face, 18, false, "Test",
                 RectF { X: 124.0, Y: 84.0, Width: 100.0, Height: 32.0 },
-                0xFFFFFFFF, StringAlignmentNear, StringAlignmentNear, false);
+                0xFFFFFFFF, false, false);
         }).expect("transparent card layer");
         assert_eq!(pixel(&layer, 0, 0), 0, "background must remain transparent");
         assert_eq!(pixel(&layer, 8, 8), 0xFF336699);
@@ -334,6 +333,37 @@ mod tests {
         assert!(text_pixels > 30, "opaque labels must write alpha into the layer");
         assert!(!capturing(), "the normal GDI text path must be restored");
         assert!(Layer::capture(RECT { right: 100, ..bounds }, |_| panic!("invalid size")).is_none());
+    }
+
+    #[test]
+    fn long_names_keep_identical_pixels_in_normal_rendering_and_transition_layers() {
+        let mut data = data();
+        for (index, item) in data.library.items.iter_mut().enumerate() {
+            item.name = ["OpenAI ChatGPT 名称", "工作资料和学习工具长名称", "DeepSeek Haichat Long Name"][index].into();
+        }
+        for dpi in [96, 144, 192] {
+            let mut ui = LauncherUi::new(&data, dpi);
+            ui.current_category = "work".into();
+            let bounds = ui.cards_viewport(client(), &data.settings.theme);
+            let normal = Layer::capture(bounds, |graphics| {
+                // Exercise the steady renderer with its regular GDI preference.
+                let _normal_guard = CaptureGuard(CAPTURING.with(|cell| cell.replace(false)));
+                let items = super::super::visible_items(&data.library, &ui.current_category);
+                ui.paint_cards(graphics, client(), &data.settings.theme, &items, &data.paths.assets_dir);
+            }).unwrap();
+            let cached = ui.capture_group_layer(client(), &data, bounds).unwrap();
+            let width = bounds.right - bounds.left;
+            let height = bounds.bottom - bounds.top;
+            for y in 0..height {
+                for x in 0..width {
+                    assert_eq!(pixel(&normal,x,y), pixel(&cached,x,y),
+                        "label appearance must not change at DPI {dpi}, pixel ({x},{y})");
+                }
+            }
+            let count_before = ui.name_labels.count();
+            let _again = ui.capture_group_layer(client(), &data, bounds).unwrap();
+            assert_eq!(ui.name_labels.count(), count_before, "both renderers must share glyphs");
+        }
     }
 
     #[test]

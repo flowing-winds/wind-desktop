@@ -44,6 +44,7 @@ use crate::web_icons::WebIconSource;
 
 mod settings_panel;
 mod group_transition;
+mod name_labels;
 pub use settings_panel::SettingsAction;
 
 #[cfg(test)]
@@ -548,6 +549,7 @@ pub struct LauncherUi {
     card_motions: HashMap<String, CardMotion>,
     pending_group: Option<group_transition::OutgoingPage>,
     group_transition: Option<group_transition::GroupTransition>,
+    name_labels: name_labels::NameLabels,
     hovered_item: Option<String>,
     hovered_category: Option<String>,
     hovered_sidebar_add: bool,
@@ -613,6 +615,7 @@ impl LauncherUi {
             card_motions: HashMap::new(),
             pending_group: None,
             group_transition: None,
+            name_labels: name_labels::NameLabels::default(),
             hovered_item: None,
             hovered_category: None,
             hovered_sidebar_add: false,
@@ -693,6 +696,7 @@ impl LauncherUi {
         self.background_key.clear();
         self.background_size = (0, 0);
         self.shell_icons.clear();
+        self.name_labels.clear();
         self.reset_hover();
         self.hide_sidebar();
         self.missing_paths.clear();
@@ -1288,20 +1292,20 @@ impl LauncherUi {
             unsafe { GdipRestoreGraphics(graphics, tile_state); }
 
             if show_name {
-                draw_text_cached(graphics, &self.text_face, name_size, true, &item.name,
+                self.name_labels.draw(graphics, &self.text_face, name_size, true, &item.name,
                     RectF { X: card.left as f32 + self.px(2) as f32,
                         Y: tile.bottom as f32 + self.px(8) as f32,
                         Width: card_width as f32 - self.px(4) as f32,
                         Height: (name_size+self.px(10)) as f32 },
-                    name_color, StringAlignmentCenter, StringAlignmentNear, true);
+                    name_color, true, false);
             }
         }
 
         if items.is_empty() && self.pointer.is_none() {
-            draw_text_cached(graphics, &self.ui_face, self.px(14), false, "把文件拖到这里，或右键添加",
+            self.name_labels.draw(graphics, &self.ui_face, self.px(14), false, "把文件拖到这里，或右键添加",
                 RectF { X: usable_left as f32, Y: grid_top as f32 + self.px(40) as f32,
                     Width: usable_width as f32, Height: self.px(40) as f32 },
-                argb(148,163,184,255), StringAlignmentCenter, StringAlignmentCenter, false);
+                argb(148,163,184,255), false, true);
         }
         if let Some(PointerGesture::Marquee { start, cursor, active: true, .. }) = self.pointer.as_ref() {
             let rect = selection_rect(*start, (cursor.0, cursor.1 + self.scroll_offset));
@@ -2906,6 +2910,7 @@ impl Drop for LauncherUi {
     fn drop(&mut self) {
         self.cancel_group_transition();
         self.shell_icons.clear();
+        self.name_labels.clear();
         unsafe {
             if !self.background_image.is_null() { GdipDisposeImage(self.background_image); self.background_image = null_mut(); }
             if self.gdiplus_token != 0 { GdiplusShutdown(self.gdiplus_token); self.gdiplus_token = 0; }
