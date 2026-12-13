@@ -27,7 +27,8 @@ use windows_sys::Win32::Graphics::GdiPlus::{
     TextRenderingHintAntiAliasGridFit, UnitPixel, WrapModeClamp,
 };
 
-use crate::models::{Item, Library, Theme};
+use crate::desktop::{self, Placement};
+use crate::models::{GridPosition, Item, Library, Theme};
 use crate::shell_icons::{ShellIcon, ShellIconCache};
 use crate::storage::AppData;
 use crate::web_icons::WebIconSource;
@@ -101,6 +102,61 @@ struct CardHit {
 struct CategoryHit {
     category_id: String,
     rect: RECT,
+}
+
+#[derive(Clone, Copy)]
+struct GridGeometry {
+    viewport: RECT,
+    left: i32,
+    columns: u32,
+    card_width: i32,
+    card_height: i32,
+    step_x: i32,
+    step_y: i32,
+}
+
+impl GridGeometry {
+    fn position(&self, x: i32, y: i32, scroll: i32) -> GridPosition {
+        GridPosition {
+            column: ((x - self.left + (self.step_x - self.card_width) / 2)
+                .max(0) / self.step_x).min(self.columns as i32 - 1) as u32,
+            row: ((y - self.viewport.top + scroll + (self.step_y - self.card_height) / 2)
+                .max(0) / self.step_y).min(desktop::MAX_GRID_ROW as i32) as u32,
+        }
+    }
+
+    fn card(&self, position: GridPosition, scroll: i32) -> RECT {
+        let left = self.left + position.column as i32 * self.step_x;
+        let top = self.viewport.top + position.row as i32 * self.step_y - scroll;
+        RECT { left, top, right: left + self.card_width, bottom: top + self.card_height }
+    }
+}
+
+enum PointerGesture {
+    Item {
+        anchor: String,
+        start: (i32, i32),
+        cursor: (i32, i32),
+        original_selection: HashSet<String>,
+        collapse: bool,
+        dragging: bool,
+        base: Vec<Placement>,
+        preview: Option<Vec<Placement>>,
+    },
+    Marquee {
+        start: (i32, i32), // Content coordinates, so scrolling preserves the origin.
+        cursor: (i32, i32),
+        original_selection: HashSet<String>,
+        base: HashSet<String>,
+        toggle: bool,
+        active: bool,
+    },
+}
+
+impl PointerGesture {
+    fn cursor(&self) -> (i32, i32) {
+        match self { Self::Item { cursor, .. } | Self::Marquee { cursor, .. } => *cursor }
+    }
 }
 
 const ADD_DIALOG_COLORS: [&str; 12] = [
@@ -363,6 +419,11 @@ impl AddDialogState {
 pub struct LauncherUi {
     current_category: String,
     selected_item: Option<String>,
+    selected_items: HashSet<String>,
+    selection_anchor: Option<String>,
+    grid: Option<GridGeometry>,
+    placements: Vec<Placement>,
+    pointer: Option<PointerGesture>,
     hovered_item: Option<String>,
     hovered_category: Option<String>,
     sidebar_visible: bool,
@@ -412,6 +473,11 @@ impl LauncherUi {
         Self {
             current_category,
             selected_item: None,
+            selected_items: HashSet::new(),
+            selection_anchor: None,
+            grid: None,
+            placements: Vec::new(),
+            pointer: None,
             hovered_item: None,
             hovered_category: None,
             sidebar_visible: false,
@@ -444,6 +510,7 @@ impl LauncherUi {
     }
 
     pub fn release_resources(&mut self) {
+        self.cancel_pointer();
         if !self.background_image.is_null() {
             unsafe { GdipDisposeImage(self.background_image) };
             self.background_image = null_mut();
@@ -726,14 +793,25 @@ impl LauncherUi {
             + if show_name { name_size + self.px(14) } else { 0 };
         let gap = self.px(theme.icon.gap.clamp(0, 240));
         let columns = (((usable_width + gap) / (card_width + gap)).max(1)) as usize;
-        let rows = (items.len() + columns - 1) / columns.max(1);
-        let total_height = if items.is_empty() { 0 } else {
-            rows as i32 * card_height + rows.saturating_sub(1) as i32 * gap
+        self.placements = desktop::arrange(items, columns as u32);
+        let placements = match self.pointer.as_ref() {
+            Some(PointerGesture::Item { preview: Some(preview), .. }) => preview.clone(),
+            _ => self.placements.clone(),
         };
+        let rows = placements.iter().map(|entry| entry.position.row as i32 + 1).max().unwrap_or(0);
+        // Leave a whole empty screen after the last icon for freely chosen drops.
+        let total_height = (rows * (card_height + gap) - gap).max(0) + viewport_height;
         self.max_scroll = (total_height - viewport_height).max(0);
+        if self.pointer.is_some() { self.max_scroll = self.max_scroll.max(self.scroll_offset); }
         self.scroll_offset = self.scroll_offset.clamp(0, self.max_scroll);
         let grid_width = columns as i32 * card_width + columns.saturating_sub(1) as i32 * gap;
         let start_x = usable_left + ((usable_width - grid_width) / 2).max(0);
+        let geometry = GridGeometry {
+            viewport: RECT { left: usable_left, top: grid_top, right: usable_right, bottom: grid_bottom },
+            left: start_x, columns: columns as u32, card_width, card_height,
+            step_x: card_width + gap, step_y: card_height + gap,
+        };
+        self.grid = Some(geometry);
         let name_color = parse_hex_argb(&theme.icon.name_color).unwrap_or_else(||
             if theme.mode == "dark" { argb(255,255,255,255) } else { argb(15,23,42,255) });
 
@@ -752,19 +830,28 @@ impl LauncherUi {
             GdipSetClipRectI(graphics, usable_left, grid_top, usable_width, viewport_height, CombineModeIntersect);
         }
 
-        for (index, item) in items.iter().enumerate() {
-            let row = index / columns;
-            let column = index % columns;
-            let left = start_x + column as i32 * (card_width + gap);
-            let top = grid_top + row as i32 * (card_height + gap) - self.scroll_offset;
-            let card = RECT { left, top, right: left + card_width, bottom: top + card_height };
+        let by_id: HashMap<_, _> = items.iter().map(|item| (item.id.as_str(), *item)).collect();
+        if matches!(self.pointer, Some(PointerGesture::Item { preview: Some(_), .. })) {
+            let first_row = (self.scroll_offset / geometry.step_y).max(0);
+            let last_row = (self.scroll_offset + viewport_height) / geometry.step_y + 1;
+            for row in first_row..=last_row {
+                for column in 0..geometry.columns {
+                    let cell = geometry.card(GridPosition { column, row: row as u32 }, self.scroll_offset);
+                    stroke_round_rect(graphics, cell.left, cell.top, cell.right, cell.bottom, 0,
+                        argb(129,140,248,60), 1.0);
+                }
+            }
+        }
+        for entry in &placements {
+            let Some(item) = by_id.get(entry.item_id.as_str()).copied() else { continue; };
+            let card = geometry.card(entry.position, self.scroll_offset);
             let Some(visible_card) = intersect_rect(card, viewport) else { continue; };
             if dirty.is_none() {
                 self.card_hits.push(CardHit { item_id: item.id.clone(), rect: visible_card });
             } else if !dirty.is_some_and(|rect| intersect_rect(rect, visible_card).is_some()) {
                 continue;
             }
-            let selected = self.selected_item.as_deref() == Some(item.id.as_str());
+            let selected = self.selected_items.contains(&item.id);
             let hover = if !selected {
                 self.hover_animations.get(&item.id).map(|animation| animation.value(now)).unwrap_or(0.0)
             } else { 0.0 };
@@ -835,11 +922,19 @@ impl LauncherUi {
             }
         }
 
-        if items.is_empty() {
+        if items.is_empty() && self.pointer.is_none() {
             draw_text_cached(graphics, &self.ui_face, self.px(14), false, "把文件拖到这里，或右键添加",
                 RectF { X: usable_left as f32, Y: grid_top as f32 + self.px(40) as f32,
                     Width: usable_width as f32, Height: self.px(40) as f32 },
                 argb(148,163,184,255), StringAlignmentCenter, StringAlignmentCenter, false);
+        }
+        if let Some(PointerGesture::Marquee { start, cursor, active: true, .. }) = self.pointer.as_ref() {
+            let rect = selection_rect(*start, (cursor.0, cursor.1 + self.scroll_offset));
+            let top = rect.top - self.scroll_offset;
+            let bottom = rect.bottom - self.scroll_offset;
+            fill_rect(graphics, rect.left, top, rect.right, bottom, argb(99,102,241,35));
+            stroke_round_rect(graphics, rect.left, top, rect.right, bottom, 0,
+                argb(99,102,241,220), self.dpi as f32 / 96.0);
         }
         unsafe { GdipRestoreGraphics(graphics, grid_state); }
 
@@ -1759,6 +1854,10 @@ impl LauncherUi {
                 if category.category_id != self.current_category {
                     self.current_category = category.category_id;
                     self.selected_item = None;
+                    self.selected_items.clear();
+                    self.selection_anchor = None;
+                    self.pointer = None;
+                    self.placements.clear();
                     self.reset_hover();
                     self.scroll_offset = 0;
                     self.max_scroll = 0;
@@ -1770,7 +1869,187 @@ impl LauncherUi {
         let selected = if y >= self.grid_top && y < self.grid_bottom {
             self.card_hits.iter().rev().find(|hit| point_in_rect(x,y,hit.rect)).map(|hit| hit.item_id.clone())
         } else { None };
-        if selected != self.selected_item { self.selected_item = selected; true } else { false }
+        let changed = selected != self.selected_item || self.selected_items.len() > 1;
+        self.selected_items.clear();
+        if let Some(id) = selected.as_ref() { self.selected_items.insert(id.clone()); }
+        self.selection_anchor = selected.clone();
+        self.selected_item = selected;
+        changed
+    }
+
+    pub fn pointer_down(&mut self, x: i32, y: i32, ctrl: bool, shift: bool) -> bool {
+        if self.add_dialog.is_some() { return false; }
+        if self.sidebar_contains(x, y) { return self.click(x, y); }
+        let original_selection = self.selected_items.clone();
+        if let Some(id) = self.item_at(x, y) {
+            let collapse = !ctrl && !shift && self.selected_items.contains(&id);
+            if shift {
+                let start = self.selection_anchor.as_ref().and_then(|anchor| {
+                    self.placements.iter().position(|entry| &entry.item_id == anchor)
+                });
+                let end = self.placements.iter().position(|entry| entry.item_id == id);
+                if !ctrl { self.selected_items.clear(); }
+                if let (Some(start), Some(end)) = (start, end) {
+                    for entry in &self.placements[start.min(end)..=start.max(end)] {
+                        self.selected_items.insert(entry.item_id.clone());
+                    }
+                } else { self.selected_items.insert(id.clone()); }
+            } else if ctrl {
+                if !self.selected_items.remove(&id) { self.selected_items.insert(id.clone()); }
+                self.selection_anchor = Some(id.clone());
+            } else if !collapse {
+                self.selected_items.clear();
+                self.selected_items.insert(id.clone());
+                self.selection_anchor = Some(id.clone());
+            }
+            self.selected_item = if self.selected_items.contains(&id) { Some(id.clone()) }
+                else { self.selected_items.iter().next().cloned() };
+            if self.selected_items.contains(&id) {
+                self.pointer = Some(PointerGesture::Item {
+                    anchor: id, start: (x, y), cursor: (x, y), original_selection,
+                    collapse, dragging: false, base: self.placements.clone(), preview: None,
+                });
+            }
+            self.reset_hover();
+            return true;
+        }
+        let Some(grid) = self.grid else { return self.click(x, y); };
+        if !point_in_rect(x, y, grid.viewport) { return false; }
+        let base = if ctrl || shift { self.selected_items.clone() } else { HashSet::new() };
+        self.selected_items = base.clone();
+        self.selected_item = self.selected_items.iter().next().cloned();
+        self.pointer = Some(PointerGesture::Marquee {
+            start: (x, y + self.scroll_offset), cursor: (x, y), original_selection,
+            base, toggle: ctrl, active: false,
+        });
+        self.reset_hover();
+        true
+    }
+
+    pub fn pointer_active(&self) -> bool { self.pointer.is_some() }
+
+    pub fn pointer_move(&mut self, x: i32, y: i32) -> bool {
+        let Some(mut pointer) = self.pointer.take() else { return false; };
+        let threshold = self.px(4);
+        if let Some(grid) = self.grid {
+            match &mut pointer {
+                PointerGesture::Item { anchor, start, cursor, base, preview, dragging, .. } => {
+                    *cursor = (x, y);
+                    if (x - start.0).abs() >= threshold || (y - start.1).abs() >= threshold {
+                        *dragging = true;
+                    }
+                    if *dragging {
+                        *preview = if point_in_rect(x, y, grid.viewport) && !self.sidebar_contains(x, y) {
+                            Some(desktop::move_items(base, &self.selected_items, anchor,
+                                grid.position(x, y, self.scroll_offset), grid.columns))
+                        } else { None };
+                    }
+                }
+                PointerGesture::Marquee { start, cursor, base, toggle, active, .. } => {
+                    *cursor = (x.clamp(grid.viewport.left, grid.viewport.right),
+                        y.clamp(grid.viewport.top, grid.viewport.bottom));
+                    let end = (cursor.0, cursor.1 + self.scroll_offset);
+                    if (end.0 - start.0).abs() >= threshold || (end.1 - start.1).abs() >= threshold {
+                        *active = true;
+                    }
+                    if *active {
+                        let selection = selection_rect(*start, end);
+                        self.selected_items = base.clone();
+                        for entry in &self.placements {
+                            let card = grid.card(entry.position, 0);
+                            if rect_intersects(selection, card) {
+                                if !*toggle || !self.selected_items.remove(&entry.item_id) {
+                                    self.selected_items.insert(entry.item_id.clone());
+                                }
+                            }
+                        }
+                        self.selected_item = self.placements.iter()
+                            .find(|entry| self.selected_items.contains(&entry.item_id))
+                            .map(|entry| entry.item_id.clone());
+                    }
+                }
+            }
+        }
+        self.pointer = Some(pointer);
+        true
+    }
+
+    pub fn pointer_up(&mut self, x: i32, y: i32) -> Option<Vec<Placement>> {
+        self.pointer_move(x, y);
+        match self.pointer.take()? {
+            PointerGesture::Item { anchor, collapse, dragging, base, preview, .. } => {
+                if !dragging && collapse { self.select_item(&anchor); }
+                if dragging { preview.filter(|preview| preview != &base) } else { None }
+            }
+            PointerGesture::Marquee { .. } => {
+                self.selection_anchor = self.selected_item.clone();
+                None
+            }
+        }
+    }
+
+    pub fn cancel_pointer(&mut self) -> bool {
+        let Some(pointer) = self.pointer.take() else { return false; };
+        self.selected_items = match pointer {
+            PointerGesture::Item { original_selection, .. }
+                | PointerGesture::Marquee { original_selection, .. } => original_selection,
+        };
+        self.selected_item = self.selected_items.iter().next().cloned();
+        true
+    }
+
+    pub fn pointer_scroll_tick(&mut self) -> bool {
+        let Some(pointer) = self.pointer.as_ref() else { return false; };
+        let (x, y) = pointer.cursor();
+        let dragging = matches!(pointer, PointerGesture::Item { dragging: true, .. }
+            | PointerGesture::Marquee { active: true, .. });
+        let Some(grid) = self.grid else { return false; };
+        if !dragging || x < grid.viewport.left || x > grid.viewport.right { return false; }
+        let edge = self.px(32);
+        let step = self.px(18);
+        let previous = self.scroll_offset;
+        if y < grid.viewport.top + edge {
+            self.scroll_offset = (self.scroll_offset - step).max(0);
+        } else if y >= grid.viewport.bottom - edge {
+            // Dragging may reach new empty rows beyond the current scroll range.
+            let limit = desktop::MAX_GRID_ROW as i32 * grid.step_y;
+            self.scroll_offset = (self.scroll_offset + step).min(limit);
+            self.max_scroll = self.max_scroll.max(self.scroll_offset);
+        }
+        if previous == self.scroll_offset { return false; }
+        self.pointer_move(x, y);
+        true
+    }
+
+    pub fn columns(&self) -> u32 { self.grid.map(|grid| grid.columns).unwrap_or(1) }
+
+    pub fn placements(&self) -> &[Placement] { &self.placements }
+
+    pub fn canvas_rect(&self) -> Option<RECT> { self.grid.map(|grid| grid.viewport) }
+
+    pub fn drop_position(&self, x: i32, y: i32) -> Option<GridPosition> {
+        let grid = self.grid?;
+        (point_in_rect(x, y, grid.viewport) && !self.sidebar_contains(x, y))
+            .then(|| grid.position(x, y, self.scroll_offset))
+    }
+
+    pub fn select_all(&mut self) {
+        self.selected_items = self.placements.iter().map(|entry| entry.item_id.clone()).collect();
+        self.selected_item = self.placements.first().map(|entry| entry.item_id.clone());
+        self.selection_anchor = self.selected_item.clone();
+    }
+
+    pub fn is_selected(&self, id: &str) -> bool { self.selected_items.contains(id) }
+
+    pub fn selected_ids(&self) -> Vec<String> {
+        self.placements.iter().filter(|entry| self.selected_items.contains(&entry.item_id))
+            .map(|entry| entry.item_id.clone()).collect()
+    }
+
+    pub fn select_ids(&mut self, ids: &[String]) {
+        self.selected_items = ids.iter().cloned().collect();
+        self.selected_item = ids.first().cloned();
+        self.selection_anchor = self.selected_item.clone();
     }
 
     pub fn item_at(&self, x: i32, y: i32) -> Option<String> {
@@ -1785,14 +2064,20 @@ impl LauncherUi {
     }
 
     pub fn select_item(&mut self, item_id: &str) {
+        self.selected_items.clear();
+        self.selected_items.insert(item_id.to_string());
+        self.selection_anchor = Some(item_id.to_string());
         self.selected_item = Some(item_id.to_string());
     }
 
     pub fn remove_item(&mut self, item_id: &str) {
+        self.selected_items.remove(item_id);
+        self.placements.retain(|entry| entry.item_id != item_id);
+        if self.selection_anchor.as_deref() == Some(item_id) { self.selection_anchor = None; }
         self.hover_animations.remove(item_id);
         self.card_hits.retain(|hit| hit.item_id != item_id);
         if self.selected_item.as_deref() == Some(item_id) {
-            self.selected_item = None;
+            self.selected_item = self.selected_items.iter().next().cloned();
         }
         if self.hovered_item.as_deref() == Some(item_id) {
             self.hovered_item = None;
@@ -1810,6 +2095,10 @@ impl LauncherUi {
         if next == self.scroll_offset { false } else {
             self.reset_hover();
             self.scroll_offset = next;
+            if let Some(pointer) = self.pointer.as_ref() {
+                let (x, y) = pointer.cursor();
+                self.pointer_move(x, y);
+            }
             true
         }
     }
@@ -1963,19 +2252,7 @@ fn paint_dialog_button(
 }
 
 fn visible_items<'a>(library: &'a Library, category: &str) -> Vec<&'a Item> {
-    let by_id: HashMap<&str, &Item> = library.items.iter().map(|item| (item.id.as_str(), item)).collect();
-    let mut seen = HashSet::new();
-    let mut items = Vec::new();
-    for item_id in &library.item_order {
-        if let Some(item) = by_id.get(item_id.as_str()) {
-            seen.insert(item.id.as_str());
-            if item.category == category { items.push(*item); }
-        }
-    }
-    for item in &library.items {
-        if !seen.contains(item.id.as_str()) && item.category == category { items.push(item); }
-    }
-    items
+    desktop::ordered_items(library, category)
 }
 
 fn background_path(app_data: &AppData) -> Option<PathBuf> {
@@ -2289,6 +2566,11 @@ fn scale_px(value: i32, dpi: u32) -> i32 {
 }
 
 fn wide(value: &str) -> Vec<u16> { value.encode_utf16().chain(std::iter::once(0)).collect() }
+fn selection_rect(start: (i32, i32), end: (i32, i32)) -> RECT {
+    RECT { left: start.0.min(end.0), top: start.1.min(end.1),
+        right: start.0.max(end.0), bottom: start.1.max(end.1) }
+}
+
 fn point_in_rect(x:i32,y:i32,rect:RECT)->bool { x>=rect.left && x<rect.right && y>=rect.top && y<rect.bottom }
 fn rect_intersects(left:RECT,right:RECT)->bool { left.left<right.right && left.right>right.left && left.top<right.bottom && left.bottom>right.top }
 fn intersect_rect(left:RECT,right:RECT)->Option<RECT> {
@@ -2298,8 +2580,9 @@ fn intersect_rect(left:RECT,right:RECT)->Option<RECT> {
 
 #[cfg(test)]
 mod tests {
-    use super::{item_tile_color, AddItemKind, CardHit, CategoryHit, HoverAnimation, LauncherUi,
+    use super::{item_tile_color, AddItemKind, CardHit, CategoryHit, GridGeometry, HoverAnimation, LauncherUi,
         SidebarAnimation, HOVER_DURATION, SIDEBAR_DURATION, SIDEBAR_HOTZONE, SIDEBAR_WIDTH};
+    use crate::desktop::{position_at, Placement};
     use crate::models::{Item, Library, Settings};
     use crate::storage::{AppData, StoragePaths};
     use std::time::{Duration, Instant};
@@ -2319,6 +2602,127 @@ mod tests {
             animation.started = Instant::now() - SIDEBAR_DURATION;
         }
         ui.sidebar_dirty_rect(RECT { left: 0, top: 0, right: 800, bottom: 600 });
+    }
+
+    fn desktop_launcher(dpi: u32) -> LauncherUi {
+        let mut ui = launcher(dpi);
+        let grid = GridGeometry {
+            viewport: RECT { left: ui.px(24), top: ui.px(180), right: ui.px(700), bottom: ui.px(600) },
+            left: ui.px(30), columns: 4, card_width: ui.px(90), card_height: ui.px(100),
+            step_x: ui.px(140), step_y: ui.px(150),
+        };
+        ui.grid_top = grid.viewport.top;
+        ui.grid_bottom = grid.viewport.bottom;
+        ui.placements = ["a", "b", "c", "d", "e"].iter().enumerate().map(|(index, id)| Placement {
+            item_id: id.to_string(), position: position_at(index, 4),
+        }).collect();
+        ui.card_hits = ui.placements.iter().map(|entry| CardHit {
+            item_id: entry.item_id.clone(), rect: grid.card(entry.position, 0),
+        }).collect();
+        ui.grid = Some(grid);
+        ui
+    }
+
+    #[test]
+    fn ctrl_shift_select_all_and_plain_click_follow_desktop_selection() {
+        let mut ui = desktop_launcher(96);
+        ui.pointer_down(60, 220, false, false);
+        ui.pointer_up(60, 220);
+        ui.pointer_down(200, 220, true, false);
+        ui.pointer_up(200, 220);
+        assert_eq!(ui.selected_ids(), ["a", "b"]);
+        ui.pointer_down(340, 220, true, false);
+        ui.pointer_up(340, 220);
+        ui.pointer_down(200, 220, true, false);
+        ui.pointer_up(200, 220);
+        assert_eq!(ui.selected_ids(), ["a", "c"]);
+        ui.pointer_down(60, 220, false, true);
+        ui.pointer_up(60, 220);
+        assert_eq!(ui.selected_ids(), ["a", "b"]);
+        ui.select_all();
+        assert_eq!(ui.selected_ids().len(), 5);
+        ui.pointer_down(200, 220, false, false);
+        assert_eq!(ui.selected_ids().len(), 5);
+        ui.pointer_up(200, 220);
+        assert_eq!(ui.selected_ids(), ["b"]);
+    }
+
+    #[test]
+    fn marquee_works_in_both_directions_and_ctrl_toggles_from_original_selection() {
+        for dpi in [96, 144, 192] {
+            let mut ui = desktop_launcher(dpi);
+            ui.pointer_down(ui.px(300), ui.px(300), false, false);
+            ui.pointer_move(ui.px(25), ui.px(185));
+            assert_eq!(ui.selected_ids(), ["a", "b"]);
+            ui.pointer_up(ui.px(25), ui.px(185));
+            ui.pointer_down(ui.px(25), ui.px(185), true, false);
+            ui.pointer_move(ui.px(300), ui.px(300));
+            assert!(ui.selected_ids().is_empty());
+            ui.pointer_move(ui.px(300), ui.px(300));
+            assert!(ui.selected_ids().is_empty());
+            ui.pointer_up(ui.px(300), ui.px(300));
+        }
+    }
+
+    #[test]
+    fn dragging_selected_items_keeps_the_selection_and_does_not_save_until_release() {
+        let mut ui = desktop_launcher(96);
+        ui.select_ids(&["a".into(), "b".into()]);
+        let original = ui.placements.clone();
+        ui.pointer_down(60, 220, false, false);
+        ui.pointer_move(60, 370);
+        assert_eq!(ui.placements, original);
+        assert_eq!(ui.selected_ids(), ["a", "b"]);
+        let result = ui.pointer_up(60, 370).expect("changed positions");
+        assert_eq!(result.iter().find(|entry| entry.item_id == "a").unwrap().position, position_at(4, 4));
+        assert_eq!(result.iter().find(|entry| entry.item_id == "b").unwrap().position, position_at(5, 4));
+        assert_eq!(result.iter().find(|entry| entry.item_id == "e").unwrap().position, position_at(6, 4));
+        assert!(!ui.pointer_active());
+    }
+
+    #[test]
+    fn outside_drop_and_cancel_preserve_positions_and_release_the_gesture() {
+        let mut ui = desktop_launcher(96);
+        ui.select_item("b");
+        let original = ui.placements.clone();
+        ui.pointer_down(60, 220, false, false);
+        ui.pointer_move(500, 400);
+        assert!(ui.cancel_pointer());
+        assert_eq!(ui.selected_ids(), ["b"]);
+        assert_eq!(ui.placements, original);
+        ui.pointer_down(60, 220, false, false);
+        assert!(ui.pointer_up(-10, 220).is_none());
+        assert_eq!(ui.placements, original);
+        assert!(!ui.pointer_active());
+    }
+
+    #[test]
+    fn marquee_and_item_drag_scroll_without_moving_the_content_origin() {
+        let mut ui = desktop_launcher(96);
+        ui.pointer_down(25, 185, false, false);
+        ui.pointer_move(300, 599);
+        assert!(ui.pointer_scroll_tick());
+        assert!(ui.scroll_offset > 0);
+        assert!(ui.selected_ids().contains(&"e".to_string()));
+        ui.pointer_up(300, 599);
+        ui.scroll_offset = 0;
+        ui.select_item("a");
+        ui.pointer_down(60, 220, false, false);
+        ui.pointer_move(60, 599);
+        for _ in 0..100 { ui.pointer_scroll_tick(); }
+        assert!(ui.scroll_offset > 1000);
+        let moved = ui.pointer_up(60, 599).unwrap();
+        assert!(moved.iter().find(|entry| entry.item_id == "a").unwrap().position.row > 5);
+    }
+
+    #[test]
+    fn selecting_or_dragging_under_sidebar_cannot_capture_a_covered_item() {
+        let mut ui = desktop_launcher(96);
+        ui.mouse_move(0, 220);
+        finish_sidebar_animation(&mut ui);
+        assert!(!ui.pointer_down(60, 220, false, false));
+        assert!(!ui.pointer_active());
+        assert!(ui.selected_ids().is_empty());
     }
 
     #[test]

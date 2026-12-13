@@ -315,6 +315,8 @@ pub struct Item {
     pub icon_scale: i32,
     pub color: Option<String>,
     pub category: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grid_position: Option<GridPosition>,
     #[serde(flatten)]
     pub extra: ExtraFields,
 }
@@ -331,9 +333,17 @@ impl Default for Item {
             icon_scale: 100,
             color: None,
             category: "General".to_string(),
+            grid_position: None,
             extra: ExtraFields::new(),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GridPosition {
+    pub column: u32,
+    pub row: u32,
 }
 
 impl Item {

@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod desktop;
 mod models;
 mod shell_icons;
 mod storage;
@@ -7,10 +8,12 @@ mod ui;
 mod web_icons;
 
 use std::ffi::c_void;
+use std::collections::HashSet;
 use std::mem::{size_of, zeroed};
 use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, SetLastError, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, HANDLE, HWND,
@@ -30,14 +33,16 @@ use windows_sys::Win32::UI::HiDpi::{
     GetDpiForSystem, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, SetFocus, TrackMouseEvent, UnregisterHotKey, TRACKMOUSEEVENT, TME_LEAVE,
-    MOD_ALT, MOD_NOREPEAT, VK_ESCAPE, VK_Q, VK_RETURN,
+    GetKeyState, RegisterHotKey, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent,
+    UnregisterHotKey, TRACKMOUSEEVENT, TME_LEAVE,
+    MOD_ALT, MOD_NOREPEAT, VK_A, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_Q, VK_RETURN,
 };
 use windows_sys::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OPENFILENAMEW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST,
 };
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::Shell::{
+    DragAcceptFiles, DragFinish, DragQueryFileW, DragQueryPoint, HDROP,
     ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
     NOTIFYICONDATAW,
 };
@@ -50,7 +55,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SendMessageW, ShowWindow, TrackPopupMenu, TranslateMessage, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW,
     GWLP_USERDATA, IDC_ARROW, IDI_APPLICATION, MB_ICONERROR, MB_OK, MF_SEPARATOR, MF_STRING, MSG,
     SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RIGHTBUTTON,
-    TPM_RETURNCMD, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_ERASEBKGND, WM_HOTKEY,
+    TPM_RETURNCMD, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
+    WM_DESTROY, WM_DROPFILES, WM_ERASEBKGND, WM_HOTKEY,
     WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
     WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SETFONT, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD,
     WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
@@ -104,6 +110,8 @@ extern "system" {
 const TIMER_ID: usize = 1;
 const PREVIEW_TIMER_ID: usize = 2;
 const HOVER_TIMER_ID: usize = 3;
+const POINTER_TIMER_ID: usize = 4;
+const POINTER_SCROLL_MS: u32 = 30;
 const PREVIEW_REDRAW_DELAY_MS: u32 = 32;
 const HOVER_FRAME_MS: u32 = 16;
 const HOTKEY_ID: i32 = 1;
@@ -386,6 +394,7 @@ unsafe fn show_window(hwnd: HWND) {
 unsafe fn hide_window(hwnd: HWND) {
     let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState;
     if !state.is_null() {
+        cancel_pointer_window(state);
         (*state).back_buffer = None;
         (*state).scene_buffer = None;
         (*state).scene_dirty = true;
@@ -516,6 +525,83 @@ unsafe fn invalidate_sidebar(state: *mut AppState) {
     InvalidateRect((*state).hwnd, &rect, 0);
 }
 
+unsafe fn invalidate_canvas(state: *mut AppState) {
+    if let Some(rect) = (*state).ui.canvas_rect() {
+        InvalidateRect((*state).hwnd, &rect, 0);
+    }
+}
+
+unsafe fn cancel_pointer_window(state: *mut AppState) {
+    KillTimer((*state).hwnd, POINTER_TIMER_ID);
+    if (*state).ui.cancel_pointer() {
+        ReleaseCapture();
+        invalidate_window((*state).hwnd);
+    }
+}
+
+unsafe fn save_desktop_placement(state: *mut AppState, placements: &[desktop::Placement]) {
+    let previous = (*state).app_data.library.clone();
+    desktop::save_positions(&mut (*state).app_data.library, placements);
+    if let Err(error) = (*state).app_data.save_library() {
+        (*state).app_data.library = previous;
+        show_error((*state).hwnd, "移动失败", &format!("无法保存图标位置：{error}"));
+    }
+}
+
+struct DroppedFiles(HDROP);
+
+impl Drop for DroppedFiles {
+    fn drop(&mut self) { unsafe { DragFinish(self.0); } }
+}
+
+unsafe fn import_dropped_files(state: *mut AppState, drop: HDROP) {
+    let files = DroppedFiles(drop);
+    if state.is_null() || (*state).ui.add_dialog_active() { return; }
+    cancel_pointer_window(state);
+    let mut point: POINT = zeroed();
+    if DragQueryPoint(files.0, &mut point) == 0 { return; }
+    let target = (*state).ui.drop_position(point.x, point.y);
+    let category = (*state).ui.current_category().to_string();
+    let columns = (*state).ui.columns();
+    let mut existing: HashSet<String> = (*state).app_data.library.items.iter()
+        .filter(|item| item.category == category)
+        .map(|item| item.path.to_lowercase()).collect();
+    let count = DragQueryFileW(files.0, u32::MAX, null_mut(), 0);
+    let mut items = Vec::new();
+    let mut skipped = Vec::new();
+    for index in 0..count {
+        let length = DragQueryFileW(files.0, index, null_mut(), 0);
+        if length == 0 { continue; }
+        let mut buffer = vec![0u16; length as usize + 1];
+        let copied = DragQueryFileW(files.0, index, buffer.as_mut_ptr(), buffer.len() as u32);
+        if copied == 0 { continue; }
+        let path = String::from_utf16_lossy(&buffer[..copied as usize]);
+        let Ok(metadata) = Path::new(&path).metadata() else { skipped.push(path); continue; };
+        if !metadata.is_dir() && !metadata.is_file() { skipped.push(path); continue; }
+        if !existing.insert(path.to_lowercase()) { continue; }
+        let kind = if metadata.is_dir() { ui::AddItemKind::Folder } else { ui::AddItemKind::File };
+        let name = inferred_name(&path, kind);
+        items.push(models::Item {
+            id: new_item_id(), name: if name.is_empty() { path.clone() } else { name },
+            path, kind: kind.kind_str().to_string(), category: category.clone(),
+            ..models::Item::default()
+        });
+    }
+    if !items.is_empty() {
+        let previous = (*state).app_data.library.clone();
+        let ids = desktop::insert_items(&mut (*state).app_data.library, &category, items, target, columns);
+        if let Err(error) = (*state).app_data.save_library() {
+            (*state).app_data.library = previous;
+            show_error((*state).hwnd, "添加失败", &format!("无法保存拖入的项目：{error}"));
+        } else { (*state).ui.select_ids(&ids); }
+        invalidate_window((*state).hwnd);
+    }
+    if !skipped.is_empty() {
+        show_error((*state).hwnd, "部分项目未添加", &format!(
+            "以下文件或文件夹无法访问：\n{}", skipped.join("\n")));
+    }
+}
+
 unsafe fn schedule_hover_frame(state: *mut AppState) {
     for rect in (*state).ui.hover_dirty_rects() {
         InvalidateRect((*state).hwnd, &rect, 0);
@@ -554,6 +640,7 @@ unsafe fn open_item_dialog_window(
     if state.is_null() {
         return;
     }
+    cancel_pointer_window(state);
     KillTimer((*state).hwnd, PREVIEW_TIMER_ID);
     KillTimer((*state).hwnd, HOVER_TIMER_ID);
     (*state).hover_timer_running = false;
@@ -672,16 +759,18 @@ unsafe fn show_item_menu(state: *mut AppState, item_id: &str) {
         return;
     }
 
-    let open = wide("打开");
+    let selected = (*state).ui.selected_ids();
+    let multiple = selected.len() > 1;
+    let open = wide(if multiple { "打开选中项目" } else { "打开" });
     let reveal = wide("打开所在位置");
     let edit = wide("编辑");
-    let delete = wide("删除");
+    let delete = wide(if multiple { "删除选中项目" } else { "删除" });
     AppendMenuW(menu, MF_STRING, ID_ITEM_OPEN, open.as_ptr());
-    if item.kind != "url" {
+    if !multiple && item.kind != "url" {
         AppendMenuW(menu, MF_STRING, ID_ITEM_REVEAL, reveal.as_ptr());
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
-    AppendMenuW(menu, MF_STRING, ID_ITEM_EDIT, edit.as_ptr());
+    if !multiple { AppendMenuW(menu, MF_STRING, ID_ITEM_EDIT, edit.as_ptr()); }
     AppendMenuW(menu, MF_STRING, ID_ITEM_DELETE, delete.as_ptr());
 
     SetForegroundWindow(hwnd);
@@ -698,11 +787,13 @@ unsafe fn show_item_menu(state: *mut AppState, item_id: &str) {
     DestroyMenu(menu);
 
     match command as usize {
-        ID_ITEM_OPEN => open_item(hwnd, &(*state).app_data, &item.id),
+        ID_ITEM_OPEN => {
+            for id in &selected { open_item(hwnd, &(*state).app_data, id); }
+        }
         ID_ITEM_REVEAL => reveal_item(hwnd, &item),
         ID_ITEM_EDIT => open_edit_dialog_window(state, &item),
         ID_ITEM_DELETE => {
-            let _ = delete_item(state, &item.id, true);
+            let _ = delete_items(state, &selected, true);
         }
         _ => {}
     }
@@ -732,21 +823,16 @@ unsafe fn reveal_item(hwnd: HWND, item: &models::Item) {
     }
 }
 
-unsafe fn delete_item(state: *mut AppState, item_id: &str, confirm: bool) -> bool {
-    let Some(item) = (*state)
-        .app_data
-        .library
-        .items
-        .iter()
-        .find(|item| item.id == item_id)
-        .cloned()
-    else {
-        return false;
-    };
+unsafe fn delete_items(state: *mut AppState, item_ids: &[String], confirm: bool) -> bool {
+    let ids: HashSet<_> = item_ids.iter().map(String::as_str).collect();
+    let items: Vec<_> = (*state).app_data.library.items.iter()
+        .filter(|item| ids.contains(item.id.as_str())).collect();
+    if items.is_empty() { return false; }
     if confirm {
+        let label = if items.len() == 1 { format!("“{}”", items[0].name) }
+            else { format!("选中的 {} 个项目", items.len()) };
         let message = wide(&format!(
-            "确定要删除“{}”吗？\n\n只会从 Wind Desktop 移除，不会删除原始文件。",
-            item.name
+            "确定要删除{}吗？\n\n只会从 Wind Desktop 移除，不会删除原始文件。", label
         ));
         let title = wide("删除项目");
         let answer = MessageBoxW(
@@ -761,14 +847,15 @@ unsafe fn delete_item(state: *mut AppState, item_id: &str, confirm: bool) -> boo
     }
 
     let previous_library = (*state).app_data.library.clone();
-    (*state).app_data.library.items.retain(|item| item.id != item_id);
-    (*state).app_data.library.item_order.retain(|id| id != item_id);
+    desktop::save_positions(&mut (*state).app_data.library, (*state).ui.placements());
+    (*state).app_data.library.items.retain(|item| !ids.contains(item.id.as_str()));
+    (*state).app_data.library.item_order.retain(|id| !ids.contains(id.as_str()));
     if let Err(error) = (*state).app_data.save_library() {
         (*state).app_data.library = previous_library;
         show_error((*state).hwnd, "删除失败", &format!("无法保存项目数据：{error}"));
         return false;
     }
-    (*state).ui.remove_item(item_id);
+    for id in item_ids { (*state).ui.remove_item(id); }
     invalidate_window((*state).hwnd);
     true
 }
@@ -1019,11 +1106,12 @@ unsafe fn show_icon_source_menu(state: *mut AppState, anchor: RECT) {
 }
 
 fn new_item_id() -> String {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or_default();
-    format!("item-{nanos:x}-{}", std::process::id())
+    format!("item-{nanos:x}-{}-{:x}", std::process::id(), SEQUENCE.fetch_add(1, Ordering::Relaxed))
 }
 
 unsafe fn save_dialog_item(state: *mut AppState) -> bool {
@@ -1121,8 +1209,9 @@ unsafe fn save_dialog_item(state: *mut AppState) -> bool {
             (*state).app_data.library.item_order.push(item_id);
         }
     } else {
-        (*state).app_data.library.items.push(item);
-        (*state).app_data.library.item_order.push(item_id);
+        let category = item.category.clone();
+        let columns = (*state).ui.columns();
+        desktop::insert_items(&mut (*state).app_data.library, &category, vec![item], None, columns);
     }
     if let Err(error) = (*state).app_data.save_library() {
         (*state).app_data.library = previous_library;
@@ -1307,8 +1396,15 @@ unsafe extern "system" fn window_proc(
             }
             0
         }
+        WM_TIMER if wparam == POINTER_TIMER_ID => {
+            if !state.is_null() && (*state).ui.pointer_scroll_tick() {
+                invalidate_window(hwnd);
+            }
+            0
+        }
         WM_SIZE => {
             if !state.is_null() {
+                cancel_pointer_window(state);
                 (*state).scene_dirty = true;
                 (*state).ui.reset_hover();
                 sync_dialog_control_positions(state);
@@ -1338,13 +1434,22 @@ unsafe extern "system" fn window_proc(
                 }
                 match wparam as u16 {
                     VK_ESCAPE => {
-                        hide_window(hwnd);
+                        if (*state).ui.pointer_active() { cancel_pointer_window(state); }
+                        else { hide_window(hwnd); }
                     }
                     VK_RETURN => {
-                        let selected = (*state).ui.selected_item().map(str::to_owned);
-                        if let Some(item_id) = selected {
+                        let selected = (*state).ui.selected_ids();
+                        for item_id in selected {
                             open_item(hwnd, &(*state).app_data, &item_id);
                         }
+                    }
+                    VK_A if GetKeyState(VK_CONTROL as i32) < 0 => {
+                        (*state).ui.select_all();
+                        invalidate_canvas(state);
+                    }
+                    VK_DELETE => {
+                        let selected = (*state).ui.selected_ids();
+                        delete_items(state, &selected, true);
                     }
                     _ => {}
                 }
@@ -1361,6 +1466,9 @@ unsafe extern "system" fn window_proc(
                 let (x, y) = point_from_lparam(lparam);
                 if (*state).ui.add_dialog_active() {
                     if (*state).ui.add_dialog_mouse_move(x, y) { invalidate_window(hwnd); }
+                } else if (*state).ui.pointer_active() {
+                    (*state).ui.pointer_move(x, y);
+                    invalidate_canvas(state);
                 } else if (*state).ui.mouse_move(x, y) {
                     invalidate_sidebar(state);
                 }
@@ -1392,10 +1500,36 @@ unsafe extern "system" fn window_proc(
                     }
                     (*state).ui.prepare_add_dialog_icon(&(*state).app_data);
                     invalidate_window(hwnd);
-                } else if (*state).ui.click(x, y) {
-                    invalidate_window(hwnd);
+                } else {
+                    SetFocus(hwnd);
+                    if (*state).ui.pointer_down(x, y, wparam & 0x0008 != 0, wparam & 0x0004 != 0) {
+                        invalidate_window(hwnd);
+                    }
+                    if (*state).ui.pointer_active() {
+                        SetCapture(hwnd);
+                        SetTimer(hwnd, POINTER_TIMER_ID, POINTER_SCROLL_MS, None);
+                    }
                 }
             }
+            0
+        }
+        WM_LBUTTONUP => {
+            if !state.is_null() && (*state).ui.pointer_active() {
+                let (x, y) = point_from_lparam(lparam);
+                let placements = (*state).ui.pointer_up(x, y);
+                KillTimer(hwnd, POINTER_TIMER_ID);
+                ReleaseCapture();
+                if let Some(placements) = placements { save_desktop_placement(state, &placements); }
+                invalidate_window(hwnd);
+            }
+            0
+        }
+        WM_CANCELMODE | WM_CAPTURECHANGED => {
+            if !state.is_null() { cancel_pointer_window(state); }
+            0
+        }
+        WM_DROPFILES => {
+            import_dropped_files(state, wparam as HDROP);
             0
         }
         WM_LBUTTONDBLCLK => {
@@ -1403,6 +1537,7 @@ unsafe extern "system" fn window_proc(
                 if (*state).ui.add_dialog_active() {
                     return 0;
                 }
+                cancel_pointer_window(state);
                 let (x, y) = point_from_lparam(lparam);
                 if let Some(item_id) = (*state).ui.double_click(x, y) {
                     open_item(hwnd, &(*state).app_data, &item_id);
@@ -1428,8 +1563,9 @@ unsafe extern "system" fn window_proc(
                     return 0;
                 }
                 let (x, y) = point_from_lparam(lparam);
+                cancel_pointer_window(state);
                 if let Some(item_id) = (*state).ui.item_at(x, y) {
-                    (*state).ui.select_item(&item_id);
+                    if !(*state).ui.is_selected(&item_id) { (*state).ui.select_item(&item_id); }
                     invalidate_window(hwnd);
                     show_item_menu(state, &item_id);
                 } else {
@@ -1460,6 +1596,8 @@ unsafe extern "system" fn window_proc(
         }
         WM_DESTROY => {
             if !state.is_null() {
+                cancel_pointer_window(state);
+                DragAcceptFiles(hwnd, 0);
                 KillTimer(hwnd, PREVIEW_TIMER_ID);
                 KillTimer(hwnd, HOVER_TIMER_ID);
                 drop((*state).dialog_controls.take());
@@ -1625,6 +1763,7 @@ fn run() -> Result<(), String> {
             dialog_controls: None,
         };
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, &mut state as *mut AppState as isize);
+        DragAcceptFiles(hwnd, 1);
 
         state.tray_added = add_tray_icon(hwnd);
         state.hotkey_registered =
@@ -1668,6 +1807,12 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{colorref_from_hex, hex_from_colorref};
+
+    #[test]
+    fn batch_item_ids_are_unique_even_when_the_clock_has_low_resolution() {
+        let ids: std::collections::HashSet<_> = (0..1000).map(|_| super::new_item_id()).collect();
+        assert_eq!(ids.len(), 1000);
+    }
 
     #[test]
     fn colorref_round_trip_preserves_rgb() {
