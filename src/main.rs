@@ -60,16 +60,16 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
     IsIconic, IsWindowVisible,
     LoadCursorW, LoadIconW, MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW,
-    RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos,
+    RegisterWindowMessageW, SetActiveWindow, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
+    SetWindowPos,
     SetWindowTextW, SendMessageW, ShowWindow, TrackPopupMenu, TranslateMessage,
     CS_DBLCLKS,
     CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HTCAPTION, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
     HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDI_APPLICATION,
     MB_ICONERROR,
     MB_OK, MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE,
-    SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, TPM_NONOTIFY,
+    SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, TPM_NONOTIFY,
     TPM_RIGHTBUTTON, TPM_RETURNCMD,
-    HWND_NOTOPMOST, HWND_TOPMOST,
     WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY,
     WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HOTKEY,
     WM_KEYDOWN,
@@ -125,12 +125,10 @@ extern "system" {
 }
 
 // windows-sys 0.59 does not expose AttachThreadInput in either of the obvious
-// modules, and SwitchToThisWindow is undocumented, so bind both from user32
-// like ChooseColorW above.
+// modules, so bind it from user32 like ChooseColorW above.
 #[link(name = "user32")]
 extern "system" {
     fn AttachThreadInput(id_attach: u32, id_attach_to: u32, f_attach: i32) -> i32;
-    fn SwitchToThisWindow(hwnd: HWND, f_alt_tab: i32);
 }
 
 const TIMER_ID: usize = 1;
@@ -653,46 +651,39 @@ unsafe fn sync_pointer_hover(hwnd: HWND) {
     schedule_hover_frame(state);
 }
 
-/// Focus the window even when another process owns the foreground. The
-/// foreground lock rejects `SetForegroundWindow` from a background process, and
-/// that left the launcher visible but deaf: F11 and Esc did nothing until the
-/// user clicked it. Attaching to the foreground thread's input queue for the
-/// duration of the call is the documented way around the lock.
+/// Activate the window before doing synchronous painting. A global hotkey is
+/// delivered to this window, so try the documented foreground API first; only
+/// attach input queues as a fallback if Windows rejects that request.
 unsafe fn bring_to_foreground(hwnd: HWND) {
-    let foreground = GetForegroundWindow();
-    if foreground == hwnd {
-        SetFocus(hwnd);
-        return;
-    }
-    let foreground_thread = if foreground.is_null() {
-        0
-    } else {
-        GetWindowThreadProcessId(foreground, null_mut())
-    };
-    let current_thread = GetCurrentThreadId();
-    let attach = foreground_thread != 0 && foreground_thread != current_thread;
-    if attach {
-        AttachThreadInput(current_thread, foreground_thread, 1);
-    }
-
-    BringWindowToTop(hwnd);
-    // Lift the window above whatever currently owns the front, then drop the
-    // always-on-top flag again so it does not stay pinned.
-    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    SetForegroundWindow(hwnd);
     if GetForegroundWindow() != hwnd {
-        // Undocumented but reliable fallback: behaves like an Alt+Tab switch,
-        // which ignores the foreground lock entirely.
-        SwitchToThisWindow(hwnd, 1);
+        SetForegroundWindow(hwnd);
+    }
+    if GetForegroundWindow() != hwnd {
+        let foreground = GetForegroundWindow();
+        let foreground_thread = if foreground.is_null() {
+            0
+        } else {
+            GetWindowThreadProcessId(foreground, null_mut())
+        };
+        let current_thread = GetCurrentThreadId();
+        if foreground_thread != 0
+            && foreground_thread != current_thread
+            && AttachThreadInput(current_thread, foreground_thread, 1) != 0
+        {
+            BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd);
+            AttachThreadInput(current_thread, foreground_thread, 0);
+            // Retry after detaching so focus belongs to this window's own queue.
+            SetForegroundWindow(hwnd);
+        }
     }
 
-    if attach {
-        AttachThreadInput(current_thread, foreground_thread, 0);
+    // SetFocus alone does not make a background window the foreground window.
+    // Apply both only after Windows confirms activation.
+    if GetForegroundWindow() == hwnd {
+        SetActiveWindow(hwnd);
+        SetFocus(hwnd);
     }
-    // Focus last: detaching the input queue hands focus back to the previous
-    // thread, so this call has to come after the queues are separate again.
-    SetFocus(hwnd);
 }
 
 unsafe fn show_window(hwnd: HWND) {
@@ -715,11 +706,11 @@ unsafe fn show_window(hwnd: HWND) {
     // table and grid bounds are rebuilt inside paint, and a mouse message that
     // arrives before the first paint would be matched against stale data.
     InvalidateRect(hwnd, null(), 0);
-    // SW_SHOWNORMAL activates the window; plain SW_SHOW leaves it visible but
-    // unfocused, so keyboard input kept going to whatever was in front.
+    // Activate immediately after showing, before UpdateWindow can spend time
+    // rebuilding the scene and consume the foreground opportunity from Alt+Q.
     ShowWindow(hwnd, SW_SHOWNORMAL);
-    UpdateWindow(hwnd);
     bring_to_foreground(hwnd);
+    UpdateWindow(hwnd);
     sync_pointer_hover(hwnd);
 }
 
