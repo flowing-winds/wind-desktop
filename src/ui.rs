@@ -1,3 +1,4 @@
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -6,14 +7,20 @@ use std::time::{Duration, Instant};
 
 use chrono::Local;
 use windows_sys::Win32::Foundation::RECT;
+use windows_sys::Win32::Graphics::Gdi::{
+    CreateFontW, CreateRectRgn, DeleteObject, DrawTextW, GetClipRgn, IntersectClipRect, SelectClipRgn,
+    SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
+    DEFAULT_PITCH, DT_BOTTOM, DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE,
+    DT_VCENTER, FF_DONTCARE, HDC, HFONT, HGDIOBJ, OUT_TT_PRECIS,
+};
 use windows_sys::Win32::Graphics::GdiPlus::{
     GdipAddPathArc, GdipAddPathRectangleI, GdipClosePathFigure, GdipCreateBitmapFromFile, GdipCreateFont,
     GdipCreateFontFamilyFromName, GdipCreateFromHDC, GdipCreateLineBrushFromRectI, GdipCreatePath,
     GdipCreatePen1, GdipCreateSolidFill, GdipCreateStringFormat, GdipDeleteBrush, GdipDeleteFont,
     GdipDeleteFontFamily, GdipDeleteGraphics, GdipDeletePath, GdipDeletePen,
     GdipDeleteStringFormat, GdipDisposeImage, GdipDrawImageRectRectI, GdipDrawLine, GdipDrawPath,
-    GdipDrawString, GdipFillPath, GdipFillRectangleI, GdipGetImageHeight, GdipGetImageWidth,
-    GdipCreateBitmapFromScan0, GdipGetImageGraphicsContext, GdipDrawImageRectI,
+    GdipDrawString, GdipFillPath, GdipFillRectangleI, GdipGetDC, GdipGetImageHeight, GdipGetImageWidth,
+    GdipCreateBitmapFromScan0, GdipGetImageGraphicsContext, GdipDrawImageRectI, GdipReleaseDC,
     GdipRestoreGraphics, GdipSaveGraphics, GdipSetClipPath, GdipSetClipRectI, GdipSetCompositingQuality, GdipSetInterpolationMode,
     GdipSetPixelOffsetMode, GdipSetSmoothingMode, GdipSetPenDashStyle, GdipSetStringFormatAlign,
     GdipSetStringFormatFlags, GdipSetStringFormatLineAlign, GdipSetStringFormatTrimming,
@@ -22,9 +29,9 @@ use windows_sys::Win32::Graphics::GdiPlus::{
     GpSolidFill, GpStringFormat, Rect as GpRect, RectF, CombineModeReplace, CombineModeIntersect,
     CompositingQualityHighQuality, DashStyleDash, FillModeWinding, FontStyleBold, FontStyleRegular,
     InterpolationModeHighQualityBicubic, LinearGradientModeForwardDiagonal,
-    MatrixOrderAppend, PixelOffsetModeHighQuality, SmoothingModeAntiAlias, StringAlignmentCenter,
-    StringAlignmentNear, StringFormatFlagsNoWrap, StringTrimmingEllipsisCharacter,
-    TextRenderingHintClearTypeGridFit, UnitPixel, WrapModeClamp,
+    MatrixOrderAppend, PixelOffsetModeNone, SmoothingModeAntiAlias, StringAlignmentCenter,
+    StringAlignmentFar, StringAlignmentNear, StringFormatFlagsNoWrap, StringTrimmingEllipsisCharacter,
+    TextRenderingHintAntiAliasGridFit, TextRenderingHintClearTypeGridFit, UnitPixel, WrapModeClamp,
 };
 
 use crate::desktop::{self, Placement};
@@ -685,7 +692,7 @@ impl LauncherUi {
         unsafe {
             GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
             GdipSetTextRenderingHint(graphics, TextRenderingHintClearTypeGridFit);
-            GdipSetPixelOffsetMode(graphics, PixelOffsetModeHighQuality);
+            GdipSetPixelOffsetMode(graphics, PixelOffsetModeNone);
             GdipSetCompositingQuality(graphics, CompositingQualityHighQuality);
             GdipSetInterpolationMode(graphics, InterpolationModeHighQualityBicubic);
         }
@@ -713,12 +720,13 @@ impl LauncherUi {
         unsafe {
             GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
             GdipSetTextRenderingHint(graphics, TextRenderingHintClearTypeGridFit);
-            GdipSetPixelOffsetMode(graphics, PixelOffsetModeHighQuality);
+            GdipSetPixelOffsetMode(graphics, PixelOffsetModeNone);
             GdipSetCompositingQuality(graphics, CompositingQualityHighQuality);
             GdipSetInterpolationMode(graphics, InterpolationModeHighQualityBicubic);
             GdipSetClipRectI(graphics, dirty.left, dirty.top, dirty.right - dirty.left,
                 dirty.bottom - dirty.top, CombineModeReplace);
         }
+        let saved_clip = push_text_clip(dirty);
         if self.settings_panel.is_some() {
             self.paint_settings_panel(graphics, client);
         } else if self.category_dialog.is_some() {
@@ -733,6 +741,7 @@ impl LauncherUi {
             // can reveal and dismiss without rebuilding the launcher.
             self.paint_sidebar(graphics, client, app_data);
         }
+        pop_text_clip(saved_clip);
         unsafe { GdipDeleteGraphics(graphics); }
     }
 
@@ -1094,6 +1103,7 @@ impl LauncherUi {
             GdipSaveGraphics(graphics, &mut grid_state);
             GdipSetClipRectI(graphics, usable_left, grid_top, usable_width, viewport_height, CombineModeIntersect);
         }
+        let grid_text_clip = push_text_clip(viewport);
 
         let by_id: HashMap<_, _> = items.iter().map(|item| (item.id.as_str(), *item)).collect();
         if matches!(self.pointer, Some(PointerGesture::Item { preview: Some(_), .. })) {
@@ -1240,6 +1250,7 @@ impl LauncherUi {
                 argb(99,102,241,220), self.dpi as f32 / 96.0);
         }
         unsafe { GdipRestoreGraphics(graphics, grid_state); }
+        pop_text_clip(grid_text_clip);
 
         if self.max_scroll > 0 {
             let track_top = grid_top + self.px(8);
@@ -3051,9 +3062,96 @@ fn draw_text_cached(graphics: *mut GpGraphics, face_wide: &[u16], size: i32, bol
     }
 }
 
+thread_local! {
+    // GDI keeps the font hinting that GDI+ drops, so opaque text is drawn with
+    // DrawTextW and only translucent or transformed text stays on GDI+.
+    static TEXT_FONTS: RefCell<HashMap<(Vec<u16>, i32, bool), HFONT>> = RefCell::new(HashMap::new());
+    static TEXT_CLIP: Cell<Option<RECT>> = Cell::new(None);
+}
+
+/// GDI text is clipped by hand because GDI+ clip state is not guaranteed to
+/// reach the device context. Nested regions intersect with the outer one.
+fn push_text_clip(clip: RECT) -> Option<RECT> {
+    let saved = TEXT_CLIP.with(|cell| cell.get());
+    let next = match saved {
+        Some(current) => intersect_rect(current, clip)
+            .unwrap_or(RECT { left: 0, top: 0, right: 0, bottom: 0 }),
+        None => clip,
+    };
+    TEXT_CLIP.with(|cell| cell.set(Some(next)));
+    saved
+}
+
+fn pop_text_clip(saved: Option<RECT>) {
+    TEXT_CLIP.with(|cell| cell.set(saved));
+}
+
+fn text_font(face: &[u16], size: i32, bold: bool) -> HFONT {
+    TEXT_FONTS.with(|fonts| {
+        let key = (face.to_vec(), size, bold);
+        if let Some(font) = fonts.borrow().get(&key).copied() { return font; }
+        let weight = if bold { 700 } else { 400 };
+        let font = unsafe {
+            CreateFontW(-size.max(1), 0, 0, 0, weight, 0, 0, 0,
+                DEFAULT_CHARSET as u32, OUT_TT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32,
+                CLEARTYPE_QUALITY as u32, (DEFAULT_PITCH as u32) | (FF_DONTCARE as u32), face.as_ptr())
+        };
+        fonts.borrow_mut().insert(key, font);
+        font
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_text_gdi(graphics: *mut GpGraphics, face: &[u16], size: i32, bold: bool, text: &str,
+    rect: RectF, color: u32, align: i32, line_align: i32, ellipsis: bool) -> bool {
+    let font = text_font(face, size, bold);
+    if font.is_null() { return false; }
+    let mut hdc: HDC = null_mut();
+    if GdipGetDC(graphics, &mut hdc) != 0 || hdc.is_null() { return false; }
+    let clip = TEXT_CLIP.with(|cell| cell.get());
+    let saved_region = CreateRectRgn(0, 0, 0, 0);
+    let had_region = !saved_region.is_null() && GetClipRgn(hdc, saved_region) == 1;
+    let previous = SelectObject(hdc, font as HGDIOBJ);
+    SetBkMode(hdc, windows_sys::Win32::Graphics::Gdi::TRANSPARENT);
+    SetTextColor(hdc, ((color & 0xff) << 16) | (color & 0xff00) | ((color >> 16) & 0xff));
+    let mut area = RECT { left: rect.X.round() as i32, top: rect.Y.round() as i32,
+        right: (rect.X + rect.Width).round() as i32, bottom: (rect.Y + rect.Height).round() as i32 };
+    if let Some(clip) = clip {
+        IntersectClipRect(hdc, clip.left, clip.top, clip.right, clip.bottom);
+    }
+    let mut flags: u32 = DT_SINGLELINE | DT_NOPREFIX;
+    if align == StringAlignmentCenter { flags |= DT_CENTER; }
+    else if align == StringAlignmentFar { flags |= DT_RIGHT; }
+    if line_align == StringAlignmentCenter { flags |= DT_VCENTER; }
+    else if line_align == StringAlignmentFar { flags |= DT_BOTTOM; }
+    if ellipsis { flags |= DT_END_ELLIPSIS; }
+    let buffer: Vec<u16> = text.encode_utf16().collect();
+    DrawTextW(hdc, buffer.as_ptr(), buffer.len() as i32, &mut area, flags);
+    // Hand the device context back exactly as GDI+ left it.
+    if had_region { SelectClipRgn(hdc, saved_region); }
+    else { SelectClipRgn(hdc, null_mut()); }
+    if !saved_region.is_null() { DeleteObject(saved_region as HGDIOBJ); }
+    SelectObject(hdc, previous);
+    GdipReleaseDC(graphics, hdc);
+    true
+}
+
 #[allow(clippy::too_many_arguments)]
 unsafe fn draw_text_face(graphics: *mut GpGraphics, face_wide: &[u16], size: i32, bold: bool, text: &str,
     rect: RectF, color: u32, align: i32, line_align: i32, ellipsis: bool) {
+    if color >> 24 == 255
+        && draw_text_gdi(graphics, face_wide, size, bold, text, rect, color, align, line_align, ellipsis) {
+        return;
+    }
+    draw_text_plus(graphics, face_wide, size, bold, text, rect, color, align, line_align, ellipsis);
+}
+
+/// GDI+ fallback for translucent text and for text drawn inside a world
+/// transform, where native GDI output cannot follow.
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_text_plus(graphics: *mut GpGraphics, face_wide: &[u16], size: i32, bold: bool, text: &str,
+    rect: RectF, color: u32, align: i32, line_align: i32, ellipsis: bool) {
+    GdipSetTextRenderingHint(graphics, TextRenderingHintAntiAliasGridFit);
     let mut family: *mut GpFontFamily = null_mut();
     if GdipCreateFontFamilyFromName(face_wide.as_ptr(), null_mut(), &mut family) != 0 || family.is_null() { return; }
     let mut font: *mut GpFont = null_mut();
@@ -3289,7 +3387,8 @@ fn draw_item_letter_opacity(graphics: *mut GpGraphics, face: &[u16], rect: RECT,
     let size = (((rect.right - rect.left).min(rect.bottom - rect.top)) as f32 * factor)
         .round()
         .max(scale_px(10, dpi) as f32) as i32;
-    draw_text_cached(
+    // Drawn inside the tile's world transform, which native GDI cannot follow.
+    unsafe { draw_text_plus(
         graphics,
         face,
         size,
@@ -3305,7 +3404,7 @@ fn draw_item_letter_opacity(graphics: *mut GpGraphics, face: &[u16], rect: RECT,
         StringAlignmentCenter,
         StringAlignmentCenter,
         false,
-    );
+    ) };
 }
 
 fn item_tile_color(item: &Item) -> u32 {

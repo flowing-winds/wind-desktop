@@ -517,6 +517,7 @@ impl LauncherUi {
         unsafe { GdipSaveGraphics(graphics,&mut state);
             GdipSetClipRectI(graphics,layout.viewport.left,layout.viewport.top,layout.viewport.right-layout.viewport.left,
                 (layout.viewport.bottom-layout.viewport.top).max(1),CombineModeIntersect); }
+        let saved_text_clip = push_text_clip(layout.viewport);
         let heading = RECT { top: layout.viewport.top-p.scroll, bottom: layout.viewport.top+self.px(30)-p.scroll, ..layout.viewport };
         text(["外观与快捷键","时钟","图标与名称","数据管理"][p.page],heading,20,true,fg,StringAlignmentNear);
         text(["主题、背景、侧栏和热键。","调整时钟的显示效果。","调整图标布局和名称。","导入、导出与恢复设置。"][p.page],
@@ -578,6 +579,7 @@ impl LauncherUi {
             }
         }
         unsafe { GdipRestoreGraphics(graphics,state); }
+        pop_text_clip(saved_text_clip);
         if max > 0 {
             let height = (layout.viewport.bottom-layout.viewport.top).max(1);
             let thumb = (height*height/(height+max)).max(self.px(24)).min(height);
