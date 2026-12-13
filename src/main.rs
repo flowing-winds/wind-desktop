@@ -67,8 +67,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDI_APPLICATION,
     MB_ICONERROR,
     MB_OK, MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE,
-    SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, TPM_NONOTIFY,
+    SW_SHOWNORMAL, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, TPM_NONOTIFY,
     TPM_RIGHTBUTTON, TPM_RETURNCMD,
+    HWND_TOP,
     WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY,
     WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HOTKEY,
     WM_KEYDOWN,
@@ -167,6 +168,7 @@ const TASKBAR_CREATED_MESSAGE: &str = "TaskbarCreated";
 const WM_APP: u32 = 0x8000;
 const WM_TRAYICON: u32 = WM_APP + 1;
 const WM_SHOW_INSTANCE: u32 = WM_APP + 2;
+const WM_ACTIVATE_MESSAGE: u32 = 0x0006;
 const ID_TRAY_TOGGLE: usize = 1001;
 const ID_TRAY_EXIT: usize = 1002;
 const ID_SETTINGS: usize = 1003;
@@ -654,31 +656,38 @@ unsafe fn sync_pointer_hover(hwnd: HWND) {
 /// delivered to this window, so try the documented foreground API first; only
 /// attach input queues as a fallback if Windows rejects that request.
 unsafe fn bring_to_foreground(hwnd: HWND) {
-    if GetForegroundWindow() != hwnd {
-        SetForegroundWindow(hwnd);
-    }
-    if GetForegroundWindow() != hwnd {
-        let foreground = GetForegroundWindow();
-        let foreground_thread = if foreground.is_null() {
-            0
-        } else {
-            GetWindowThreadProcessId(foreground, null_mut())
-        };
-        let current_thread = GetCurrentThreadId();
-        if foreground_thread != 0
-            && foreground_thread != current_thread
-            && AttachThreadInput(current_thread, foreground_thread, 1) != 0
-        {
-            BringWindowToTop(hwnd);
-            SetForegroundWindow(hwnd);
-            AttachThreadInput(current_thread, foreground_thread, 0);
-            // Retry after detaching so focus belongs to this window's own queue.
-            SetForegroundWindow(hwnd);
-        }
+    // Do this on every show. Immediately after SW_HIDE, Windows can briefly
+    // report the hidden launcher as the foreground window; a conditional call
+    // would then skip activation on every other wake-up.
+    SetWindowPos(
+        hwnd, HWND_TOP, 0, 0, 0, 0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+    );
+
+    let foreground = GetForegroundWindow();
+    let foreground_thread = if foreground.is_null() {
+        0
+    } else {
+        GetWindowThreadProcessId(foreground, null_mut())
+    };
+    let current_thread = GetCurrentThreadId();
+    let attached = foreground_thread != 0
+        && foreground_thread != current_thread
+        && AttachThreadInput(current_thread, foreground_thread, 1) != 0;
+
+    BringWindowToTop(hwnd);
+    SetForegroundWindow(hwnd);
+    // With the queues attached this also works when the foreground lock would
+    // otherwise reject the activation.
+    SetActiveWindow(hwnd);
+    SetFocus(hwnd);
+
+    if attached {
+        AttachThreadInput(current_thread, foreground_thread, 0);
     }
 
-    // SetFocus alone does not make a background window the foreground window.
-    // Apply both only after Windows confirms activation.
+    // Retry after detaching so the launcher keeps focus on its own queue.
+    SetForegroundWindow(hwnd);
     if GetForegroundWindow() == hwnd {
         SetActiveWindow(hwnd);
         SetFocus(hwnd);
@@ -1902,6 +1911,21 @@ unsafe extern "system" fn window_proc(
     }
 
     match message {
+        WM_ACTIVATE_MESSAGE => {
+            let result = DefWindowProcW(hwnd, message, wparam, lparam);
+            // A hidden tool window can be shown while Windows is still
+            // completing the previous activation change. Reapply focus after
+            // DefWindowProc has accepted the activation so keyboard shortcuts
+            // do not depend on a later mouse click.
+            if !state.is_null()
+                && (wparam & 0xFFFF) != 0
+                && IsWindowVisible(hwnd) != 0
+            {
+                SetActiveWindow(hwnd);
+                SetFocus(hwnd);
+            }
+            result
+        }
         WM_PAINT => {
             let mut paint: PAINTSTRUCT = zeroed();
             let hdc = BeginPaint(hwnd, &mut paint);
