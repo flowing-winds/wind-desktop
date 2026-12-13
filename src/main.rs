@@ -59,7 +59,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsWindowVisible,
     LoadCursorW, LoadIconW, MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW,
     RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos,
-    SetWindowTextW, SendMessageW, ShowWindow, TrackPopupMenu, TranslateMessage, CS_DBLCLKS,
+    SetWindowTextW, SendMessageW, ShowWindow, TrackPopupMenu, TranslateMessage, UpdateWindow,
+    CS_DBLCLKS,
     CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HTCAPTION, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
     HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDI_APPLICATION,
     MB_ICONERROR,
@@ -612,6 +613,30 @@ unsafe fn toggle_window_mode(hwnd: HWND) {
     invalidate_window(hwnd);
 }
 
+/// Push the current pointer position through the hit tables right after the
+/// window appears. Windows only sends WM_MOUSEMOVE when the pointer actually
+/// moves, so a freshly shown window would otherwise keep stale hover state and
+/// ignore the sidebar hot zone until the user jiggles the mouse.
+unsafe fn sync_pointer_hover(hwnd: HWND) {
+    let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState;
+    if state.is_null() {
+        return;
+    }
+    if (*state).ui.settings_active()
+        || (*state).ui.category_dialog_active()
+        || (*state).ui.modal_active()
+        || (*state).ui.pointer_active()
+    {
+        return;
+    }
+    let mut point: POINT = zeroed();
+    if GetCursorPos(&mut point) == 0 || ScreenToClient(hwnd, &mut point) == 0 {
+        return;
+    }
+    (*state).ui.mouse_move(point.x, point.y);
+    schedule_hover_frame(state);
+}
+
 unsafe fn show_window(hwnd: HWND) {
     let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState;
     if !state.is_null() {
@@ -628,9 +653,15 @@ unsafe fn show_window(hwnd: HWND) {
             apply_monitor_rect(hwnd, windowed_rect(rect, (*state).ui.dpi()));
         }
     }
+    // Mark the whole client area dirty and paint synchronously: the card hit
+    // table and grid bounds are rebuilt inside paint, and a mouse message that
+    // arrives before the first paint would be matched against stale data.
+    InvalidateRect(hwnd, null(), 0);
     ShowWindow(hwnd, SW_SHOW);
+    UpdateWindow(hwnd);
     SetForegroundWindow(hwnd);
     SetFocus(hwnd);
+    sync_pointer_hover(hwnd);
 }
 
 unsafe fn hide_window(hwnd: HWND) {
