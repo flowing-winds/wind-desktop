@@ -34,13 +34,13 @@ use windows_sys::Win32::System::Com::{
     CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentThreadId};
 use windows_sys::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetCapture, GetKeyState, RegisterHotKey, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent,
-    UnregisterHotKey, TRACKMOUSEEVENT, TME_LEAVE,
+    AttachThreadInput, GetCapture, GetKeyState, RegisterHotKey, ReleaseCapture, SetCapture, SetFocus,
+    TrackMouseEvent, UnregisterHotKey, TRACKMOUSEEVENT, TME_LEAVE,
     MOD_NOREPEAT, VK_A, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_F11, VK_RETURN,
 };
 use windows_sys::Win32::UI::Controls::Dialogs::{
@@ -55,7 +55,8 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
-    DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect, GetCursorPos, GetMessageW, KillTimer,
+    DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect, GetCursorPos,
+    GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, KillTimer,
     GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsWindowVisible,
     LoadCursorW, LoadIconW, MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW,
     RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos,
@@ -64,7 +65,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HTCAPTION, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
     HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDI_APPLICATION,
     MB_ICONERROR,
-    MB_OK, MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW,
+    MB_OK, MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE,
     SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, TPM_NONOTIFY, TPM_RIGHTBUTTON, TPM_RETURNCMD,
     WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY,
     WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HOTKEY,
@@ -637,6 +638,33 @@ unsafe fn sync_pointer_hover(hwnd: HWND) {
     schedule_hover_frame(state);
 }
 
+/// Focus the window even when another process owns the foreground. The
+/// foreground lock rejects `SetForegroundWindow` from a background process, and
+/// that left the launcher visible but deaf: F11 and Esc did nothing until the
+/// user clicked it. Attaching to the foreground thread's input queue for the
+/// duration of the call is the documented way around the lock.
+unsafe fn bring_to_foreground(hwnd: HWND) {
+    let foreground = GetForegroundWindow();
+    if foreground == hwnd {
+        SetFocus(hwnd);
+        return;
+    }
+    let foreground_thread = if foreground.is_null() {
+        0
+    } else {
+        GetWindowThreadProcessId(foreground, null_mut())
+    };
+    let current_thread = GetCurrentThreadId();
+    let attached = foreground_thread != 0
+        && foreground_thread != current_thread
+        && AttachThreadInput(current_thread, foreground_thread, 1) != 0;
+    SetForegroundWindow(hwnd);
+    SetFocus(hwnd);
+    if attached {
+        AttachThreadInput(current_thread, foreground_thread, 0);
+    }
+}
+
 unsafe fn show_window(hwnd: HWND) {
     let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState;
     if !state.is_null() {
@@ -657,10 +685,11 @@ unsafe fn show_window(hwnd: HWND) {
     // table and grid bounds are rebuilt inside paint, and a mouse message that
     // arrives before the first paint would be matched against stale data.
     InvalidateRect(hwnd, null(), 0);
-    ShowWindow(hwnd, SW_SHOW);
+    // SW_SHOWNORMAL activates the window; plain SW_SHOW leaves it visible but
+    // unfocused, so keyboard input kept going to whatever was in front.
+    ShowWindow(hwnd, SW_SHOWNORMAL);
     UpdateWindow(hwnd);
-    SetForegroundWindow(hwnd);
-    SetFocus(hwnd);
+    bring_to_foreground(hwnd);
     sync_pointer_hover(hwnd);
 }
 
