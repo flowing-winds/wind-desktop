@@ -132,6 +132,46 @@ pub fn insert_items(
     ids
 }
 
+// Fill target holes in source display order. Freeze both layouts before changing
+// categories so legacy items in the source do not slide into the vacated cells.
+pub fn transfer_items(
+    library: &mut Library, source: &str, target: &str, selected: &HashSet<String>, columns: u32,
+) -> Result<Vec<String>, String> {
+    if !library.categories.iter().any(|category| category.id == source) {
+        return Err("来源分组已不存在。".to_string());
+    }
+    if !library.categories.iter().any(|category| category.id == target) {
+        return Err("接收项目的分组已不存在。".to_string());
+    }
+    if source == target || selected.is_empty() { return Ok(Vec::new()); }
+    let columns = columns.max(1);
+    let original = arrange(&ordered_items(library, source), columns);
+    let moving: Vec<_> = original.iter().filter(|entry| selected.contains(&entry.item_id))
+        .map(|entry| entry.item_id.clone()).collect();
+    if moving.len() != selected.len() {
+        return Err("部分项目已不在来源分组，请重新选择。".to_string());
+    }
+    let existing = arrange(&ordered_items(library, target), columns);
+    let mut occupied: HashSet<_> = existing.iter()
+        .map(|entry| (entry.position.row, entry.position.column)).collect();
+    let mut positions: std::collections::HashMap<_, _> = original.into_iter().chain(existing)
+        .map(|entry| (entry.item_id, entry.position)).collect();
+    let mut next = 0;
+    for id in &moving {
+        let position = loop {
+            let position = position_at(next, columns);
+            next += 1;
+            if occupied.insert((position.row, position.column)) { break position; }
+        };
+        positions.insert(id.clone(), position);
+    }
+    for item in &mut library.items {
+        if let Some(position) = positions.get(&item.id) { item.grid_position = Some(*position); }
+        if selected.contains(&item.id) { item.category = target.to_string(); }
+    }
+    Ok(moving)
+}
+
 pub fn save_positions(library: &mut Library, placements: &[Placement]) {
     let positions: std::collections::HashMap<_, _> = placements.iter()
         .map(|entry| (entry.item_id.as_str(), entry.position)).collect();
@@ -263,6 +303,75 @@ mod tests {
         assert_eq!(index_of(&arranged, "a"), 5);
         assert_eq!(index_of(&arranged, "b"), 6);
         assert_eq!(library.items[2].path, "C:\\桌面\\file.txt");
+    }
+
+    fn transfer_library() -> Library {
+        let mut library = Library::default();
+        library.categories.extend([crate::models::Category { id: "work".into(), ..Default::default() },
+            crate::models::Category { id: "other".into(), ..Default::default() }]);
+        for (id, category, index) in [("a", "General", Some(8)), ("b", "General", Some(1)),
+            ("legacy", "General", None), ("saved", "work", Some(3)),
+            ("target-legacy", "work", None), ("unrelated", "other", Some(2))] {
+            let mut item = Item { id: id.into(), name: id.into(), category: category.into(),
+                path: format!("C:\\资料\\{id}.lnk"), icon_url: Some("icons/custom.png".into()),
+                grid_position: index.map(|index| position_at(index, 4)), ..Item::default() };
+            item.extra.insert("future".into(), serde_json::json!({"id": id}));
+            library.items.push(item);
+            library.item_order.push(id.into());
+        }
+        library
+    }
+
+    #[test]
+    fn transfer_fills_holes_in_display_order_and_preserves_data_after_reload() {
+        let mut library = transfer_library();
+        let before = library.clone();
+        let selected = HashSet::from(["a".into(), "b".into()]);
+        assert_eq!(transfer_items(&mut library, "General", "work", &selected, 4).unwrap(), ["b", "a"]);
+        assert_eq!(library.item_order, before.item_order);
+        for (id, category, index) in [("a", "work", 2), ("b", "work", 1), ("legacy", "General", 0),
+            ("saved", "work", 3), ("target-legacy", "work", 0), ("unrelated", "other", 2)] {
+            let item = library.items.iter().find(|item| item.id == id).unwrap();
+            let mut expected = before.items.iter().find(|item| item.id == id).unwrap().clone();
+            expected.category = category.into();
+            expected.grid_position = Some(position_at(index, 4));
+            assert_eq!(serde_json::to_value(item).unwrap(), serde_json::to_value(expected).unwrap());
+        }
+        let mut reloaded: Library = serde_json::from_value(serde_json::to_value(&library).unwrap()).unwrap();
+        reloaded.normalize();
+        assert_eq!(serde_json::to_value(reloaded).unwrap(), serde_json::to_value(library).unwrap());
+    }
+
+    #[test]
+    fn single_transfer_to_empty_group_keeps_legacy_source_holes_and_accepts_general() {
+        let mut library = transfer_library();
+        library.categories.push(crate::models::Category { id: "empty".into(), ..Default::default() });
+        library.items.push(Item { id: "legacy-2".into(), ..Item::default() });
+        library.item_order.push("legacy-2".into());
+        let selected = HashSet::from(["legacy".into()]);
+        assert_eq!(transfer_items(&mut library, "General", "empty", &selected, 4).unwrap(), ["legacy"]);
+        let source = arrange(&ordered_items(&library, "General"), 4);
+        assert_eq!(source.iter().find(|entry| entry.item_id == "legacy-2").unwrap().position, position_at(2, 4));
+        let moved = library.items.iter().find(|item| item.id == "legacy").unwrap();
+        assert_eq!(moved.grid_position, Some(position_at(0, 4)));
+        assert_eq!(transfer_items(&mut library, "empty", "General", &selected, 0).unwrap(), ["legacy"]);
+        assert_eq!(library.items.iter().find(|item| item.id == "legacy").unwrap().category, "General");
+    }
+
+    #[test]
+    fn invalid_and_same_group_transfers_leave_the_entire_library_unchanged() {
+        let mut library = transfer_library();
+        let before = serde_json::to_value(&library).unwrap();
+        for (source, target, ids) in [("missing", "work", vec!["a"]),
+            ("General", "missing", vec!["a"]), ("General", "work", vec!["a", "unrelated"]),
+            ("General", "work", vec!["a", "missing"])] {
+            let selected = ids.into_iter().map(String::from).collect();
+            assert!(transfer_items(&mut library, source, target, &selected, 4).is_err());
+            assert_eq!(serde_json::to_value(&library).unwrap(), before);
+        }
+        assert!(transfer_items(&mut library, "General", "General", &HashSet::from(["a".into()]), 4).unwrap().is_empty());
+        assert!(transfer_items(&mut library, "General", "work", &HashSet::new(), 4).unwrap().is_empty());
+        assert_eq!(serde_json::to_value(library).unwrap(), before);
     }
 
     #[test]

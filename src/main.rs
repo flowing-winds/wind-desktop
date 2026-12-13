@@ -611,6 +611,17 @@ unsafe fn save_desktop_placement(state: *mut AppState, placements: &[desktop::Pl
     }
 }
 
+unsafe fn save_category_transfer(state: *mut AppState, source: &str, target: &str, ids: &[String]) {
+    let columns = (*state).ui.columns();
+    match (*state).app_data.transfer_items(source, target, ids, columns) {
+        Ok(moved) => {
+            for id in &moved { (*state).ui.remove_item(id); }
+            (*state).ui.restore_positions(&(*state).app_data.library);
+        }
+        Err(error) => show_error((*state).hwnd, "移动失败", &format!("无法移动项目到分组：{error}")),
+    }
+}
+
 struct DroppedFiles(HDROP);
 
 impl Drop for DroppedFiles {
@@ -1677,6 +1688,7 @@ unsafe extern "system" fn window_proc(
                 } else if (*state).ui.pointer_active() {
                     (*state).ui.pointer_move(x, y);
                     invalidate_canvas(state);
+                    invalidate_sidebar(state);
                 } else if (*state).ui.mouse_move(x, y) {
                     invalidate_sidebar(state);
                 }
@@ -1747,10 +1759,15 @@ unsafe extern "system" fn window_proc(
         WM_LBUTTONUP => {
             if !state.is_null() && (*state).ui.pointer_active() {
                 let (x, y) = point_from_lparam(lparam);
-                let placements = (*state).ui.pointer_up(x, y);
+                let drop = (*state).ui.pointer_up(x, y);
                 KillTimer(hwnd, POINTER_TIMER_ID);
                 ReleaseCapture();
-                if let Some(placements) = placements { save_desktop_placement(state, &placements); }
+                match drop {
+                    Some(ui::PointerDrop::Positions(placements)) => save_desktop_placement(state, &placements),
+                    Some(ui::PointerDrop::Category { source, target, item_ids }) =>
+                        save_category_transfer(state, &source, &target, &item_ids),
+                    None => {}
+                }
                 invalidate_window(hwnd);
                 schedule_hover_frame(state);
             }

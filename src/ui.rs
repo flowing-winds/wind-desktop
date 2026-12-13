@@ -228,6 +228,12 @@ impl PointerGesture {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum PointerDrop {
+    Positions(Vec<Placement>),
+    Category { source: String, target: String, item_ids: Vec<String> },
+}
+
 const ADD_DIALOG_COLORS: [&str; 12] = [
     "#ef4444", "#f97316", "#f59e0b", "#84cc16", "#10b981", "#06b6d4",
     "#3b82f6", "#6366f1", "#8b5cf6", "#d946ef", "#ec4899", "#64748b",
@@ -767,7 +773,8 @@ impl LauncherUi {
         self.category_hits.clear();
         self.sidebar_add_rect = None;
         let sidebar_width = self.px(SIDEBAR_WIDTH);
-        let offset = self.sidebar_offset(Instant::now());
+        let now = Instant::now();
+        let offset = self.sidebar_offset(now);
         if sidebar_width + offset <= 0 { return; }
         let button_size = self.px(SIDEBAR_BUTTON);
         let margin = self.px(SIDEBAR_MARGIN);
@@ -785,13 +792,24 @@ impl LauncherUi {
         let visible_count = ((available + gap) / (button_size + gap)).max(0) as usize;
         self.sidebar_capacity = visible_count;
         self.sidebar_scroll = self.sidebar_scroll.min(app_data.library.categories.len().saturating_sub(visible_count));
+        let drag_cursor = self.item_drag_cursor();
         for (index, category) in app_data.library.categories.iter().skip(self.sidebar_scroll).take(visible_count).enumerate() {
             let top = top_base + index as i32 * (button_size + gap);
             let hit_rect = RECT { left: margin, top, right: margin + button_size, bottom: top + button_size };
             let rect = RECT { left: hit_rect.left + offset, right: hit_rect.right + offset, ..hit_rect };
             let selected = category.id == self.current_category;
-            let hovered = self.hovered_category.as_deref() == Some(category.id.as_str());
-            if selected {
+            // Calculate from this frame's rectangles so a stationary pointer
+            // follows the sidebar slide and wheel scrolling while dragging.
+            let hovered = if let Some((x, y)) = drag_cursor {
+                self.sidebar_visible && self.sidebar_contains_at(x, y, now)
+                    && point_in_rect(x-offset, y, hit_rect)
+            } else { self.hovered_category.as_deref() == Some(category.id.as_str()) };
+            let drop_target = drag_cursor.is_some() && hovered && !selected;
+            if drop_target {
+                fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, self.px(20), argb(79,70,229,240));
+                stroke_round_rect(graphics, rect.left+1, rect.top+1, rect.right-1, rect.bottom-1, self.px(20),
+                    argb(199,210,254,255), 2.0*line_width);
+            } else if selected {
                 fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, self.px(20), argb(14, 165, 233, 255));
             } else if hovered {
                 fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, self.px(20), argb(255, 255, 255, 24));
@@ -803,6 +821,17 @@ impl LauncherUi {
                     Width: (rect.right - rect.left) as f32 - self.px(8) as f32, Height: self.px(25) as f32 },
                 if selected || hovered { argb(255,255,255,255) } else { argb(226,232,240,255) },
                 StringAlignmentCenter, StringAlignmentCenter, true);
+            if drop_target {
+                let badge = RECT { left: rect.right-self.px(34), top: rect.top+self.px(4),
+                    right: rect.right-self.px(4), bottom: rect.top+self.px(23) };
+                fill_round_rect(graphics, badge.left, badge.top, badge.right, badge.bottom, self.px(8), argb(238,242,255,255));
+                let count = self.selected_items.len();
+                let label = if count > 999 { "999+".to_string() } else { count.to_string() };
+                draw_text_cached(graphics, &self.ui_face, self.px(10), true, &label,
+                    RectF { X: badge.left as f32, Y: badge.top as f32,
+                        Width: (badge.right-badge.left) as f32, Height: (badge.bottom-badge.top) as f32 },
+                    argb(67,56,202,255), StringAlignmentCenter, StringAlignmentCenter, false);
+            }
             if self.sidebar_visible {
                 // Store local coordinates so hit testing follows the slide,
                 // including when the pointer moves between animation frames.
@@ -820,8 +849,9 @@ impl LauncherUi {
         }
         let local = RECT { left: margin, top: add_top, right: margin + button_size, bottom: add_top + button_size };
         let rect = RECT { left: local.left + offset, right: local.right + offset, ..local };
-        let color = if self.hovered_sidebar_add { argb(199,210,254,255) } else { argb(226,232,240,255) };
-        if self.hovered_sidebar_add {
+        let hovered_add = self.hovered_sidebar_add && drag_cursor.is_none();
+        let color = if hovered_add { argb(199,210,254,255) } else { argb(226,232,240,255) };
+        if hovered_add {
             fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, self.px(20), argb(255,255,255,24));
         }
         unsafe {
@@ -2280,24 +2310,29 @@ impl LauncherUi {
         sidebar_changed
     }
 
-    pub fn mouse_move(&mut self, x: i32, y: i32) -> bool {
-        if self.modal_active() { return false; }
-        let now = Instant::now();
+    fn update_sidebar_pointer(&mut self, x: i32, y: i32, now: Instant, dragging: bool) -> bool {
         let reveal_width = if self.sidebar_visible { self.px(SIDEBAR_WIDTH) }
             else { (self.px(SIDEBAR_WIDTH) + self.sidebar_offset(now)).max(self.px(SIDEBAR_HOTZONE)) };
         let sidebar_visible = x >= 0 && y >= 0
             && x < reveal_width;
         let sidebar_changed = self.set_sidebar_visible(sidebar_visible, now);
+        let hovered_category = self.sidebar_category_at(x, y, now)
+            .map(|hit| hit.category_id.clone());
+        let hovered_add = !dragging && self.sidebar_add_at_time(x, y, now);
+        let changed = sidebar_changed || hovered_category != self.hovered_category || hovered_add != self.hovered_sidebar_add;
+        self.hovered_category = hovered_category;
+        self.hovered_sidebar_add = hovered_add;
+        changed
+    }
+
+    pub fn mouse_move(&mut self, x: i32, y: i32) -> bool {
+        if self.modal_active() { return false; }
+        let now = Instant::now();
+        let changed = self.update_sidebar_pointer(x, y, now, false);
         let hovered_item = if !self.sidebar_contains_at(x, y, now) && y >= self.grid_top && y < self.grid_bottom {
             self.card_hits.iter().rev().find(|hit| point_in_rect(x,y,hit.rect)).map(|hit| hit.item_id.clone())
         } else { None };
-        let hovered_category = self.sidebar_category_at(x, y, now)
-            .map(|hit| hit.category_id.clone());
-        let hovered_add = self.sidebar_add_at_time(x, y, now);
-        let changed = sidebar_changed || hovered_category != self.hovered_category || hovered_add != self.hovered_sidebar_add;
         self.set_hovered_item(hovered_item);
-        self.hovered_category = hovered_category;
-        self.hovered_sidebar_add = hovered_add;
         changed
     }
 
@@ -2385,6 +2420,18 @@ impl LauncherUi {
 
     pub fn pointer_active(&self) -> bool { self.pointer.is_some() }
 
+    fn item_drag_cursor(&self) -> Option<(i32, i32)> {
+        match self.pointer.as_ref()? {
+            PointerGesture::Item { cursor, dragging: true, .. } => Some(*cursor),
+            _ => None,
+        }
+    }
+
+    fn sidebar_blocks_drop(&self, x: i32, y: i32) -> bool {
+        self.sidebar_contains(x, y)
+            || (self.sidebar_visible && x >= 0 && x < self.px(SIDEBAR_WIDTH) && y >= 0)
+    }
+
     pub fn pointer_move(&mut self, x: i32, y: i32) -> bool {
         let Some(mut pointer) = self.pointer.take() else { return false; };
         let threshold = self.px(4);
@@ -2397,11 +2444,12 @@ impl LauncherUi {
                         *dragging = true;
                     }
                     if *dragging {
+                        self.update_sidebar_pointer(x, y, Instant::now(), true);
                         let pose = CardPose {
                             x: x as f32 - grab.0, y: (y + self.scroll_offset) as f32 - grab.1, lift: 1.0,
                         };
                         let next_cell = grid.drag_target(pose, *target_cell, self.px(8));
-                        *preview = if point_in_rect(x, y, grid.viewport) && !self.sidebar_contains(x, y) {
+                        *preview = if point_in_rect(x, y, grid.viewport) && !self.sidebar_blocks_drop(x, y) {
                             if target_cell.as_ref() == Some(&next_cell) && preview.is_some() {
                                 preview.take()
                             } else {
@@ -2441,14 +2489,22 @@ impl LauncherUi {
         true
     }
 
-    pub fn pointer_up(&mut self, x: i32, y: i32) -> Option<Vec<Placement>> {
+    pub fn pointer_up(&mut self, x: i32, y: i32) -> Option<PointerDrop> {
         self.pointer_move(x, y);
+        let category = self.category_at(x, y).filter(|id| id != &self.current_category);
         let result = match self.pointer.take()? {
             PointerGesture::Item { anchor, collapse, dragging, base, preview, .. } => {
                 if !dragging && collapse { self.select_item(&anchor); }
                 if dragging {
-                    self.placements = preview.clone().unwrap_or_else(|| base.clone());
-                    preview.filter(|preview| preview != &base)
+                    if let Some(target) = category {
+                        let item_ids = base.iter().filter(|entry| self.selected_items.contains(&entry.item_id))
+                            .map(|entry| entry.item_id.clone()).collect();
+                        self.placements = base;
+                        Some(PointerDrop::Category { source: self.current_category.clone(), target, item_ids })
+                    } else {
+                        self.placements = preview.clone().unwrap_or_else(|| base.clone());
+                        preview.filter(|preview| preview != &base).map(PointerDrop::Positions)
+                    }
                 } else { None }
             }
             PointerGesture::Marquee { .. } => {
@@ -2467,6 +2523,8 @@ impl LauncherUi {
                 | PointerGesture::Marquee { original_selection, .. } => original_selection,
         };
         self.selected_item = self.selected_items.iter().next().cloned();
+        self.hovered_category = None;
+        self.hovered_sidebar_add = false;
         self.sync_card_motions(Instant::now());
         true
     }
@@ -2477,7 +2535,7 @@ impl LauncherUi {
         let dragging = matches!(pointer, PointerGesture::Item { dragging: true, .. }
             | PointerGesture::Marquee { active: true, .. });
         let Some(grid) = self.grid else { return false; };
-        if !dragging || x < grid.viewport.left || x > grid.viewport.right { return false; }
+        if !dragging || self.sidebar_blocks_drop(x, y) || x < grid.viewport.left || x > grid.viewport.right { return false; }
         let edge = self.px(32);
         let step = self.px(18);
         let previous = self.scroll_offset;
@@ -3117,7 +3175,7 @@ fn intersect_rect(left:RECT,right:RECT)->Option<RECT> {
 #[cfg(test)]
 mod tests {
     use super::{item_tile_color, AddItemKind, CardHit, CategoryHit, GridGeometry, HoverAnimation, LauncherUi,
-        SidebarAnimation, HOVER_DURATION, SIDEBAR_DURATION, SIDEBAR_HOTZONE, SIDEBAR_WIDTH};
+        PointerDrop, SidebarAnimation, HOVER_DURATION, SIDEBAR_DURATION, SIDEBAR_HOTZONE, SIDEBAR_WIDTH};
     use crate::desktop::{position_at, Placement};
     use crate::motion::{CardMotion, CardPose, LAND_DURATION, REORDER_DURATION};
     use crate::models::{Category, Item, Library, Settings};
@@ -3276,6 +3334,125 @@ mod tests {
         ui
     }
 
+    fn drop_positions(result: Option<PointerDrop>) -> Vec<Placement> {
+        match result {
+            Some(PointerDrop::Positions(positions)) => positions,
+            other => panic!("expected changed positions, got {other:?}"),
+        }
+    }
+
+    fn reveal_drag_sidebar(ui: &mut LauncherUi) {
+        ui.pointer_move(ui.px(1), ui.px(160));
+        assert!(ui.sidebar_visible);
+        finish_sidebar_animation(ui);
+        ui.category_hits = [("General", 28), ("work", 122)].iter().map(|(id, top)| CategoryHit {
+            category_id: id.to_string(),
+            rect: RECT { left: ui.px(16), top: ui.px(*top), right: ui.px(96), bottom: ui.px(*top+80) },
+        }).collect();
+        ui.sidebar_add_rect = Some(RECT { left: ui.px(16), top: ui.px(500),
+            right: ui.px(96), bottom: ui.px(580) });
+    }
+
+    #[test]
+    fn single_and_multi_drag_release_on_a_group_at_each_dpi() {
+        for dpi in [96, 144, 192] {
+            for ids in [vec!["b".to_string()], vec!["a".to_string(), "b".to_string()]] {
+                let mut ui = desktop_launcher(dpi);
+                ui.select_ids(&ids);
+                let original = ui.placements.clone();
+                ui.pointer_down(ui.px(200), ui.px(220), false, false);
+                ui.pointer_move(ui.px(340), ui.px(370));
+                reveal_drag_sidebar(&mut ui);
+                ui.pointer_move(ui.px(56), ui.px(160));
+                assert_eq!(ui.current_category(), "General");
+                assert_eq!(ui.hovered_category.as_deref(), Some("work"));
+                assert_eq!(ui.placements, original);
+                assert_eq!(ui.selected_ids(), ids);
+                assert_eq!(ui.pointer_up(ui.px(56), ui.px(160)), Some(PointerDrop::Category {
+                    source: "General".into(), target: "work".into(), item_ids: ids.clone(),
+                }));
+                assert_eq!(ui.placements, original);
+                assert_eq!(ui.selected_ids(), ids);
+                assert!(!ui.pointer_active());
+            }
+        }
+    }
+
+    #[test]
+    fn current_group_gap_footer_blank_and_outside_drops_do_not_reorder() {
+        for (x, y) in [(56, 65), (56, 115), (56, 400), (56, 540), (-10, 160), (56, 700)] {
+            let mut ui = desktop_launcher(96);
+            ui.select_ids(&["a".into(), "b".into()]);
+            let original = ui.placements.clone();
+            ui.pointer_down(200, 220, false, false);
+            ui.pointer_move(340, 370);
+            reveal_drag_sidebar(&mut ui);
+            assert!(ui.pointer_up(x, y).is_none(), "drop at {x},{y}");
+            assert_eq!(ui.placements, original);
+            assert_eq!(ui.selected_ids(), ["a", "b"]);
+            assert!(!ui.modal_active());
+            assert!(!ui.pointer_active());
+        }
+    }
+
+    #[test]
+    fn cancelling_group_drop_restores_selection_and_returning_to_canvas_can_reorder() {
+        let mut ui = desktop_launcher(96);
+        ui.select_item("a");
+        let original = ui.placements.clone();
+        ui.pointer_down(200, 220, false, false);
+        reveal_drag_sidebar(&mut ui);
+        ui.pointer_move(56, 160);
+        assert!(ui.cancel_pointer());
+        assert_eq!(ui.selected_ids(), ["a"]);
+        assert_eq!(ui.placements, original);
+        assert!(ui.pointer_up(56, 160).is_none());
+        assert!(ui.hovered_category.is_none());
+
+        ui.hide_sidebar();
+        ui.pointer_down(200, 220, false, false);
+        reveal_drag_sidebar(&mut ui);
+        ui.pointer_move(56, 160);
+        ui.pointer_move(340, 370);
+        assert!(!ui.sidebar_visible);
+        assert!(matches!(ui.pointer_up(340, 370), Some(PointerDrop::Positions(_))));
+        assert_eq!(ui.current_category(), "General");
+    }
+
+    #[test]
+    fn group_hit_follows_slide_and_scroll_and_sidebar_blocks_canvas_autoscroll() {
+        for dpi in [96, 144, 192] {
+            let mut ui = desktop_launcher(dpi);
+            ui.pointer_down(ui.px(200), ui.px(220), false, false);
+            reveal_drag_sidebar(&mut ui);
+            ui.pointer_move(ui.px(56), ui.px(160));
+            ui.sidebar_capacity = 2;
+            assert!(ui.sidebar_wheel(-120, 6));
+            assert!(ui.pointer_active());
+            assert!(ui.category_at(ui.px(56), ui.px(160)).is_none());
+            ui.category_hits.push(CategoryHit { category_id: "scrolled".into(),
+                rect: RECT { left: ui.px(16), top: ui.px(122), right: ui.px(96), bottom: ui.px(202) } });
+            let now = Instant::now();
+            ui.sidebar_animation = Some(SidebarAnimation { from: 0.5, target: 1.0, started: now });
+            let x = ui.px(56) + ui.sidebar_offset(now);
+            ui.pointer_move(x, ui.px(160));
+            assert_eq!(ui.pointer_up(x, ui.px(160)), Some(PointerDrop::Category {
+                source: "General".into(), target: "scrolled".into(), item_ids: vec!["b".into()],
+            }));
+
+            ui.hide_sidebar();
+            ui.pointer_down(ui.px(200), ui.px(220), false, false);
+            reveal_drag_sidebar(&mut ui);
+            ui.scroll_offset = ui.px(150);
+            for y in [160, 599] {
+                ui.pointer_move(ui.px(56), ui.px(y));
+                assert!(!ui.pointer_scroll_tick());
+                assert_eq!(ui.scroll_offset, ui.px(150));
+            }
+            ui.cancel_pointer();
+        }
+    }
+
     #[test]
     fn drag_preserves_grab_offset_and_multi_selection_spacing_at_each_dpi() {
         for dpi in [96, 144, 192] {
@@ -3291,7 +3468,7 @@ mod tests {
             let second = ui.drag_pose("b").unwrap();
             assert_eq!(second.x - pose.x, grid.step_x as f32);
             assert_eq!(second.y, pose.y);
-            let moved = ui.pointer_up(ui.px(245), ui.px(410)).unwrap();
+            let moved = drop_positions(ui.pointer_up(ui.px(245), ui.px(410)));
             assert_eq!(moved.iter().find(|entry| entry.item_id == "a").unwrap().position, position_at(5, 4));
         }
     }
@@ -3335,7 +3512,7 @@ mod tests {
         ui.pointer_down(60, 220, false, false);
         ui.pointer_move(220, 240);
         let hand = ui.drag_pose("a").unwrap();
-        let moved = ui.pointer_up(220, 240).unwrap();
+        let moved = drop_positions(ui.pointer_up(220, 240));
         let landing = ui.card_motions["a"];
         assert_eq!(landing.from.x, hand.x);
         assert_eq!(landing.from.y, hand.y);
@@ -3430,7 +3607,7 @@ mod tests {
         ui.pointer_move(60, 370);
         assert_eq!(ui.placements, original);
         assert_eq!(ui.selected_ids(), ["a", "b"]);
-        let result = ui.pointer_up(60, 370).expect("changed positions");
+        let result = drop_positions(ui.pointer_up(60, 370));
         assert_eq!(result.iter().find(|entry| entry.item_id == "a").unwrap().position, position_at(4, 4));
         assert_eq!(result.iter().find(|entry| entry.item_id == "b").unwrap().position, position_at(5, 4));
         assert_eq!(result.iter().find(|entry| entry.item_id == "e").unwrap().position, position_at(6, 4));
@@ -3468,7 +3645,7 @@ mod tests {
         ui.pointer_move(60, 599);
         for _ in 0..100 { ui.pointer_scroll_tick(); }
         assert!(ui.scroll_offset > 1000);
-        let moved = ui.pointer_up(60, 599).unwrap();
+        let moved = drop_positions(ui.pointer_up(60, 599));
         assert!(moved.iter().find(|entry| entry.item_id == "a").unwrap().position.row > 5);
     }
 

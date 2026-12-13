@@ -55,30 +55,9 @@ pub fn delete_category(
     if !library.categories.iter().any(|category| category.id == target) {
         return Err("接收项目的分组已不存在。".to_string());
     }
-    let columns = columns.max(1);
-    let moving = desktop::arrange(&desktop::ordered_items(library, source), columns);
-    if !moving.is_empty() {
-        let existing = desktop::arrange(&desktop::ordered_items(library, target), columns);
-        let mut occupied: HashSet<_> = existing.iter()
-            .map(|entry| (entry.position.row, entry.position.column)).collect();
-        for entry in &existing {
-            if let Some(item) = library.items.iter_mut().find(|item| item.id == entry.item_id) {
-                item.grid_position = Some(entry.position);
-            }
-        }
-        let mut next = 0;
-        for entry in &moving {
-            let position = loop {
-                let position = desktop::position_at(next, columns);
-                next += 1;
-                if occupied.insert((position.row, position.column)) { break position; }
-            };
-            if let Some(item) = library.items.iter_mut().find(|item| item.id == entry.item_id) {
-                item.category = target.to_string();
-                item.grid_position = Some(position);
-            }
-        }
-    }
+    let selected: HashSet<_> = library.items.iter().filter(|item| item.category == source)
+        .map(|item| item.id.clone()).collect();
+    let moving = desktop::transfer_items(library, source, target, &selected, columns)?;
     library.categories.retain(|category| category.id != source);
     Ok(moving.len())
 }

@@ -20,6 +20,7 @@ use windows_sys::Win32::UI::Shell::{
 };
 
 use crate::models::{Category, Item, Library, Settings, Theme};
+use crate::desktop;
 
 const CURRENT_SCHEMA_VERSION: u32 = 1;
 const BACKUP_LIMIT: usize = 3;
@@ -246,6 +247,21 @@ impl AppData {
             "library",
             &self.library,
         )
+    }
+
+    pub fn transfer_items(
+        &mut self, source: &str, target: &str, ids: &[String], columns: u32,
+    ) -> Result<Vec<String>, String> {
+        let previous = self.library.clone();
+        let selected = ids.iter().cloned().collect();
+        let moving = desktop::transfer_items(&mut self.library, source, target, &selected, columns)?;
+        if !moving.is_empty() {
+            if let Err(error) = self.save_library() {
+                self.library = previous;
+                return Err(error);
+            }
+        }
+        Ok(moving)
     }
 }
 
@@ -672,5 +688,32 @@ mod tests {
         let previous: TestDocument = read_json_file(&backup_files[0]).unwrap();
         assert_eq!(previous.value, 1);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn category_transfer_persists_once_and_save_failure_restores_the_library() {
+        let root = unique_test_dir("transfer");
+        let mut paths = StoragePaths::discover().unwrap();
+        paths.library_file = root.join("library.json");
+        paths.backups_dir = root.join("backups");
+        let mut data = AppData { settings: Settings::default(), library: Library::default(), paths };
+        data.library.categories.push(Category { id: "work".into(), ..Category::default() });
+        data.library.items = vec![Item { id: "a".into(), ..Item::default() },
+            Item { id: "b".into(), ..Item::default() }];
+        data.library.normalize();
+        data.save_library().unwrap();
+        assert_eq!(data.transfer_items("General", "work", &["b".into(), "a".into()], 4).unwrap(), ["a", "b"]);
+        let persisted: Library = read_json_file(&data.paths.library_file).unwrap();
+        let before = serde_json::to_value(&data.library).unwrap();
+        assert_eq!(serde_json::to_value(persisted).unwrap(), before);
+        assert_eq!(matching_backups(&data.paths.backups_dir, "library").unwrap().len(), 1);
+        let bytes = fs::read(&data.paths.library_file).unwrap();
+        let blocked = root.join("blocked");
+        fs::write(&blocked, b"not a directory").unwrap();
+        data.paths.backups_dir = blocked;
+        assert!(data.transfer_items("work", "General", &["a".into(), "b".into()], 4).is_err());
+        assert_eq!(serde_json::to_value(&data.library).unwrap(), before);
+        assert_eq!(fs::read(&data.paths.library_file).unwrap(), bytes);
+        fs::remove_dir_all(root).unwrap();
     }
 }
