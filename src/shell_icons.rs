@@ -16,6 +16,9 @@ use crate::models::Item;
 use crate::svg_icons;
 
 const CACHE_LIMIT: usize = 24;
+// Keep a bounded working set across groups. Reserving just one page caused
+// alternating groups to synchronously decode/extract each other's icons.
+const RECENT_CACHE_LIMIT: usize = 128;
 const MAX_ICON_PIXELS: i32 = 256;
 const PIXEL_FORMAT_32BPP_PARGB: i32 = 0x000E_200B;
 const CLSCTX_INPROC_SERVER: u32 = 1;
@@ -240,7 +243,7 @@ impl ShellIconCache {
     }
 
     pub fn reserve_visible(&mut self, count: usize) {
-        self.limit = CACHE_LIMIT.max(count);
+        self.limit = self.limit.max(RECENT_CACHE_LIMIT).max(count);
         while self.entries.len() > self.limit {
             if let Some(oldest) = self.order.pop_front() {
                 self.entries.remove(&oldest);
@@ -781,8 +784,11 @@ mod tests {
             for index in 0..39 { assert!(cache.entries.contains_key(&format!("icon-{index}"))); }
         }
         cache.reserve_visible(4);
-        assert_eq!(cache.entries.len(), CACHE_LIMIT);
-        assert_eq!(cache.order.len(), CACHE_LIMIT);
+        assert_eq!(cache.entries.len(), 39, "a smaller group must not evict the previous page");
+        assert_eq!(cache.order.len(), 39);
+        for index in 39..200 { cache.insert(format!("icon-{index}"), None); }
+        assert_eq!(cache.entries.len(), RECENT_CACHE_LIMIT);
+        assert_eq!(cache.order.len(), RECENT_CACHE_LIMIT);
     }
 
     #[test]

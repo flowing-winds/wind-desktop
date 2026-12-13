@@ -45,6 +45,7 @@ use crate::web_icons::WebIconSource;
 mod settings_panel;
 mod group_transition;
 mod name_labels;
+mod bitmap;
 pub use settings_panel::SettingsAction;
 
 #[cfg(test)]

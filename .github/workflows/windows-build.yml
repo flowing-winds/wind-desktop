@@ -49,6 +49,9 @@ jobs:
       - name: Build release
         run: cargo build --release --target x86_64-pc-windows-msvc
 
+      - name: Measure group transition rendering
+        run: cargo test --release --target x86_64-pc-windows-msvc measure_sparse_group_transition_frames -- --ignored --nocapture
+
       - name: Prepare artifact
         shell: pwsh
         run: |

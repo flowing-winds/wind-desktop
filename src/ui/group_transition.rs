@@ -4,6 +4,7 @@ use std::ptr::null_mut;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::RECT;
+use windows_sys::Win32::Graphics::Gdi::{AlphaBlend, AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION};
 use windows_sys::Win32::Graphics::GdiPlus::{
     GdipCreateBitmapFromScan0, GdipDeleteGraphics, GdipDisposeImage, GdipDrawImageRectRectI,
     GdipGetImageGraphicsContext, GdipGraphicsClear, GdipRestoreGraphics, GdipSaveGraphics,
@@ -17,6 +18,7 @@ use windows_sys::Win32::Graphics::GdiPlus::{
 
 use super::{CardHit, GridGeometry, HoverAnimation, ImageOpacity, LauncherUi, PointerGesture};
 use super::name_labels::{Label, NameLabels};
+use super::bitmap::{Bitmap, GraphicsDc};
 use crate::desktop::Placement;
 use crate::motion::CardMotion;
 use crate::storage::AppData;
@@ -42,8 +44,10 @@ impl Drop for CaptureGuard {
 /// Only the visible card viewport is retained; wallpaper, clock and rail stay live.
 struct Layer {
     image: *mut GpImage,
+    bitmap: Bitmap,
     bounds: RECT,
     labels: Vec<Label>,
+    regions: Vec<RECT>,
 }
 
 impl Layer {
@@ -51,10 +55,12 @@ impl Layer {
         let width = bounds.right - bounds.left;
         let height = bounds.bottom - bounds.top;
         if width <= 0 || height <= 0 { return None; }
+        let pixels = Bitmap::new(width, height)?;
         let mut bitmap = null_mut();
-        if unsafe { GdipCreateBitmapFromScan0(width, height, 0, PIXEL_FORMAT_PARGB,
-            null_mut(), &mut bitmap) } != 0 || bitmap.is_null() { return None; }
-        let layer = Self { image: bitmap as *mut GpImage, bounds, labels: Vec::new() };
+        if unsafe { GdipCreateBitmapFromScan0(width, height, width * 4, PIXEL_FORMAT_PARGB,
+            pixels.bits, &mut bitmap) } != 0 || bitmap.is_null() { return None; }
+        let mut layer = Self { image: bitmap as *mut GpImage, bitmap: pixels, bounds,
+            labels: Vec::new(), regions: Vec::new() };
         let mut graphics = null_mut();
         if unsafe { GdipGetImageGraphicsContext(layer.image, &mut graphics) } != 0
             || graphics.is_null() { return None; }
@@ -75,11 +81,92 @@ impl Layer {
             paint(graphics);
         }
         unsafe { GdipDeleteGraphics(graphics); }
+        if ready { layer.regions = layer.occupied_regions(); }
         if ready { Some(layer) } else { None }
+    }
+
+    fn occupied_regions(&self) -> Vec<RECT> {
+        // Scan once at capture time. Merge equal occupied tile runs vertically;
+        // sparse grids never repeatedly blend the transparent viewport gaps.
+        const TILE: i32 = 32;
+        let width = self.bitmap.width;
+        let height = self.bitmap.height;
+        let pixels = unsafe { std::slice::from_raw_parts(self.bitmap.bits, (width * height * 4) as usize) };
+        let mut regions: Vec<RECT> = Vec::new();
+        for top in (0..height).step_by(TILE as usize) {
+            let bottom = (top + TILE).min(height);
+            let mut left_run = None;
+            for left in (0..width + TILE).step_by(TILE as usize) {
+                let occupied = left < width && (top..bottom).any(|y| {
+                    let start = ((y * width + left) * 4) as usize;
+                    let end = ((y * width + (left + TILE).min(width)) * 4) as usize;
+                    pixels[start..end].chunks_exact(4).any(|pixel| pixel[3] != 0)
+                });
+                if occupied { if left_run.is_none() { left_run = Some(left); } }
+                else if let Some(run) = left_run.take() {
+                    let right = left.min(width);
+                    if let Some(previous) = regions.iter_mut().rev().find(|rect|
+                        rect.bottom == top && rect.left == run && rect.right == right) {
+                        previous.bottom = bottom;
+                    } else { regions.push(RECT { left: run, top, right, bottom }); }
+                }
+            }
+        }
+        regions
+    }
+
+    fn blend_into(&self, target: &mut Layer, offset: i32, alpha: f32) {
+        let opacity = (alpha.clamp(0.0, 1.0) * 255.0).round() as u32;
+        if opacity == 0 { return; }
+        let source = unsafe { std::slice::from_raw_parts(self.bitmap.bits,
+            (self.bitmap.width * self.bitmap.height * 4) as usize) };
+        let destination = unsafe { std::slice::from_raw_parts_mut(target.bitmap.bits,
+            (target.bitmap.width * target.bitmap.height * 4) as usize) };
+        for rect in &self.regions {
+            let moved = RECT { left: self.bounds.left + rect.left, top: self.bounds.top + rect.top + offset,
+                right: self.bounds.left + rect.right, bottom: self.bounds.top + rect.bottom + offset };
+            let Some(visible) = super::intersect_rect(moved, target.bounds) else { continue; };
+            for y in visible.top..visible.bottom {
+                let source_start = (((y - self.bounds.top - offset) * self.bitmap.width
+                    + visible.left - self.bounds.left) * 4) as usize;
+                let target_start = (((y - target.bounds.top) * target.bitmap.width
+                    + visible.left - target.bounds.left) * 4) as usize;
+                let bytes = ((visible.right - visible.left) * 4) as usize;
+                for (pixel, target) in source[source_start..source_start+bytes].chunks_exact(4)
+                    .zip(destination[target_start..target_start+bytes].chunks_exact_mut(4)) {
+                    let inverse = 255 - (pixel[3] as u32 * opacity + 127) / 255;
+                    for channel in 0..4 {
+                        target[channel] = (((pixel[channel] as u32 * opacity + 127) / 255)
+                            + (target[channel] as u32 * inverse + 127) / 255).min(255) as u8;
+                    }
+                }
+            }
+        }
     }
 
     fn paint(&self, graphics: *mut GpGraphics, offset: i32, alpha: f32) {
         if alpha <= 0.0 { return; }
+        if !capturing() {
+            if let Some(target) = GraphicsDc::new(graphics) {
+                let dirty = super::TEXT_CLIP.with(|cell| cell.get()).unwrap_or(self.bounds);
+                let Some(clip) = super::intersect_rect(self.bounds, dirty) else { return; };
+                let alpha = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
+                for rect in &self.regions {
+                    let destination = RECT { left: rect.left + self.bounds.left,
+                        top: rect.top + self.bounds.top + offset,
+                        right: rect.right + self.bounds.left, bottom: rect.bottom + self.bounds.top + offset };
+                    let Some(visible) = super::intersect_rect(destination, clip) else { continue; };
+                    let width = visible.right - visible.left;
+                    let height = visible.bottom - visible.top;
+                    unsafe { AlphaBlend(target.hdc, visible.left, visible.top, width, height, self.bitmap.hdc,
+                        visible.left - self.bounds.left, visible.top - self.bounds.top - offset, width, height,
+                        BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0,
+                            SourceConstantAlpha: alpha, AlphaFormat: AC_SRC_ALPHA as u8 }); }
+                }
+                return;
+            }
+        }
+        // Transparent snapshot targets need GDI+ to preserve their alpha.
         let opacity = ImageOpacity::new(alpha as f64);
         let width = self.bounds.right - self.bounds.left;
         let height = self.bounds.bottom - self.bounds.top;
@@ -156,7 +243,10 @@ impl GroupTransition {
         // Flatten icon pixels, but retain text instructions. Baking ClearType
         // into an RGBA snapshot would lose its destination-dependent coverage.
         let frame = self.frame(now);
-        let mut layer = Layer::capture(bounds, |graphics| self.paint_images(graphics, &frame))?;
+        let mut layer = Layer::capture(bounds, |_| {})?;
+        self.outgoing.blend_into(&mut layer, frame.outgoing_y, 1.0 - frame.incoming_alpha);
+        self.incoming.blend_into(&mut layer, frame.incoming_y, frame.incoming_alpha);
+        layer.regions = layer.occupied_regions();
         for (source, offset, alpha) in [(&self.outgoing, frame.outgoing_y, 1.0 - frame.incoming_alpha),
             (&self.incoming, frame.incoming_y, frame.incoming_alpha)] {
             layer.labels.extend(source.labels.iter().filter_map(|label| label.transformed(offset, alpha, bounds)));
@@ -370,6 +460,109 @@ mod tests {
         assert_eq!(layer.labels.len(), 1);
         assert!(!capturing(), "the normal GDI text path must be restored");
         assert!(Layer::capture(RECT { right: 100, ..bounds }, |_| panic!("invalid size")).is_none());
+    }
+
+    #[test]
+    fn sparse_regions_cover_alpha_exactly_once_and_native_blends_match_premultiplied_pixels() {
+        let data = data();
+        let _ui = LauncherUi::new(&data, 96);
+        let bounds = RECT { left: 10, top: 17, right: 310, bottom: 217 };
+        let layer = Layer::capture(bounds, |graphics| {
+            super::super::fill_rect(graphics, 13, 20, 40, 45, 0xFF204080);
+            super::super::fill_rect(graphics, 250, 165, 309, 215, 0x8050A020);
+            super::super::fill_rect(graphics, 80, 70, 85, 75, 0x40103090);
+        }).unwrap();
+        let area: i32 = layer.regions.iter().map(|rect| (rect.right-rect.left)*(rect.bottom-rect.top)).sum();
+        assert!(area < layer.bitmap.width * layer.bitmap.height / 2, "transparent viewport gaps must be skipped");
+        for y in 0..layer.bitmap.height {
+            for x in 0..layer.bitmap.width {
+                let coverage = layer.regions.iter().filter(|rect|
+                    x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom).count();
+                assert!(coverage <= 1, "overlapping regions would blend pixels twice");
+                if pixel(&layer,x,y) >> 24 != 0 { assert_eq!(coverage, 1); }
+            }
+        }
+        for offset in [-40, 0, 35] {
+            for alpha in [0.0, 0.4, 1.0] {
+                let mut expected = Layer::capture(bounds, |_| {}).unwrap();
+                layer.blend_into(&mut expected, offset, alpha);
+                let base = super::super::name_labels::tests::render(340, 240, 0xFF123751, |_| {});
+                let actual = super::super::name_labels::tests::render(340, 240, 0xFF123751, |graphics|
+                    layer.paint(graphics, offset, alpha));
+                let pixels = unsafe { std::slice::from_raw_parts(expected.bitmap.bits,
+                    (expected.bitmap.width * expected.bitmap.height * 4) as usize) };
+                for y in 0..240 {
+                    for x in 0..340 {
+                        let index = ((y * 340 + x) * 4) as usize;
+                        let local = if x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom {
+                            let i = (((y-bounds.top)*expected.bitmap.width+x-bounds.left)*4) as usize;
+                            &pixels[i..i+4]
+                        } else { &[0,0,0,0] };
+                        for channel in 0..3 {
+                            let reference = local[channel] as i32 + (base[index+channel] as i32 * (255-local[3] as i32) + 127) / 255;
+                            assert!((actual[index+channel] as i32-reference).abs() <= 2, "sparse alpha/clip mismatch at ({x},{y})");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "release-mode rendering measurements run separately in Windows CI"]
+    fn measure_sparse_group_transition_frames() {
+        use super::super::bitmap::Bitmap;
+        use windows_sys::Win32::Graphics::Gdi::{BitBlt, GdiFlush, SRCCOPY};
+        use windows_sys::Win32::Graphics::GdiPlus::GdipCreateFromHDC;
+        for (width, height) in [(1920,1080), (3840,2160)] {
+            let mut data = data();
+            data.library.items.clear();
+            for group in ["General", "work"] {
+                for index in 0..48 {
+                    data.library.items.push(Item { id: format!("{group}-{index}"),
+                        name: format!("DeepSeek 长名称 {index}"), kind: "url".into(), category: group.into(),
+                        grid_position: Some(crate::models::GridPosition { column: index % 8, row: index / 8 }),
+                        ..Item::default() });
+                }
+            }
+            let mut ui = LauncherUi::new(&data, 96);
+            let client = RECT { left: 0, top: 0, right: width, bottom: height };
+            let bounds = ui.cards_viewport(client, &data.settings.theme);
+            let before = Instant::now();
+            let outgoing = ui.capture_group_layer(client, &data, bounds).unwrap();
+            ui.current_category = "work".into();
+            let incoming = ui.capture_group_layer(client, &data, bounds).unwrap();
+            println!("transition_prepare {width}x{height}: {:.2} ms", before.elapsed().as_secs_f64()*1000.0);
+            let sparse_area: i32 = incoming.regions.iter().map(|rect| (rect.right-rect.left)*(rect.bottom-rect.top)).sum();
+            println!("transition_regions {width}x{height}: {} regions, {sparse_area}/{} pixels", incoming.regions.len(), incoming.bitmap.width*incoming.bitmap.height);
+            let transition = GroupTransition { outgoing, incoming, started: Instant::now(), direction: 1, distance: 100 };
+            let scene = Bitmap::new(width,height).unwrap();
+            let target = Bitmap::new(width,height).unwrap();
+            let mut graphics = null_mut();
+            assert_eq!(unsafe { GdipCreateFromHDC(target.hdc, &mut graphics) }, 0);
+            unsafe { GdipSetCompositingQuality(graphics, CompositingQualityHighQuality); }
+            for old_path in [true, false] {
+                let mut samples = Vec::new();
+                for frame in 0..24 {
+                    let now = transition.started + Duration::from_millis((frame * 13) as u64);
+                    let before = Instant::now();
+                    unsafe { BitBlt(target.hdc, 0, 0, width, height, scene.hdc, 0, 0, SRCCOPY); }
+                    if old_path {
+                        let _guard = CaptureGuard::new();
+                        transition.paint(graphics, &mut ui.name_labels, now);
+                    } else { transition.paint(graphics, &mut ui.name_labels, now); }
+                    unsafe { GdiFlush(); }
+                    samples.push(before.elapsed().as_secs_f64()*1000.0);
+                }
+                samples.sort_by(f64::total_cmp);
+                println!("transition_frame {width}x{height} path={}: median {:.2} ms, p95 {:.2} ms",
+                    if old_path { "full_gdiplus" } else { "sparse_native" }, samples[12], samples[22]);
+            }
+            let before = Instant::now();
+            let _retarget = transition.snapshot(bounds, transition.started+Duration::from_millis(140)).unwrap();
+            println!("transition_retarget {width}x{height}: {:.2} ms", before.elapsed().as_secs_f64()*1000.0);
+            unsafe { GdipDeleteGraphics(graphics); }
+        }
     }
 
     #[test]

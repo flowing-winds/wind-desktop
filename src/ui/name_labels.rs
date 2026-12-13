@@ -1,19 +1,17 @@
-use std::ffi::c_void;
-use std::mem::{size_of, zeroed};
 use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::{
-    AlphaBlend, BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject,
-    DrawTextW, SelectObject, SetBkMode, SetTextColor, AC_SRC_OVER, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS,
-    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HDC, HGDIOBJ, SRCCOPY, TRANSPARENT,
+    AlphaBlend, BitBlt, CreateRectRgn, DeleteObject, DrawTextW, GetClipRgn, IntersectClipRect,
+    SelectClipRgn, SelectObject, SetBkMode, SetTextColor, AC_SRC_OVER, BLENDFUNCTION, DT_CENTER,
+    DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HDC, HFONT, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::Graphics::GdiPlus::{
-    GdipGetDC, GdipReleaseDC, GpGraphics, RectF, StringAlignmentCenter, StringAlignmentNear,
+    GpGraphics, RectF, StringAlignmentCenter, StringAlignmentNear,
 };
 
 use super::{intersect_rect, pop_text_clip, push_text_clip, text_font, TEXT_CLIP};
+use super::bitmap::{Bitmap as Surface, GraphicsDc};
 
 /// Keep layout instructions rather than transparent glyph pixels. ClearType
 /// needs the actual destination RGB background for its subpixel antialiasing.
@@ -29,6 +27,8 @@ pub(super) struct Label {
     ellipsis: bool,
     center_vertically: bool,
     opacity: f32,
+    utf16: Vec<u16>,
+    font: HFONT,
 }
 
 impl Label {
@@ -68,87 +68,66 @@ impl Label {
             return;
         }
 
-        let width = visible.right - visible.left;
-        let height = visible.bottom - visible.top;
-        if surface.as_ref().map_or(true, |scratch| scratch.width < width || scratch.height < height) {
-            *surface = Surface::new(width, height);
-        }
-        let Some(scratch) = surface.as_ref() else { return; };
-        let font = text_font(&self.face, self.size, self.bold);
-        if font.is_null() { return; }
-        let mut target = null_mut();
-        unsafe {
-            if GdipGetDC(graphics, &mut target) != 0 || target.is_null() { return; }
-            // Copy just the visible label area after the icons have been composed.
-            // Fade the resulting RGB rectangle; no subpixel channel is averaged
-            // into a grayscale alpha, and no wallpaper patch moves with the text.
-            if BitBlt(scratch.hdc, 0, 0, width, height, target, visible.left, visible.top, SRCCOPY) != 0 {
-                let previous = SelectObject(scratch.hdc, font);
-                let old_mode = SetBkMode(scratch.hdc, TRANSPARENT as i32);
-                let old_color = SetTextColor(scratch.hdc, ((self.color & 255) << 16)
-                    | (self.color & 0xFF00) | ((self.color >> 16) & 255));
-                let mut rect = RECT { left: self.rect.left - visible.left, top: self.rect.top - visible.top,
-                    right: self.rect.right - visible.left, bottom: self.rect.bottom - visible.top };
-                let text: Vec<u16> = self.text.encode_utf16().collect();
-                let flags = DT_SINGLELINE | DT_NOPREFIX | DT_CENTER
-                    | if self.ellipsis { DT_END_ELLIPSIS } else { 0 }
-                    | if self.center_vertically { DT_VCENTER } else { 0 };
-                DrawTextW(scratch.hdc, text.as_ptr(), text.len() as i32, &mut rect, flags);
-                SetTextColor(scratch.hdc, old_color);
-                SetBkMode(scratch.hdc, old_mode);
-                SelectObject(scratch.hdc, previous);
-                AlphaBlend(target, visible.left, visible.top, width, height, scratch.hdc,
-                    0, 0, width, height, BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8,
-                        BlendFlags: 0, SourceConstantAlpha: alpha, AlphaFormat: 0 });
-            }
-            GdipReleaseDC(graphics, target);
+        if let Some(target) = GraphicsDc::new(graphics) {
+            paint_batch(target.hdc, &[self], 0, alpha, visible, surface);
         }
     }
 }
 
-/// Reused for one visible name at a time, never for a whole page or wallpaper.
-struct Surface {
-    hdc: HDC,
-    bitmap: HGDIOBJ,
-    previous: HGDIOBJ,
-    width: i32,
-    height: i32,
-    #[cfg(test)]
-    bits: *mut u8,
+fn moved(rect: RECT, offset: i32) -> RECT {
+    RECT { top: rect.top + offset, bottom: rect.bottom + offset, ..rect }
 }
 
-impl Surface {
-    fn new(width: i32, height: i32) -> Option<Self> {
-        if width <= 0 || height <= 0 { return None; }
-        unsafe {
-            let mut surface = Self { hdc: CreateCompatibleDC(null_mut()), bitmap: null_mut(),
-                previous: null_mut(), width, height, #[cfg(test)] bits: null_mut() };
-            if surface.hdc.is_null() { return None; }
-            let mut info: BITMAPINFO = zeroed();
-            info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-            info.bmiHeader.biWidth = width;
-            info.bmiHeader.biHeight = -height;
-            info.bmiHeader.biPlanes = 1;
-            info.bmiHeader.biBitCount = 32;
-            info.bmiHeader.biCompression = BI_RGB;
-            let mut bits: *mut c_void = null_mut();
-            surface.bitmap = CreateDIBSection(surface.hdc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-            if surface.bitmap.is_null() || bits.is_null() { return None; }
-            surface.previous = SelectObject(surface.hdc, surface.bitmap);
-            if surface.previous.is_null() { return None; }
-            #[cfg(test)]
-            { surface.bits = bits as *mut u8; }
-            Some(surface)
-        }
+fn visible(label: &Label, offset: i32, clip: RECT) -> Option<RECT> {
+    intersect_rect(moved(label.rect, offset), moved(label.clip, offset))
+        .and_then(|rect| intersect_rect(rect, clip))
+}
+
+fn paint_batch(target: HDC, labels: &[&Label], offset: i32, alpha: u8, clip: RECT, surface: &mut Option<Surface>) {
+    let area = labels.iter().filter_map(|label| visible(label, offset, clip)).reduce(|left, right|
+        RECT { left: left.left.min(right.left), top: left.top.min(right.top),
+            right: left.right.max(right.right), bottom: left.bottom.max(right.bottom) });
+    let Some(area) = area else { return; };
+    let width = area.right - area.left;
+    let height = area.bottom - area.top;
+    if alpha < 255 && surface.as_ref().map_or(true, |scratch| scratch.width < width || scratch.height < height) {
+        *surface = Surface::new(width, height);
     }
-}
-
-impl Drop for Surface {
-    fn drop(&mut self) {
-        unsafe {
-            if !self.previous.is_null() { SelectObject(self.hdc, self.previous); }
-            if !self.bitmap.is_null() { DeleteObject(self.bitmap); }
-            if !self.hdc.is_null() { DeleteDC(self.hdc); }
+    let (dc, origin_x, origin_y) = if alpha == 255 { (target, 0, 0) }
+        else if let Some(scratch) = surface.as_ref() {
+            if unsafe { BitBlt(scratch.hdc, 0, 0, width, height, target, area.left, area.top, SRCCOPY) } == 0 { return; }
+            (scratch.hdc, area.left, area.top)
+        } else { return; };
+    unsafe {
+        let saved_region = CreateRectRgn(0, 0, 0, 0);
+        let had_region = !saved_region.is_null() && GetClipRgn(dc, saved_region) == 1;
+        let old_mode = SetBkMode(dc, TRANSPARENT as i32);
+        let mut previous_color = None;
+        for label in labels {
+            if label.font.is_null() { continue; }
+            let Some(visible) = visible(label, offset, clip) else { continue; };
+            SelectClipRgn(dc, if had_region { saved_region } else { null_mut() });
+            IntersectClipRect(dc, visible.left-origin_x, visible.top-origin_y, visible.right-origin_x, visible.bottom-origin_y);
+            let previous = SelectObject(dc, label.font);
+            let old_color = SetTextColor(dc, ((label.color & 255) << 16)
+                | (label.color & 0xFF00) | ((label.color >> 16) & 255));
+            if previous_color.is_none() { previous_color = Some(old_color); }
+            let mut rect = moved(label.rect, offset);
+            rect.left -= origin_x; rect.right -= origin_x;
+            rect.top -= origin_y; rect.bottom -= origin_y;
+            let flags = DT_SINGLELINE | DT_NOPREFIX | DT_CENTER
+                | if label.ellipsis { DT_END_ELLIPSIS } else { 0 }
+                | if label.center_vertically { DT_VCENTER } else { 0 };
+            DrawTextW(dc, label.utf16.as_ptr(), label.utf16.len() as i32, &mut rect, flags);
+            SelectObject(dc, previous);
+        }
+        if let Some(color) = previous_color { SetTextColor(dc, color); }
+        SetBkMode(dc, old_mode);
+        SelectClipRgn(dc, if had_region { saved_region } else { null_mut() });
+        if !saved_region.is_null() { DeleteObject(saved_region); }
+        if alpha < 255 {
+            AlphaBlend(target, area.left, area.top, width, height, dc, 0, 0, width, height,
+                BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: alpha, AlphaFormat: 0 });
         }
     }
 }
@@ -168,7 +147,8 @@ impl NameLabels {
             right: (rect.X + rect.Width).round() as i32, bottom: (rect.Y + rect.Height).round() as i32 };
         let clip = TEXT_CLIP.with(|cell| cell.get()).unwrap_or(rect);
         let label = Label { face: face.to_vec(), text: text.into(), size, bold, rect, clip, color,
-            ellipsis, center_vertically, opacity: 1.0 };
+            ellipsis, center_vertically, opacity: 1.0, utf16: text.encode_utf16().collect(),
+            font: text_font(face, size, bold) };
         if let Some(recording) = self.recording.as_mut() { recording.push(label); }
         else { label.paint(graphics, &mut self.surface); }
     }
@@ -178,11 +158,29 @@ impl NameLabels {
 
     pub(super) fn paint(&mut self, graphics: *mut GpGraphics, labels: &[Label],
         offset: i32, opacity: f32, bounds: RECT) {
+        let clip = match TEXT_CLIP.with(|cell| cell.get()) {
+            Some(dirty) => intersect_rect(bounds, dirty), None => Some(bounds),
+        };
+        let Some(clip) = clip else { return; };
+        let Some(target) = GraphicsDc::new(graphics) else { return; };
+        let mut batch = Vec::new();
+        let mut batch_alpha = 0;
         for label in labels {
-            if let Some(label) = label.transformed(offset, opacity, bounds) {
-                label.paint(graphics, &mut self.surface);
+            let alpha = (((label.color >> 24) as f32 * label.opacity * opacity).round() as i32).clamp(0, 255) as u8;
+            if alpha == 0 || visible(label, offset, clip).is_none() { continue; }
+            // Disjoint labels on one grid row share a single RGB copy/blend.
+            // Keep overlapping records sequential (rapid-switch snapshots can
+            // contain several pages) so opacity remains visually identical.
+            let row_changed = batch.first().is_some_and(|first: &&Label| first.rect.top != label.rect.top);
+            let overlaps = batch.iter().any(|other| intersect_rect(other.rect, label.rect).is_some());
+            if (alpha != batch_alpha || row_changed || overlaps) && !batch.is_empty() {
+                paint_batch(target.hdc, &batch, offset, batch_alpha, clip, &mut self.surface);
+                batch.clear();
             }
+            batch_alpha = alpha;
+            batch.push(label);
         }
+        if !batch.is_empty() { paint_batch(target.hdc, &batch, offset, batch_alpha, clip, &mut self.surface); }
     }
 
     pub(super) fn clear(&mut self) { self.recording = None; self.surface = None; }
@@ -199,7 +197,8 @@ pub(super) mod tests {
         DEFAULT_PITCH, FF_DONTCARE, OUT_TT_PRECIS,
     };
     use windows_sys::Win32::Graphics::GdiPlus::{
-        GdipCreateFromHDC, GdipDeleteGraphics, GdipSetPixelOffsetMode, PixelOffsetModeNone,
+        GdipCreateFromHDC, GdipDeleteGraphics, GdipGetDC, GdipReleaseDC,
+        GdipSetPixelOffsetMode, PixelOffsetModeNone,
     };
 
     pub(super) fn ui() -> LauncherUi {

@@ -897,6 +897,15 @@ unsafe fn invalidate_canvas(state: *mut AppState) {
     }
 }
 
+unsafe fn invalidate_group_switch(state: *mut AppState) {
+    // Group changes do not alter wallpaper or clock. Keep the scene cache and
+    // refresh only the moving content and the selected rail button.
+    if let Some(rect) = (*state).ui.canvas_rect() { InvalidateRect((*state).hwnd, &rect, 0); }
+    else { InvalidateRect((*state).hwnd, null(), 0); }
+    invalidate_sidebar(state);
+    schedule_hover_frame(state);
+}
+
 unsafe fn cancel_pointer_window(state: *mut AppState) {
     KillTimer((*state).hwnd, POINTER_TIMER_ID);
     if (*state).ui.cancel_pointer() {
@@ -2309,8 +2318,10 @@ unsafe extern "system" fn window_proc(
                         open_category_dialog_window(state, ui::CategoryDialogMode::Create);
                         return 0;
                     }
+                    let previous_category = (*state).ui.current_category().to_string();
                     if (*state).ui.pointer_down(x, y, wparam & 0x0008 != 0, wparam & 0x0004 != 0) {
-                        invalidate_window(hwnd);
+                        if previous_category != (*state).ui.current_category() { invalidate_group_switch(state); }
+                        else { invalidate_window(hwnd); }
                     }
                     if (*state).ui.pointer_active() {
                         SetCapture(hwnd);
@@ -2389,7 +2400,7 @@ unsafe extern "system" fn window_proc(
                     invalidate_window(hwnd);
                 } else if !(*state).ui.pointer_active()
                     && (*state).ui.wheel_category(delta, &(*state).app_data.library) {
-                    invalidate_window(hwnd);
+                    invalidate_group_switch(state);
                 }
             }
             0
