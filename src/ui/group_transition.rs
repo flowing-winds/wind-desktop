@@ -1,10 +1,11 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ptr::null_mut;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::RECT;
-use windows_sys::Win32::Graphics::Gdi::{AlphaBlend, AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION};
+use windows_sys::Win32::Graphics::Gdi::{AlphaBlend, GdiFlush, AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION};
 use windows_sys::Win32::Graphics::GdiPlus::{
     GdipCreateBitmapFromScan0, GdipDeleteGraphics, GdipDisposeImage, GdipDrawImageRectRectI,
     GdipGetImageGraphicsContext, GdipGraphicsClear, GdipRestoreGraphics, GdipSaveGraphics,
@@ -48,6 +49,43 @@ struct Layer {
     bounds: RECT,
     labels: Vec<Label>,
     regions: Vec<RECT>,
+}
+
+// Retain a small working set for returning to groups. Layers are shared with
+// the current animation; cache hits do not allocate or copy their pixels.
+#[derive(Default)]
+pub(super) struct PageCache {
+    pages: Vec<CachedPage>,
+}
+
+struct CachedPage {
+    key: Vec<u8>,
+    layer: Rc<Layer>,
+    grid: Option<GridGeometry>,
+    placements: Vec<Placement>,
+    hits: Vec<CardHit>,
+    missing_paths: HashMap<String, bool>,
+    max_scroll: i32,
+    grid_top: i32,
+    grid_bottom: i32,
+}
+
+impl PageCache {
+    fn bytes(&self) -> usize {
+        self.pages.iter().map(|page| page.layer.bitmap.width as usize
+            * page.layer.bitmap.height as usize * 4).sum()
+    }
+
+    fn insert(&mut self, page: CachedPage) {
+        const MAX_BYTES: usize = 64 * 1024 * 1024;
+        let bytes = page.layer.bitmap.width as usize * page.layer.bitmap.height as usize * 4;
+        if bytes > MAX_BYTES { return; }
+        self.pages.retain(|entry| entry.key != page.key);
+        while !self.pages.is_empty() && (self.pages.len() >= 3 || self.bytes()+bytes > MAX_BYTES) {
+            self.pages.remove(0);
+        }
+        self.pages.push(page);
+    }
 }
 
 impl Layer {
@@ -115,6 +153,7 @@ impl Layer {
         regions
     }
 
+    #[cfg(test)]
     fn blend_into(&self, target: &mut Layer, offset: i32, alpha: f32) {
         let opacity = (alpha.clamp(0.0, 1.0) * 255.0).round() as u32;
         if opacity == 0 { return; }
@@ -141,6 +180,25 @@ impl Layer {
                     }
                 }
             }
+        }
+    }
+
+    fn blend_native_into(&self, target: &mut Layer, offset: i32, alpha: f32) {
+        let opacity = (alpha.clamp(0.0, 1.0)*255.0).round() as u8;
+        if opacity == 0 { return; }
+        for rect in &self.regions {
+            let moved = RECT { left: self.bounds.left+rect.left, top: self.bounds.top+rect.top+offset,
+                right: self.bounds.left+rect.right, bottom: self.bounds.top+rect.bottom+offset };
+            let Some(visible) = super::intersect_rect(moved, target.bounds) else { continue; };
+            let width = visible.right-visible.left;
+            let height = visible.bottom-visible.top;
+            // Both DIBs contain premultiplied BGRA. AlphaBlend preserves their
+            // alpha channel, so rapid retargets need no Rust pixel-by-pixel loop.
+            unsafe { AlphaBlend(target.bitmap.hdc, visible.left-target.bounds.left,
+                visible.top-target.bounds.top, width, height, self.bitmap.hdc,
+                visible.left-self.bounds.left, visible.top-self.bounds.top-offset, width, height,
+                BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0,
+                    SourceConstantAlpha: opacity, AlphaFormat: AC_SRC_ALPHA as u8 }); }
         }
     }
 
@@ -182,8 +240,8 @@ impl Drop for Layer {
 }
 
 pub(super) struct GroupTransition {
-    outgoing: Layer,
-    incoming: Layer,
+    outgoing: Rc<Layer>,
+    incoming: Rc<Layer>,
     started: Instant,
     direction: i32,
     distance: i32,
@@ -244,8 +302,9 @@ impl GroupTransition {
         // into an RGBA snapshot would lose its destination-dependent coverage.
         let frame = self.frame(now);
         let mut layer = Layer::capture(bounds, |_| {})?;
-        self.outgoing.blend_into(&mut layer, frame.outgoing_y, 1.0 - frame.incoming_alpha);
-        self.incoming.blend_into(&mut layer, frame.incoming_y, frame.incoming_alpha);
+        self.outgoing.blend_native_into(&mut layer, frame.outgoing_y, 1.0 - frame.incoming_alpha);
+        self.incoming.blend_native_into(&mut layer, frame.incoming_y, frame.incoming_alpha);
+        unsafe { GdiFlush(); }
         layer.regions = layer.occupied_regions();
         for (source, offset, alpha) in [(&self.outgoing, frame.outgoing_y, 1.0 - frame.incoming_alpha),
             (&self.incoming, frame.incoming_y, frame.incoming_alpha)] {
@@ -324,6 +383,7 @@ impl LauncherUi {
     pub(super) fn cancel_group_transition(&mut self) {
         self.pending_group = None;
         self.group_transition = None;
+        self.group_pages.pages.clear();
     }
 
     pub(super) fn set_group_transition_direction(&mut self, direction: i32) {
@@ -339,7 +399,36 @@ impl LauncherUi {
             .or_else(|| self.pending_group.as_ref().and_then(|page| page.grid.map(|grid| grid.viewport)))
     }
 
-    fn capture_group_layer(&mut self, client: RECT, app_data: &AppData, bounds: RECT) -> Option<Layer> {
+    fn capture_group_layer(&mut self, client: RECT, app_data: &AppData, bounds: RECT) -> Option<Rc<Layer>> {
+        let now = Instant::now();
+        // Moving/hovered/dragged pages capture their actual current appearance.
+        // Stable pages can reuse pixels, text instructions and hit-test layout.
+        let reusable = self.pointer.is_none()
+            && self.hover_animations.values().all(|animation| animation.value(now) <= 0.001)
+            && self.card_motions.values().all(|motion| !motion.active(now) && motion.value(now).lift <= 0.001);
+        let mut selection: Vec<_> = self.selected_items.iter().collect();
+        selection.sort();
+        let key = if reusable {
+            serde_json::to_vec(&(&self.current_category, self.dpi,
+                [client.left,client.top,client.right,client.bottom,bounds.left,bounds.top,bounds.right,bounds.bottom],
+                self.scroll_offset, &app_data.settings.theme.icon, &app_data.settings.theme.mode,
+                &app_data.paths.assets_dir, super::visible_items(&app_data.library, &self.current_category),
+                selection)).ok()
+        } else { None };
+        if let Some(index) = key.as_ref().and_then(|key|
+            self.group_pages.pages.iter().position(|page| &page.key == key)) {
+            let cached = self.group_pages.pages.remove(index);
+            self.grid = cached.grid;
+            self.placements = cached.placements.clone();
+            self.card_hits = cached.hits.clone();
+            self.missing_paths = cached.missing_paths.clone();
+            self.max_scroll = cached.max_scroll;
+            self.grid_top = cached.grid_top; self.grid_bottom = cached.grid_bottom;
+            self.sync_card_motions(now);
+            let layer = Rc::clone(&cached.layer);
+            self.group_pages.pages.push(cached);
+            return Some(layer);
+        }
         self.name_labels.begin_capture();
         // Capture the complete viewport even when the current WM_PAINT is local.
         let saved_clip = super::TEXT_CLIP.with(|cell| cell.replace(Some(bounds)));
@@ -350,7 +439,14 @@ impl LauncherUi {
         super::pop_text_clip(saved_clip);
         let labels = self.name_labels.finish_capture();
         if let Some(layer) = layer.as_mut() { layer.labels = labels; }
-        layer
+        let layer = Rc::new(layer?);
+        if let Some(key) = key {
+            self.group_pages.insert(CachedPage { key, layer: Rc::clone(&layer), grid: self.grid,
+                placements: self.placements.clone(), hits: self.card_hits.clone(),
+                missing_paths: self.missing_paths.clone(), max_scroll: self.max_scroll,
+                grid_top: self.grid_top, grid_bottom: self.grid_bottom });
+        }
+        Some(layer)
     }
 
     pub(super) fn paint_group_transition(&mut self, graphics: *mut GpGraphics, client: RECT,
@@ -372,7 +468,7 @@ impl LauncherUi {
             let outgoing = if let Some(previous) = self.group_transition.take() {
                 // A rapid switch starts from the current composite, including both
                 // partly visible pages, instead of snapping to the previous target.
-                previous.snapshot(bounds, Instant::now())
+                previous.snapshot(bounds, Instant::now()).map(Rc::new)
             } else {
                 outgoing_page.swap(self);
                 let layer = self.capture_group_layer(client, app_data, bounds);
@@ -392,8 +488,12 @@ impl LauncherUi {
         let now = Instant::now();
         if self.group_transition.as_ref().is_some_and(|transition|
             now.saturating_duration_since(transition.started) >= DURATION) {
-            // Leave the final repaint to the normal renderer and release both images.
-            self.group_transition = None;
+            // Present the already prepared final page. Rebuilding every icon
+            // and long name on this frame would add a hitch as the motion ends.
+            let transition = self.group_transition.take().unwrap();
+            transition.incoming.paint(graphics, 0, 1.0);
+            self.name_labels.paint(graphics, &transition.incoming.labels, 0, 1.0, transition.incoming.bounds);
+            return true;
         }
         if let Some(transition) = self.group_transition.as_ref() {
             transition.paint(graphics, &mut self.name_labels, now);
@@ -486,6 +586,19 @@ mod tests {
             for alpha in [0.0, 0.4, 1.0] {
                 let mut expected = Layer::capture(bounds, |_| {}).unwrap();
                 layer.blend_into(&mut expected, offset, alpha);
+                let mut snapshot = Layer::capture(bounds, |_| {}).unwrap();
+                layer.blend_native_into(&mut snapshot, offset, alpha);
+                layer.blend_native_into(&mut snapshot, -offset, 1.0-alpha);
+                layer.blend_into(&mut expected, -offset, 1.0-alpha);
+                unsafe { GdiFlush(); }
+                let expected_pixels = unsafe { std::slice::from_raw_parts(expected.bitmap.bits,
+                    (expected.bitmap.width*expected.bitmap.height*4) as usize) };
+                let actual_pixels = unsafe { std::slice::from_raw_parts(snapshot.bitmap.bits, expected_pixels.len()) };
+                assert!(expected_pixels.iter().zip(actual_pixels).all(|(a,b)|
+                    (*a as i32-*b as i32).abs() <= 2), "native snapshots retain premultiplied RGB and alpha");
+                // Restore the single-source reference for opaque destination checks.
+                let mut expected = Layer::capture(bounds, |_| {}).unwrap();
+                layer.blend_into(&mut expected, offset, alpha);
                 let base = super::super::name_labels::tests::render(340, 240, 0xFF123751, |_| {});
                 let actual = super::super::name_labels::tests::render(340, 240, 0xFF123751, |graphics|
                     layer.paint(graphics, offset, alpha));
@@ -535,6 +648,10 @@ mod tests {
             println!("transition_prepare {width}x{height}: {:.2} ms", before.elapsed().as_secs_f64()*1000.0);
             let sparse_area: i32 = incoming.regions.iter().map(|rect| (rect.right-rect.left)*(rect.bottom-rect.top)).sum();
             println!("transition_regions {width}x{height}: {} regions, {sparse_area}/{} pixels", incoming.regions.len(), incoming.bitmap.width*incoming.bitmap.height);
+            let before = Instant::now();
+            let repeated = ui.capture_group_layer(client, &data, bounds).unwrap();
+            println!("transition_prepare_cached {width}x{height}: {:.2} ms", before.elapsed().as_secs_f64()*1000.0);
+            assert!(Rc::ptr_eq(&incoming, &repeated));
             let transition = GroupTransition { outgoing, incoming, started: Instant::now(), direction: 1, distance: 100 };
             let scene = Bitmap::new(width,height).unwrap();
             let target = Bitmap::new(width,height).unwrap();
@@ -618,6 +735,59 @@ mod tests {
     }
 
     #[test]
+    fn recent_pages_reuse_pixels_restore_hit_tests_and_refresh_changed_content() {
+        let mut data = data();
+        let mut ui = LauncherUi::new(&data, 96);
+        let bounds = ui.cards_viewport(client(), &data.settings.theme);
+        let first = ui.capture_group_layer(client(), &data, bounds).unwrap();
+        let first_hits: Vec<_> = ui.card_hits.iter().map(|hit| hit.item_id.clone()).collect();
+        ui.card_hits.clear(); ui.grid = None; ui.placements.clear();
+        let repeated = ui.capture_group_layer(client(), &data, bounds).unwrap();
+        assert!(Rc::ptr_eq(&first, &repeated), "returning to a prepared group must share its pixels");
+        assert_eq!(first_hits, ui.card_hits.iter().map(|hit| hit.item_id.clone()).collect::<Vec<_>>());
+        assert!(ui.grid.is_some() && !ui.placements.is_empty());
+        let hit = ui.card_hits.first().unwrap().rect;
+        assert_eq!(ui.item_at(hit.left+1,hit.top+1).as_deref(), Some("a"));
+        ui.select_item("a");
+        let selected = ui.capture_group_layer(client(), &data, bounds).unwrap();
+        assert!(!Rc::ptr_eq(&first, &selected), "selection borders are part of the captured page");
+        data.library.items[0].name = "Changed name".into();
+        let edited = ui.capture_group_layer(client(), &data, bounds).unwrap();
+        assert!(!Rc::ptr_eq(&selected, &edited));
+        data.settings.theme.icon.size += 4;
+        let restyled = ui.capture_group_layer(client(), &data, bounds).unwrap();
+        assert!(!Rc::ptr_eq(&edited, &restyled));
+        ui.scroll_offset = 80;
+        let scrolled = ui.capture_group_layer(client(), &data, bounds).unwrap();
+        assert!(!Rc::ptr_eq(&restyled, &scrolled));
+        let larger = RECT { right: 900, ..client() };
+        let bounds = ui.cards_viewport(larger, &data.settings.theme);
+        let resized = ui.capture_group_layer(larger, &data, bounds).unwrap();
+        assert!(!Rc::ptr_eq(&scrolled, &resized));
+        assert!(ui.group_pages.pages.len() <= 3 && ui.group_pages.bytes() <= 64*1024*1024);
+        ui.set_dpi(144);
+        assert!(ui.group_pages.pages.is_empty());
+    }
+
+    #[test]
+    fn page_cache_does_not_reuse_hover_poses_and_cancellation_releases_it() {
+        let data = data();
+        let mut ui = LauncherUi::new(&data, 96);
+        let bounds = ui.cards_viewport(client(), &data.settings.theme);
+        let first = ui.capture_group_layer(client(), &data, bounds).unwrap();
+        ui.hover_animations.insert("a".into(), HoverAnimation { from: 1.0, target: 1.0, started: Instant::now() });
+        let hovered = ui.capture_group_layer(client(), &data, bounds).unwrap();
+        assert!(!Rc::ptr_eq(&first, &hovered));
+        assert_eq!(ui.group_pages.pages.len(), 1, "transient poses must not replace stable pages");
+        ui.reset_hover();
+        assert!(Rc::ptr_eq(&first, &ui.capture_group_layer(client(), &data, bounds).unwrap()));
+        ui.cancel_group_transition();
+        assert!(ui.group_pages.pages.is_empty());
+        // A live transition or snapshot keeps its shared layer until it finishes.
+        assert!(first.bitmap.width > 0 && !first.image.is_null());
+    }
+
+    #[test]
     fn page_motion_reverses_without_a_gap_and_settles_at_exact_endpoints() {
         let start = Frame::at(Duration::ZERO, 1, 80);
         assert_eq!((start.outgoing_y, start.incoming_y, start.incoming_alpha), (0, 80, 0.0));
@@ -659,7 +829,7 @@ mod tests {
             assert!(ui.selected_ids().is_empty());
             ui.group_transition.as_mut().unwrap().started = Instant::now() - DURATION;
             assert!(!ui.hover_dirty_rects().is_empty(), "late timers still request the final repaint");
-            assert!(!paint_transition(&mut ui, &data, false));
+            assert!(paint_transition(&mut ui, &data, false), "the prepared final frame must be presented");
             assert!(ui.group_transition.is_none());
             assert!(!ui.interaction_animation_active());
             assert_eq!(ui.item_at(hit.left+1, hit.top+1).as_deref(), Some("c"));
