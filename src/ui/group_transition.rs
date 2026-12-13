@@ -24,7 +24,7 @@ use crate::desktop::Placement;
 use crate::motion::CardMotion;
 use crate::storage::AppData;
 
-const DURATION: Duration = Duration::from_millis(320);
+const DURATION: Duration = Duration::from_millis(360);
 // GDI+ owns these premultiplied pixels. Native GDI text cannot write their alpha.
 const PIXEL_FORMAT_PARGB: i32 = 0x000E200B;
 
@@ -251,18 +251,19 @@ pub(super) struct GroupTransition {
 struct Frame {
     outgoing_y: i32,
     incoming_y: i32,
-    incoming_alpha: f32,
 }
 
 impl Frame {
     fn at(elapsed: Duration, direction: i32, distance: i32) -> Self {
         let progress = (elapsed.as_secs_f32() / DURATION.as_secs_f32()).clamp(0.0, 1.0);
-        let eased = (progress * std::f32::consts::FRAC_PI_2).sin();
+        // Smootherstep starts and ends with zero velocity and acceleration,
+        // keeping a full-page push calm even when the viewport is tall.
+        let eased = progress * progress * progress
+            * (progress * (progress * 6.0 - 15.0) + 10.0);
         let travel = (eased * distance as f32).round() as i32;
         Self {
             outgoing_y: -travel * direction,
             incoming_y: (distance - travel) * direction,
-            incoming_alpha: eased,
         }
     }
 }
@@ -283,18 +284,16 @@ impl GroupTransition {
             // background afterwards, retaining native ClearType subpixels.
             GdipSetInterpolationMode(graphics, InterpolationModeNearestNeighbor);
         }
-        self.outgoing.paint(graphics, frame.outgoing_y, 1.0 - frame.incoming_alpha);
-        self.incoming.paint(graphics, frame.incoming_y, frame.incoming_alpha);
+        self.outgoing.paint(graphics, frame.outgoing_y, 1.0);
+        self.incoming.paint(graphics, frame.incoming_y, 1.0);
         unsafe { GdipRestoreGraphics(graphics, saved); }
     }
 
     fn paint(&self, graphics: *mut GpGraphics, names: &mut NameLabels, now: Instant) {
         let frame = self.frame(now);
         self.paint_images(graphics, &frame);
-        names.paint(graphics, &self.outgoing.labels, frame.outgoing_y,
-            1.0 - frame.incoming_alpha, self.incoming.bounds);
-        names.paint(graphics, &self.incoming.labels, frame.incoming_y,
-            frame.incoming_alpha, self.incoming.bounds);
+        names.paint(graphics, &self.outgoing.labels, frame.outgoing_y, 1.0, self.incoming.bounds);
+        names.paint(graphics, &self.incoming.labels, frame.incoming_y, 1.0, self.incoming.bounds);
     }
 
     fn snapshot(&self, bounds: RECT, now: Instant) -> Option<Layer> {
@@ -302,13 +301,13 @@ impl GroupTransition {
         // into an RGBA snapshot would lose its destination-dependent coverage.
         let frame = self.frame(now);
         let mut layer = Layer::capture(bounds, |_| {})?;
-        self.outgoing.blend_native_into(&mut layer, frame.outgoing_y, 1.0 - frame.incoming_alpha);
-        self.incoming.blend_native_into(&mut layer, frame.incoming_y, frame.incoming_alpha);
+        self.outgoing.blend_native_into(&mut layer, frame.outgoing_y, 1.0);
+        self.incoming.blend_native_into(&mut layer, frame.incoming_y, 1.0);
         unsafe { GdiFlush(); }
         layer.regions = layer.occupied_regions();
-        for (source, offset, alpha) in [(&self.outgoing, frame.outgoing_y, 1.0 - frame.incoming_alpha),
-            (&self.incoming, frame.incoming_y, frame.incoming_alpha)] {
-            layer.labels.extend(source.labels.iter().filter_map(|label| label.transformed(offset, alpha, bounds)));
+        for (source, offset) in [(&self.outgoing, frame.outgoing_y),
+            (&self.incoming, frame.incoming_y)] {
+            layer.labels.extend(source.labels.iter().filter_map(|label| label.transformed(offset, 1.0, bounds)));
         }
         Some(layer)
     }
@@ -477,10 +476,12 @@ impl LauncherUi {
             };
             if let Some(outgoing) = outgoing {
                 if let Some(incoming) = self.capture_group_layer(client, app_data, bounds) {
-                    let distance = ((bounds.bottom - bounds.top) as f32 * 0.16).round() as i32;
+                    // Push the entire icon viewport as one page. Keeping both
+                    // layers opaque removes the fade-out/disappearance effect.
+                    let distance = (bounds.bottom - bounds.top).max(1);
                     self.group_transition = Some(GroupTransition {
                         outgoing, incoming, started: Instant::now(), direction,
-                        distance: distance.clamp(self.px(48), self.px(128)),
+                        distance,
                     });
                 }
             }
@@ -788,20 +789,26 @@ mod tests {
     }
 
     #[test]
-    fn page_motion_reverses_without_a_gap_and_settles_at_exact_endpoints() {
-        let start = Frame::at(Duration::ZERO, 1, 80);
-        assert_eq!((start.outgoing_y, start.incoming_y, start.incoming_alpha), (0, 80, 0.0));
-        let end = Frame::at(DURATION, 1, 80);
-        assert_eq!((end.outgoing_y, end.incoming_y, end.incoming_alpha), (-80, 0, 1.0));
-        let mut previous = 0.0;
+    fn full_page_push_reverses_without_fading_and_settles_at_exact_endpoints() {
+        let distance = 480;
+        let start = Frame::at(Duration::ZERO, 1, distance);
+        assert_eq!((start.outgoing_y, start.incoming_y), (0, distance));
+        let end = Frame::at(DURATION, 1, distance);
+        assert_eq!((end.outgoing_y, end.incoming_y), (-distance, 0));
+        let first = Frame::at(Duration::from_millis(1), 1, distance);
+        let middle = Frame::at(DURATION / 2, 1, distance);
+        assert!(first.outgoing_y.abs() <= 1, "the page starts gently");
+        assert!(middle.outgoing_y.abs() > first.outgoing_y.abs(), "the page gains speed smoothly");
+        let mut previous_travel = 0;
         for millis in 0..=400 {
-            let forward = Frame::at(Duration::from_millis(millis), 1, 80);
-            let reverse = Frame::at(Duration::from_millis(millis), -1, 80);
-            assert!(forward.incoming_alpha >= previous && forward.incoming_alpha <= 1.0);
+            let forward = Frame::at(Duration::from_millis(millis), 1, distance);
+            let reverse = Frame::at(Duration::from_millis(millis), -1, distance);
+            let travel = -forward.outgoing_y;
+            assert!(travel >= previous_travel && travel <= distance);
             assert_eq!(forward.outgoing_y, -reverse.outgoing_y);
             assert_eq!(forward.incoming_y, -reverse.incoming_y);
-            assert_eq!(forward.incoming_y - forward.outgoing_y, 80);
-            previous = forward.incoming_alpha;
+            assert_eq!(forward.incoming_y - forward.outgoing_y, distance);
+            previous_travel = travel;
         }
     }
 
@@ -821,6 +828,7 @@ mod tests {
             assert_eq!(ui.scroll_offset, 0);
             assert!(paint_transition(&mut ui, &data, true));
             assert!(ui.pending_group.is_none());
+            assert_eq!(ui.group_transition.as_ref().unwrap().distance, bounds.bottom - bounds.top);
             let hit = ui.card_hits.first().expect("incoming layout").rect;
             assert!(ui.item_at(hit.left+1, hit.top+1).is_none());
             assert!(!ui.pointer_down(hit.left+1, hit.top+1, false, false));
