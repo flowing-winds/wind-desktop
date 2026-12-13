@@ -558,6 +558,24 @@ mod tests {
                 println!("transition_frame {width}x{height} path={}: median {:.2} ms, p95 {:.2} ms",
                     if old_path { "full_gdiplus" } else { "sparse_native" }, samples[12], samples[22]);
             }
+            // Isolate repeated ellipsis measurement from icon compositing.
+            // Both cases retain the same native ClearType background and font.
+            for cached in [false, true] {
+                let mut labels = transition.incoming.labels.clone();
+                if !cached { for label in &mut labels { label.use_original_layout(); } }
+                let mut samples = Vec::new();
+                for _ in 0..24 {
+                    let before = Instant::now();
+                    unsafe { BitBlt(target.hdc, 0, 0, width, height, scene.hdc, 0, 0, SRCCOPY); }
+                    ui.name_labels.paint(graphics, &labels, -40, 0.4, bounds);
+                    ui.name_labels.paint(graphics, &labels, 60, 0.6, bounds);
+                    unsafe { GdiFlush(); }
+                    samples.push(before.elapsed().as_secs_f64()*1000.0);
+                }
+                samples.sort_by(f64::total_cmp);
+                println!("transition_names {width}x{height} cached={cached}: median {:.2} ms, p95 {:.2} ms",
+                    samples[12], samples[22]);
+            }
             let before = Instant::now();
             let _retarget = transition.snapshot(bounds, transition.started+Duration::from_millis(140)).unwrap();
             println!("transition_retarget {width}x{height}: {:.2} ms", before.elapsed().as_secs_f64()*1000.0);

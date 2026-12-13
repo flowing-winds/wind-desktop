@@ -1,10 +1,13 @@
+use std::collections::HashMap;
 use std::ptr::null_mut;
+use std::rc::Rc;
 
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::{
     AlphaBlend, BitBlt, CreateRectRgn, DeleteObject, DrawTextW, GetClipRgn, IntersectClipRect,
     SelectClipRgn, SelectObject, SetBkMode, SetTextColor, AC_SRC_OVER, BLENDFUNCTION, DT_CENTER,
-    DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HDC, HFONT, SRCCOPY, TRANSPARENT,
+    DT_CALCRECT, DT_END_ELLIPSIS, DT_MODIFYSTRING, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
+    HDC, HFONT, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::Graphics::GdiPlus::{
     GpGraphics, RectF, StringAlignmentCenter, StringAlignmentNear,
@@ -29,9 +32,13 @@ pub(super) struct Label {
     opacity: f32,
     utf16: Vec<u16>,
     font: HFONT,
+    prepared: Option<Rc<[u16]>>,
 }
 
 impl Label {
+    #[cfg(test)]
+    pub(super) fn use_original_layout(&mut self) { self.prepared = None; }
+
     pub(super) fn transformed(&self, offset: i32, opacity: f32, bounds: RECT) -> Option<Self> {
         let mut label = self.clone();
         label.rect.top += offset;
@@ -116,9 +123,10 @@ fn paint_batch(target: HDC, labels: &[&Label], offset: i32, alpha: u8, clip: REC
             rect.left -= origin_x; rect.right -= origin_x;
             rect.top -= origin_y; rect.bottom -= origin_y;
             let flags = DT_SINGLELINE | DT_NOPREFIX | DT_CENTER
-                | if label.ellipsis { DT_END_ELLIPSIS } else { 0 }
+                | if label.ellipsis && label.prepared.is_none() { DT_END_ELLIPSIS } else { 0 }
                 | if label.center_vertically { DT_VCENTER } else { 0 };
-            DrawTextW(dc, label.utf16.as_ptr(), label.utf16.len() as i32, &mut rect, flags);
+            let text = label.prepared.as_deref().unwrap_or(&label.utf16);
+            DrawTextW(dc, text.as_ptr(), text.len() as i32, &mut rect, flags);
             SelectObject(dc, previous);
         }
         if let Some(color) = previous_color { SetTextColor(dc, color); }
@@ -136,6 +144,15 @@ fn paint_batch(target: HDC, labels: &[&Label], offset: i32, alpha: u8, clip: REC
 pub(super) struct NameLabels {
     recording: Option<Vec<Label>>,
     surface: Option<Surface>,
+    layouts: HashMap<(usize, i32, Vec<u16>), PreparedLayout>,
+    layout_clock: u64,
+}
+
+const LAYOUT_LIMIT: usize = 256;
+
+struct PreparedLayout {
+    text: Rc<[u16]>,
+    used: u64,
 }
 
 impl NameLabels {
@@ -148,13 +165,57 @@ impl NameLabels {
         let clip = TEXT_CLIP.with(|cell| cell.get()).unwrap_or(rect);
         let label = Label { face: face.to_vec(), text: text.into(), size, bold, rect, clip, color,
             ellipsis, center_vertically, opacity: 1.0, utf16: text.encode_utf16().collect(),
-            font: text_font(face, size, bold) };
+            font: text_font(face, size, bold), prepared: None };
         if let Some(recording) = self.recording.as_mut() { recording.push(label); }
         else { label.paint(graphics, &mut self.surface); }
     }
 
     pub(super) fn begin_capture(&mut self) { self.recording = Some(Vec::new()); }
-    pub(super) fn finish_capture(&mut self) -> Vec<Label> { self.recording.take().unwrap_or_default() }
+    pub(super) fn finish_capture(&mut self) -> Vec<Label> {
+        let mut labels = self.recording.take().unwrap_or_default();
+        // DrawText's ellipsis handling measures and truncates the same name
+        // repeatedly. Resolve it once with GDI, then retain DrawText for exactly
+        // the same centering, font fallback, glyph spacing and ClearType pixels.
+        // CALCRECT does not draw, so a tiny measuring DC is sufficient.
+        let mut measuring = None;
+        for label in &mut labels {
+            if !label.ellipsis || label.font.is_null() { continue; }
+            self.layout_clock = self.layout_clock.wrapping_add(1);
+            let key = (label.font as usize, label.rect.right-label.rect.left, label.utf16.clone());
+            if let Some(layout) = self.layouts.get_mut(&key) {
+                layout.used = self.layout_clock;
+                label.prepared = Some(Rc::clone(&layout.text));
+                continue;
+            }
+            if measuring.is_none() { measuring = Surface::new(1, 1); }
+            let Some(dc) = measuring.as_ref().map(|surface| surface.hdc) else { continue; };
+            // DT_MODIFYSTRING requires four extra UTF-16 code units, including
+            // room for the terminator. The original text remains available for
+            // fallback and for the normal opaque renderer.
+            let mut text = label.utf16.clone();
+            text.resize(text.len()+4, 0);
+            let mut rect = label.rect;
+            let height = unsafe {
+                let previous = SelectObject(dc, label.font);
+                let height = DrawTextW(dc, text.as_mut_ptr(), label.utf16.len() as i32, &mut rect,
+                    DT_SINGLELINE | DT_NOPREFIX | DT_CENTER | DT_END_ELLIPSIS
+                        | DT_MODIFYSTRING | DT_CALCRECT);
+                SelectObject(dc, previous);
+                height
+            };
+            if height == 0 { continue; }
+            let length = text.iter().position(|unit| *unit == 0).unwrap_or(text.len());
+            text.truncate(length);
+            let text: Rc<[u16]> = text.into();
+            if self.layouts.len() >= LAYOUT_LIMIT {
+                if let Some(oldest) = self.layouts.iter().min_by_key(|(_, layout)| layout.used)
+                    .map(|(key, _)| key.clone()) { self.layouts.remove(&oldest); }
+            }
+            self.layouts.insert(key, PreparedLayout { text: Rc::clone(&text), used: self.layout_clock });
+            label.prepared = Some(text);
+        }
+        labels
+    }
 
     pub(super) fn paint(&mut self, graphics: *mut GpGraphics, labels: &[Label],
         offset: i32, opacity: f32, bounds: RECT) {
@@ -183,7 +244,10 @@ impl NameLabels {
         if !batch.is_empty() { paint_batch(target.hdc, &batch, offset, batch_alpha, clip, &mut self.surface); }
     }
 
-    pub(super) fn clear(&mut self) { self.recording = None; self.surface = None; }
+    pub(super) fn clear(&mut self) {
+        self.recording = None; self.surface = None;
+        self.layouts.clear(); self.layout_clock = 0;
+    }
 }
 
 #[cfg(test)]
@@ -253,7 +317,8 @@ pub(super) mod tests {
             let mut rect = label.rect;
             let text: Vec<u16> = label.text.encode_utf16().collect();
             DrawTextW(hdc, text.as_ptr(), text.len() as i32, &mut rect, DT_SINGLELINE | DT_NOPREFIX
-                | DT_CENTER | DT_END_ELLIPSIS | if label.center_vertically { DT_VCENTER } else { 0 });
+                | DT_CENTER | if label.ellipsis { DT_END_ELLIPSIS } else { 0 }
+                | if label.center_vertically { DT_VCENTER } else { 0 });
             SelectObject(hdc, previous);
             DeleteObject(font);
             GdipReleaseDC(graphics, hdc);
@@ -299,8 +364,58 @@ pub(super) mod tests {
                 if alpha == 255 { assert_eq!(actual, full); }
             }
             names.clear();
-            assert!(names.surface.is_none() && names.recording.is_none());
+            assert!(names.surface.is_none() && names.recording.is_none() && names.layouts.is_empty());
         }
+    }
+
+    #[test]
+    fn cached_ellipsis_keeps_native_layout_for_narrow_names_and_complex_unicode() {
+        let _ui = ui();
+        let bounds = RECT { left: 0, top: 0, right: 300, bottom: 110 };
+        let mut names = NameLabels::default();
+        for size in [12, 16, 24, 32] {
+            for width in [8, 17, 57, 112, 183, 224] {
+                for text in ["DeepSeek Haichat Long Name", "工作资料和学习工具长名称",
+                    "OpenAI ChatGPT 名称", "مرحبا بالعالم", "Hello 😀 test", "a\tb\nc",
+                    "e\u{0301}cole combining", "日本語の長い名前", "한국어 긴 이름",
+                    "हिन्दी नाम लंबा", "👨‍👩‍👧 family 😀😀😀", "space at end   "] {
+                    for center in [false, true] {
+                        names.begin_capture();
+                        names.draw(null_mut(), &super::super::wide("Segoe UI"), size, true, text,
+                            RectF { X: 11.0, Y: 9.0, Width: width as f32, Height: (size+35) as f32 },
+                            0xFFFFFFFF, true, center);
+                        let labels = names.finish_capture();
+                        assert!(labels[0].prepared.is_some(), "ellipsis must be resolved before animation");
+                        let expected = render(300, 110, 0xFF172135, |graphics| native(graphics, &labels[0]));
+                        let actual = render(300, 110, 0xFF172135, |graphics|
+                            names.paint(graphics, &labels, 0, 1.0, bounds));
+                        assert_eq!(actual, expected, "cached native ellipsis: {text}, {size}px, {width}px, center={center}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn prepared_layouts_are_reused_bounded_and_owned_by_rapid_switch_snapshots() {
+        let _ui = ui();
+        let mut names = NameLabels::default();
+        let first = record(&mut names, 16, "DeepSeek Haichat Long Name", 0xFFFFFFFF, false);
+        let second = record(&mut names, 16, "DeepSeek Haichat Long Name", 0xFFFFFFFF, false);
+        assert!(Rc::ptr_eq(first[0].prepared.as_ref().unwrap(), second[0].prepared.as_ref().unwrap()));
+        let wider = record(&mut names, 24, "DeepSeek Haichat Long Name", 0xFFFFFFFF, false);
+        assert!(!Rc::ptr_eq(first[0].prepared.as_ref().unwrap(), wider[0].prepared.as_ref().unwrap()));
+        for index in 0..LAYOUT_LIMIT+10 {
+            record(&mut names, 16, &format!("Name {index}"), 0xFFFFFFFF, false);
+        }
+        assert_eq!(names.layouts.len(), LAYOUT_LIMIT);
+        let bounds = RECT { left: 0, top: 0, right: 300, bottom: 100 };
+        let snapshot = first[0].transformed(7, 0.5, bounds).unwrap();
+        assert!(Rc::ptr_eq(first[0].prepared.as_ref().unwrap(), snapshot.prepared.as_ref().unwrap()));
+        names.clear();
+        let expected = render(300, 100, 0xFF172135, |graphics| native(graphics, &first[0]));
+        let actual = render(300, 100, 0xFF172135, |graphics| names.paint(graphics, &first, 0, 1.0, bounds));
+        assert_eq!(actual, expected, "live page records retain their layout after cache eviction");
     }
 
     #[test]
