@@ -54,7 +54,7 @@ use windows_sys::Win32::UI::Shell::{
     NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
+    AppendMenuW, BringWindowToTop, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
     DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect, GetCursorPos,
     GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, KillTimer,
     GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsWindowVisible,
@@ -66,7 +66,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDI_APPLICATION,
     MB_ICONERROR,
     MB_OK, MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE,
-    SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, TPM_NONOTIFY, TPM_RIGHTBUTTON, TPM_RETURNCMD,
+    SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, TPM_NONOTIFY,
+    TPM_RIGHTBUTTON, TPM_RETURNCMD,
+    HWND_NOTOPMOST, HWND_TOPMOST,
     WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY,
     WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HOTKEY,
     WM_KEYDOWN,
@@ -122,10 +124,12 @@ extern "system" {
 }
 
 // windows-sys 0.59 does not expose AttachThreadInput in either of the obvious
-// modules, so declare it here like ChooseColorW above.
+// modules, and SwitchToThisWindow is undocumented, so bind both from user32
+// like ChooseColorW above.
 #[link(name = "user32")]
 extern "system" {
     fn AttachThreadInput(id_attach: u32, id_attach_to: u32, f_attach: i32) -> i32;
+    fn SwitchToThisWindow(hwnd: HWND, f_alt_tab: i32);
 }
 
 const TIMER_ID: usize = 1;
@@ -662,14 +666,29 @@ unsafe fn bring_to_foreground(hwnd: HWND) {
         GetWindowThreadProcessId(foreground, null_mut())
     };
     let current_thread = GetCurrentThreadId();
-    let attached = foreground_thread != 0
-        && foreground_thread != current_thread
-        && AttachThreadInput(current_thread, foreground_thread, 1) != 0;
+    let attach = foreground_thread != 0 && foreground_thread != current_thread;
+    if attach {
+        AttachThreadInput(current_thread, foreground_thread, 1);
+    }
+
+    BringWindowToTop(hwnd);
+    // Lift the window above whatever currently owns the front, then drop the
+    // always-on-top flag again so it does not stay pinned.
+    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     SetForegroundWindow(hwnd);
-    SetFocus(hwnd);
-    if attached {
+    if GetForegroundWindow() != hwnd {
+        // Undocumented but reliable fallback: behaves like an Alt+Tab switch,
+        // which ignores the foreground lock entirely.
+        SwitchToThisWindow(hwnd, 1);
+    }
+
+    if attach {
         AttachThreadInput(current_thread, foreground_thread, 0);
     }
+    // Focus last: detaching the input queue hands focus back to the previous
+    // thread, so this call has to come after the queues are separate again.
+    SetFocus(hwnd);
 }
 
 unsafe fn show_window(hwnd: HWND) {
