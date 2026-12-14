@@ -17,10 +17,11 @@ const PIXEL_FORMAT_PARGB: i32 = 0x000E_200B;
 const CACHE_LIMIT: usize = 192;
 const CACHE_BUDGET_BYTES: usize = 6 * 1024 * 1024;
 
-/// The icon pre-scaled to the size it occupies on screen. GDI+ clips paths
-/// without anti-aliasing, so rounded corners are painted by filling the tile's
-/// rounded rect with this layer as a texture brush instead of clipping it: a
-/// path fill is anti-aliased and reproduces the layer pixel for pixel.
+/// The icon pre-scaled to the size it occupies on screen, with the tile's
+/// rounded corners cut into its alpha. GDI+ clips paths without anti-aliasing
+/// (a clipped corner only ever has 0 or 255 alpha), so the corners are masked
+/// with a coverage ramp instead. Drawing the layer is then an ordinary image
+/// draw, which keeps the hover zoom a plain world transform.
 /// `_pixels` backs the GDI+ bitmap and must outlive it.
 pub(super) struct IconLayer {
     image: *mut GpImage,
@@ -102,9 +103,15 @@ impl IconLayerCache {
     }
 }
 
-/// Scales the icon into a destination-sized layer with high quality filtering
-/// and the configured opacity baked in.
-pub(super) fn render(icon: ShellIcon, dest: RECT, opacity: &ImageOpacity) -> Option<IconLayer> {
+/// Scales the icon into a destination-sized layer with high quality filtering,
+/// bakes in the configured opacity and cuts the tile's rounded corners.
+pub(super) fn render(
+    icon: ShellIcon,
+    dest: RECT,
+    tile: RECT,
+    radius: i32,
+    opacity: &ImageOpacity,
+) -> Option<IconLayer> {
     if icon.image.is_null() || icon.width <= 0 || icon.height <= 0 {
         return None;
     }
@@ -112,7 +119,7 @@ pub(super) fn render(icon: ShellIcon, dest: RECT, opacity: &ImageOpacity) -> Opt
     let height = (dest.bottom - dest.top).max(1);
     let stride = width.checked_mul(4)?;
     let length = (stride as usize).checked_mul(height as usize)?;
-    let pixels = vec![0u8; length];
+    let mut pixels = vec![0u8; length];
 
     let mut bitmap: *mut GpBitmap = null_mut();
     if unsafe {
@@ -138,13 +145,53 @@ pub(super) fn render(icon: ShellIcon, dest: RECT, opacity: &ImageOpacity) -> Opt
             icon.height, UnitPixel, opacity.0 as _, 0, null_mut());
         GdipDeleteGraphics(graphics);
     }
+    cut_rounded_corners(&mut pixels, width, height, dest, tile, radius);
     Some(IconLayer { image, width, height, _pixels: pixels })
+}
+
+/// Multiplies the premultiplied layer by the tile's rounded-rect coverage. The
+/// signed distance to the rounded rect gives a one pixel anti-aliasing ramp,
+/// which is the same shape GDI+ fills for the tile background.
+fn cut_rounded_corners(pixels: &mut [u8], width: i32, height: i32, dest: RECT, tile: RECT, radius: i32) {
+    let half_width = (tile.right - tile.left) as f32 / 2.0;
+    let half_height = (tile.bottom - tile.top) as f32 / 2.0;
+    let radius = (radius.max(0) as f32).min(half_width).min(half_height);
+    if radius <= 0.0 {
+        return;
+    }
+    let center_x = (tile.left + tile.right) as f32 / 2.0;
+    let center_y = (tile.top + tile.bottom) as f32 / 2.0;
+    let inner_x = half_width - radius;
+    let inner_y = half_height - radius;
+    for y in 0..height {
+        let point_y = (dest.top + y) as f32 + 0.5;
+        let offset_y = (point_y - center_y).abs() - inner_y;
+        for x in 0..width {
+            let point_x = (dest.left + x) as f32 + 0.5;
+            let offset_x = (point_x - center_x).abs() - inner_x;
+            let outside = offset_x.max(0.0).hypot(offset_y.max(0.0));
+            let inside = offset_x.max(offset_y).min(0.0);
+            let coverage = (0.5 - (outside + inside - radius)).clamp(0.0, 1.0);
+            if coverage >= 1.0 {
+                continue;
+            }
+            let index = ((y * width + x) * 4) as usize;
+            if coverage <= 0.0 {
+                pixels[index..index + 4].fill(0);
+                continue;
+            }
+            // Premultiplied pixels scale all four channels by the coverage.
+            let alpha = (coverage * 255.0).round() as u32;
+            for channel in 0..4 {
+                pixels[index + channel] = ((pixels[index + channel] as u32 * alpha + 127) / 255) as u8;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::ui::fill_icon_layer;
     use windows_sys::Win32::Graphics::GdiPlus::{
         GdiplusStartup, GdiplusStartupInput, GdiplusStartupOutput,
     };
@@ -178,60 +225,49 @@ pub(super) mod tests {
         RECT { left: 0, top: 0, right: size, bottom: size }
     }
 
-    fn alpha_at(pixels: &[u8], size: i32, x: i32, y: i32) -> u8 {
-        pixels[((y * size + x) * 4 + 3) as usize]
+    fn alpha_at(layer: &IconLayer, x: i32, y: i32) -> u8 {
+        layer._pixels[((y * layer.width + x) * 4 + 3) as usize]
     }
 
     #[test]
-    fn textured_path_fill_keeps_rounded_corners_anti_aliased() {
+    fn rounded_corners_keep_an_anti_aliased_edge() {
         start_gdiplus();
         let size = 60;
         let tile = tile_rect(size);
         let (icon, _pixels) = opaque_icon(size);
-        let layer = render(icon, tile, &ImageOpacity(null_mut())).expect("icon layer");
-
-        let target_pixels = vec![0u8; (size * size * 4) as usize];
-        let mut target: *mut GpBitmap = null_mut();
-        assert_eq!(unsafe {
-            GdipCreateBitmapFromScan0(size, size, size * 4, PIXEL_FORMAT_PARGB,
-                target_pixels.as_ptr(), &mut target)
-        }, 0);
-        let mut graphics: *mut GpGraphics = null_mut();
-        assert_eq!(unsafe { GdipGetImageGraphicsContext(target as *mut GpImage, &mut graphics) }, 0);
-        unsafe {
-            GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
-            GdipSetPixelOffsetMode(graphics, PixelOffsetModeNone);
-            fill_icon_layer(graphics, layer.image(), layer.width(), layer.height(), tile, tile, 16);
-            GdipDeleteGraphics(graphics);
+        let layer = render(icon, tile, tile, 16, &ImageOpacity(null_mut())).expect("icon layer");
+        assert_eq!(alpha_at(&layer, 0, 0), 0, "the rounded corner must be transparent");
+        assert_eq!(alpha_at(&layer, size - 1, size - 1), 0);
+        assert_eq!(alpha_at(&layer, size / 2, size / 2), 255, "the icon body stays opaque");
+        let mut partial = 0;
+        for y in 0..size {
+            for x in 0..size {
+                let alpha = alpha_at(&layer, x, y);
+                if alpha > 0 && alpha < 255 {
+                    partial += 1;
+                }
+            }
         }
-
-        assert_eq!(alpha_at(&target_pixels, size, 0, 0), 0, "the rounded corner must be transparent");
-        assert_eq!(alpha_at(&target_pixels, size, size - 1, size - 1), 0);
-        assert_eq!(alpha_at(&target_pixels, size, size / 2, size / 2), 255, "the icon body stays opaque");
-        let partial = (0..size)
-            .flat_map(|y| (0..size).map(move |x| (x, y)))
-            .filter(|(x, y)| {
-                let alpha = alpha_at(&target_pixels, size, *x, *y);
-                alpha > 0 && alpha < 255
-            })
-            .count();
         // A clip path only produces 0 and 255; the ramp proves the corner is
         // anti-aliased instead of stair-stepped.
         assert!(partial >= 24, "expected an anti-aliased corner ramp, saw {partial} partial pixels");
-
-        unsafe { GdipDisposeImage(target as *mut GpImage) };
         unsafe { GdipDisposeImage(icon.image) };
     }
 
     #[test]
-    fn layer_keeps_the_scaled_icon_pixels() {
+    fn corners_are_left_alone_when_the_icon_clears_them() {
         start_gdiplus();
-        let size = 24;
+        let size = 60;
         let tile = tile_rect(size);
-        let (icon, _pixels) = opaque_icon(size);
-        let layer = render(icon, tile, &ImageOpacity(null_mut())).expect("icon layer");
-        assert_eq!((layer.width(), layer.height()), (size, size));
-        assert_eq!(alpha_at(&layer._pixels, size, size / 2, size / 2), 255);
+        let (icon, _pixels) = opaque_icon(20);
+        let dest = RECT { left: 20, top: 20, right: 40, bottom: 40 };
+        let layer = render(icon, dest, tile, 16, &ImageOpacity(null_mut())).expect("icon layer");
+        assert_eq!((layer.width(), layer.height()), (20, 20));
+        for y in 0..20 {
+            for x in 0..20 {
+                assert_eq!(alpha_at(&layer, x, y), 255, "an inset icon stays inside the rounded tile");
+            }
+        }
         unsafe { GdipDisposeImage(icon.image) };
     }
 
@@ -242,13 +278,13 @@ pub(super) mod tests {
         let tile = tile_rect(size);
         let (icon, _pixels) = opaque_icon(size);
         let mut cache = IconLayerCache::default();
-        let first = render(icon, tile, &ImageOpacity(null_mut())).expect("icon layer");
+        let first = render(icon, tile, tile, 6, &ImageOpacity(null_mut())).expect("icon layer");
         let pointer = first.image();
         cache.insert("icon".to_string(), first);
         assert_eq!(cache.get("icon").map(|entry| entry.0), Some(pointer));
         assert!(cache.bytes > 0);
 
-        let second = render(icon, tile, &ImageOpacity(null_mut())).expect("icon layer");
+        let second = render(icon, tile, tile, 6, &ImageOpacity(null_mut())).expect("icon layer");
         cache.insert("icon".to_string(), second);
         assert_eq!(cache.entries.len(), 1, "re-inserting a key must replace it");
         assert!(cache.bytes <= CACHE_BUDGET_BYTES);

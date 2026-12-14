@@ -20,13 +20,13 @@ use windows_sys::Win32::Graphics::GdiPlus::{
     GdipDeleteFontFamily, GdipDeleteGraphics, GdipDeletePath, GdipDeletePen,
     GdipDeleteStringFormat, GdipDisposeImage, GdipDrawImageRectRectI, GdipDrawLine, GdipDrawPath,
     GdipDrawString, GdipFillPath, GdipFillRectangleI, GdipGetDC, GdipGetImageHeight, GdipGetImageWidth,
-    GdipCreateBitmapFromScan0, GdipCreateTexture, GdipGetImageGraphicsContext, GdipDrawImageRectI, GdipReleaseDC,
+    GdipCreateBitmapFromScan0, GdipGetImageGraphicsContext, GdipDrawImageRectI, GdipReleaseDC,
     GdipRestoreGraphics, GdipSaveGraphics, GdipSetClipRectI, GdipSetCompositingQuality, GdipSetInterpolationMode,
     GdipSetPixelOffsetMode, GdipSetSmoothingMode, GdipSetPenDashStyle, GdipSetStringFormatAlign,
     GdipSetStringFormatFlags, GdipSetStringFormatLineAlign, GdipSetStringFormatTrimming,
     GdipSetTextRenderingHint, GdipScaleWorldTransform, GdipTranslateWorldTransform, GdiplusShutdown, GdiplusStartup, GdiplusStartupInput,
     GdiplusStartupOutput, GpBrush, GpFont, GpFontFamily, GpGraphics, GpImage, GpPath, GpPen,
-    GpSolidFill, GpStringFormat, GpTexture, Rect as GpRect, RectF, CombineModeReplace, CombineModeIntersect,
+    GpSolidFill, GpStringFormat, Rect as GpRect, RectF, CombineModeReplace, CombineModeIntersect,
     CompositingQualityHighQuality, DashStyleDash, FillModeWinding, FontStyleBold, FontStyleRegular,
     InterpolationModeHighQualityBicubic, LinearGradientModeForwardDiagonal,
     MatrixOrderAppend, MatrixOrderPrepend, PixelOffsetModeNone, SmoothingModeAntiAlias, StringAlignmentCenter,
@@ -1321,10 +1321,9 @@ impl LauncherUi {
     }
 
     /// Draws a project icon with the tile's rounded corners. GDI+ clips paths
-    /// without anti-aliasing, so a rounded icon is painted by filling the tile
-    /// path with the pre-scaled icon as a texture brush; the layer is cached
-    /// per icon and geometry because the hover zoom is applied on top of it as
-    /// a world transform.
+    /// without anti-aliasing, so the corners are already cut into the cached
+    /// icon layer and drawing it stays an ordinary image draw: the hover zoom
+    /// keeps working as a plain world transform.
     #[allow(clippy::too_many_arguments)]
     fn paint_icon(&mut self, graphics: *mut GpGraphics, item: &Item, icon: ShellIcon, tile: RECT,
         radius: i32, opacity: &ImageOpacity, opacity_value: f64, assets_dir: &Path) {
@@ -1341,11 +1340,14 @@ impl LauncherUi {
             dest.right - dest.left, dest.bottom - dest.top, radius, item.icon_scale,
             (opacity_value.clamp(0.0, 1.0) * 1000.0).round() as i32);
         if let Some((image, width, height)) = self.icon_layers.get(&key) {
-            fill_icon_layer(graphics, image, width, height, dest, tile, radius);
+            unsafe { GdipDrawImageRectI(graphics, image, dest.left, dest.top, width, height) };
             return;
         }
-        if let Some(layer) = icon_layer::render(icon, dest, opacity) {
-            fill_icon_layer(graphics, layer.image(), layer.width(), layer.height(), dest, tile, radius);
+        if let Some(layer) = icon_layer::render(icon, dest, tile, radius, opacity) {
+            unsafe {
+                GdipDrawImageRectI(graphics, layer.image(), dest.left, dest.top,
+                    layer.width(), layer.height());
+            }
             self.icon_layers.insert(key, layer);
             return;
         }
@@ -3136,32 +3138,6 @@ fn draw_shell_icon(graphics: *mut GpGraphics, icon: ShellIcon, tile: RECT, scale
 
 fn color_opacity(color: u32, opacity: f64) -> u32 {
     (color & 0x00ffffff) | ((((color >> 24) as f64 * opacity.clamp(0.0,1.0)).round() as u32) << 24)
-}
-
-/// Paints the tile's rounded rect with the icon layer. A path fill is
-/// anti-aliased, unlike the clip path this replaces, and the texture brush
-/// reproduces the layer pixel for pixel. The layer only covers the icon, so the
-/// fill is clipped to it while the path stays in tile coordinates.
-fn fill_icon_layer(graphics: *mut GpGraphics, image: *mut GpImage, width: i32, height: i32,
-    dest: RECT, tile: RECT, radius: i32) {
-    let mut brush: *mut GpTexture = null_mut();
-    if unsafe { GdipCreateTexture(image, WrapModeClamp, &mut brush) } != 0 || brush.is_null() {
-        return;
-    }
-    let path = rounded_rect_path(tile.left - dest.left, tile.top - dest.top,
-        tile.right - dest.left, tile.bottom - dest.top, radius);
-    unsafe {
-        if !path.is_null() {
-            let mut state = 0;
-            GdipSaveGraphics(graphics, &mut state);
-            GdipTranslateWorldTransform(graphics, dest.left as f32, dest.top as f32, MatrixOrderAppend);
-            GdipSetClipRectI(graphics, 0, 0, width, height, CombineModeIntersect);
-            GdipFillPath(graphics, brush as *mut GpBrush, path);
-            GdipRestoreGraphics(graphics, state);
-            GdipDeletePath(path);
-        }
-        GdipDeleteBrush(brush as *mut GpBrush);
-    }
 }
 
 fn shell_icon_rect(icon: ShellIcon, tile: RECT, scale_percent: i32) -> RECT {
