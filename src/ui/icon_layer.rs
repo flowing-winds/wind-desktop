@@ -1,0 +1,261 @@
+use std::collections::{HashMap, VecDeque};
+use std::ptr::null_mut;
+
+use windows_sys::Win32::Foundation::RECT;
+use windows_sys::Win32::Graphics::GdiPlus::{
+    CompositingQualityHighQuality, GdipCreateBitmapFromScan0, GdipDeleteGraphics, GdipDisposeImage,
+    GdipDrawImageRectRectI, GdipGetImageGraphicsContext, GdipGraphicsClear,
+    GdipSetCompositingQuality, GdipSetInterpolationMode, GdipSetPixelOffsetMode,
+    GdipSetSmoothingMode, GpBitmap, GpGraphics, GpImage, InterpolationModeHighQualityBicubic,
+    PixelOffsetModeNone, SmoothingModeAntiAlias, UnitPixel,
+};
+
+use super::ImageOpacity;
+use crate::shell_icons::ShellIcon;
+
+const PIXEL_FORMAT_PARGB: i32 = 0x000E_200B;
+const CACHE_LIMIT: usize = 192;
+const CACHE_BUDGET_BYTES: usize = 6 * 1024 * 1024;
+
+/// The icon pre-scaled to the size it occupies on screen. GDI+ clips paths
+/// without anti-aliasing, so rounded corners are painted by filling the tile's
+/// rounded rect with this layer as a texture brush instead of clipping it: a
+/// path fill is anti-aliased and reproduces the layer pixel for pixel.
+/// `_pixels` backs the GDI+ bitmap and must outlive it.
+pub(super) struct IconLayer {
+    image: *mut GpImage,
+    width: i32,
+    height: i32,
+    _pixels: Vec<u8>,
+}
+
+impl IconLayer {
+    pub(super) fn image(&self) -> *mut GpImage {
+        self.image
+    }
+
+    pub(super) fn width(&self) -> i32 {
+        self.width
+    }
+
+    pub(super) fn height(&self) -> i32 {
+        self.height
+    }
+
+    fn bytes(&self) -> usize {
+        self._pixels.len()
+    }
+}
+
+impl Drop for IconLayer {
+    fn drop(&mut self) {
+        if !self.image.is_null() {
+            unsafe { GdipDisposeImage(self.image) };
+            self.image = null_mut();
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct IconLayerCache {
+    entries: HashMap<String, IconLayer>,
+    order: VecDeque<String>,
+    bytes: usize,
+}
+
+impl IconLayerCache {
+    pub(super) fn get(&mut self, key: &str) -> Option<(*mut GpImage, i32, i32)> {
+        if !self.entries.contains_key(key) {
+            return None;
+        }
+        self.order.retain(|entry| entry != key);
+        self.order.push_back(key.to_string());
+        self.entries
+            .get(key)
+            .map(|layer| (layer.image, layer.width, layer.height))
+    }
+
+    pub(super) fn insert(&mut self, key: String, layer: IconLayer) {
+        if let Some(previous) = self.entries.remove(&key) {
+            self.bytes = self.bytes.saturating_sub(previous.bytes());
+            self.order.retain(|entry| entry != &key);
+        }
+        self.bytes += layer.bytes();
+        self.order.push_back(key.clone());
+        self.entries.insert(key, layer);
+        while self.entries.len() > CACHE_LIMIT
+            || (self.bytes > CACHE_BUDGET_BYTES && self.entries.len() > 1)
+        {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(previous) = self.entries.remove(&oldest) {
+                self.bytes = self.bytes.saturating_sub(previous.bytes());
+            }
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+        self.bytes = 0;
+    }
+}
+
+/// Scales the icon into a destination-sized layer with high quality filtering
+/// and the configured opacity baked in.
+pub(super) fn render(icon: ShellIcon, dest: RECT, opacity: &ImageOpacity) -> Option<IconLayer> {
+    if icon.image.is_null() || icon.width <= 0 || icon.height <= 0 {
+        return None;
+    }
+    let width = (dest.right - dest.left).max(1);
+    let height = (dest.bottom - dest.top).max(1);
+    let stride = width.checked_mul(4)?;
+    let length = (stride as usize).checked_mul(height as usize)?;
+    let pixels = vec![0u8; length];
+
+    let mut bitmap: *mut GpBitmap = null_mut();
+    if unsafe {
+        GdipCreateBitmapFromScan0(width, height, stride, PIXEL_FORMAT_PARGB, pixels.as_ptr(), &mut bitmap)
+    } != 0
+        || bitmap.is_null()
+    {
+        return None;
+    }
+    let image = bitmap as *mut GpImage;
+    let mut graphics: *mut GpGraphics = null_mut();
+    if unsafe { GdipGetImageGraphicsContext(image, &mut graphics) } != 0 || graphics.is_null() {
+        unsafe { GdipDisposeImage(image) };
+        return None;
+    }
+    unsafe {
+        GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
+        GdipSetPixelOffsetMode(graphics, PixelOffsetModeNone);
+        GdipSetCompositingQuality(graphics, CompositingQualityHighQuality);
+        GdipSetInterpolationMode(graphics, InterpolationModeHighQualityBicubic);
+        GdipGraphicsClear(graphics, 0);
+        GdipDrawImageRectRectI(graphics, icon.image, 0, 0, width, height, 0, 0, icon.width,
+            icon.height, UnitPixel, opacity.0 as _, 0, null_mut());
+        GdipDeleteGraphics(graphics);
+    }
+    Some(IconLayer { image, width, height, _pixels: pixels })
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use crate::ui::fill_icon_layer;
+    use windows_sys::Win32::Graphics::GdiPlus::{
+        GdiplusStartup, GdiplusStartupInput, GdiplusStartupOutput,
+    };
+
+    fn start_gdiplus() {
+        let mut token = 0usize;
+        let input = GdiplusStartupInput {
+            GdiplusVersion: 1,
+            DebugEventCallback: 0,
+            SuppressBackgroundThread: 0,
+            SuppressExternalCodecs: 0,
+        };
+        let mut output: GdiplusStartupOutput = unsafe { std::mem::zeroed() };
+        assert_eq!(unsafe { GdiplusStartup(&mut token, &input, &mut output) }, 0);
+        // Startup tokens are reference counted; keeping this one alive stops a
+        // parallel test that owns a LauncherUi from shutting GDI+ down.
+        std::mem::forget(token);
+    }
+
+    fn opaque_icon(size: i32) -> (ShellIcon, Vec<u8>) {
+        let pixels = vec![255u8; (size * size * 4) as usize];
+        let mut bitmap: *mut GpBitmap = null_mut();
+        assert_eq!(unsafe {
+            GdipCreateBitmapFromScan0(size, size, size * 4, PIXEL_FORMAT_PARGB, pixels.as_ptr(), &mut bitmap)
+        }, 0);
+        assert!(!bitmap.is_null());
+        (ShellIcon { image: bitmap as *mut GpImage, width: size, height: size }, pixels)
+    }
+
+    fn tile_rect(size: i32) -> RECT {
+        RECT { left: 0, top: 0, right: size, bottom: size }
+    }
+
+    fn alpha_at(pixels: &[u8], size: i32, x: i32, y: i32) -> u8 {
+        pixels[((y * size + x) * 4 + 3) as usize]
+    }
+
+    #[test]
+    fn textured_path_fill_keeps_rounded_corners_anti_aliased() {
+        start_gdiplus();
+        let size = 60;
+        let tile = tile_rect(size);
+        let (icon, _pixels) = opaque_icon(size);
+        let layer = render(icon, tile, &ImageOpacity(null_mut())).expect("icon layer");
+
+        let target_pixels = vec![0u8; (size * size * 4) as usize];
+        let mut target: *mut GpBitmap = null_mut();
+        assert_eq!(unsafe {
+            GdipCreateBitmapFromScan0(size, size, size * 4, PIXEL_FORMAT_PARGB,
+                target_pixels.as_ptr(), &mut target)
+        }, 0);
+        let mut graphics: *mut GpGraphics = null_mut();
+        assert_eq!(unsafe { GdipGetImageGraphicsContext(target as *mut GpImage, &mut graphics) }, 0);
+        unsafe {
+            GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
+            GdipSetPixelOffsetMode(graphics, PixelOffsetModeNone);
+            fill_icon_layer(graphics, layer.image(), layer.width(), layer.height(), tile, tile, 16);
+            GdipDeleteGraphics(graphics);
+        }
+
+        assert_eq!(alpha_at(&target_pixels, size, 0, 0), 0, "the rounded corner must be transparent");
+        assert_eq!(alpha_at(&target_pixels, size, size - 1, size - 1), 0);
+        assert_eq!(alpha_at(&target_pixels, size, size / 2, size / 2), 255, "the icon body stays opaque");
+        let partial = (0..size)
+            .flat_map(|y| (0..size).map(move |x| (x, y)))
+            .filter(|(x, y)| {
+                let alpha = alpha_at(&target_pixels, size, *x, *y);
+                alpha > 0 && alpha < 255
+            })
+            .count();
+        // A clip path only produces 0 and 255; the ramp proves the corner is
+        // anti-aliased instead of stair-stepped.
+        assert!(partial >= 24, "expected an anti-aliased corner ramp, saw {partial} partial pixels");
+
+        unsafe { GdipDisposeImage(target as *mut GpImage) };
+        unsafe { GdipDisposeImage(icon.image) };
+    }
+
+    #[test]
+    fn layer_keeps_the_scaled_icon_pixels() {
+        start_gdiplus();
+        let size = 24;
+        let tile = tile_rect(size);
+        let (icon, _pixels) = opaque_icon(size);
+        let layer = render(icon, tile, &ImageOpacity(null_mut())).expect("icon layer");
+        assert_eq!((layer.width(), layer.height()), (size, size));
+        assert_eq!(alpha_at(&layer._pixels, size, size / 2, size / 2), 255);
+        unsafe { GdipDisposeImage(icon.image) };
+    }
+
+    #[test]
+    fn cache_reuses_layers_and_accounts_for_their_bytes() {
+        start_gdiplus();
+        let size = 24;
+        let tile = tile_rect(size);
+        let (icon, _pixels) = opaque_icon(size);
+        let mut cache = IconLayerCache::default();
+        let first = render(icon, tile, &ImageOpacity(null_mut())).expect("icon layer");
+        let pointer = first.image();
+        cache.insert("icon".to_string(), first);
+        assert_eq!(cache.get("icon").map(|entry| entry.0), Some(pointer));
+        assert!(cache.bytes > 0);
+
+        let second = render(icon, tile, &ImageOpacity(null_mut())).expect("icon layer");
+        cache.insert("icon".to_string(), second);
+        assert_eq!(cache.entries.len(), 1, "re-inserting a key must replace it");
+        assert!(cache.bytes <= CACHE_BUDGET_BYTES);
+
+        cache.clear();
+        assert_eq!(cache.entries.len(), 0);
+        assert_eq!(cache.bytes, 0);
+        unsafe { GdipDisposeImage(icon.image) };
+    }
+}

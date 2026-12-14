@@ -275,6 +275,12 @@ fn normalize_icon_pixels(value: i32) -> i32 {
     rounded.clamp(64, MAX_ICON_PIXELS)
 }
 
+/// Cache key of the icon an item renders at `target_px`. Other caches that
+/// derive from the icon bitmap use it so a changed icon invalidates them too.
+pub fn icon_key(item: &Item, target_px: i32, assets_dir: &Path) -> String {
+    icon_cache_key(item, normalize_icon_pixels(target_px), assets_dir)
+}
+
 fn icon_cache_key(item: &Item, target_px: i32, assets_dir: &Path) -> String {
     // A downloaded/custom image is independent of the editable launch path.
     let icon = item

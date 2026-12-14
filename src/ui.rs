@@ -20,13 +20,13 @@ use windows_sys::Win32::Graphics::GdiPlus::{
     GdipDeleteFontFamily, GdipDeleteGraphics, GdipDeletePath, GdipDeletePen,
     GdipDeleteStringFormat, GdipDisposeImage, GdipDrawImageRectRectI, GdipDrawLine, GdipDrawPath,
     GdipDrawString, GdipFillPath, GdipFillRectangleI, GdipGetDC, GdipGetImageHeight, GdipGetImageWidth,
-    GdipCreateBitmapFromScan0, GdipGetImageGraphicsContext, GdipDrawImageRectI, GdipReleaseDC,
-    GdipRestoreGraphics, GdipSaveGraphics, GdipSetClipPath, GdipSetClipRectI, GdipSetCompositingQuality, GdipSetInterpolationMode,
+    GdipCreateBitmapFromScan0, GdipCreateTexture, GdipGetImageGraphicsContext, GdipDrawImageRectI, GdipReleaseDC,
+    GdipRestoreGraphics, GdipSaveGraphics, GdipSetClipRectI, GdipSetCompositingQuality, GdipSetInterpolationMode,
     GdipSetPixelOffsetMode, GdipSetSmoothingMode, GdipSetPenDashStyle, GdipSetStringFormatAlign,
     GdipSetStringFormatFlags, GdipSetStringFormatLineAlign, GdipSetStringFormatTrimming,
     GdipSetTextRenderingHint, GdipScaleWorldTransform, GdipTranslateWorldTransform, GdiplusShutdown, GdiplusStartup, GdiplusStartupInput,
     GdiplusStartupOutput, GpBrush, GpFont, GpFontFamily, GpGraphics, GpImage, GpPath, GpPen,
-    GpSolidFill, GpStringFormat, Rect as GpRect, RectF, CombineModeReplace, CombineModeIntersect,
+    GpSolidFill, GpStringFormat, GpTexture, Rect as GpRect, RectF, CombineModeReplace, CombineModeIntersect,
     CompositingQualityHighQuality, DashStyleDash, FillModeWinding, FontStyleBold, FontStyleRegular,
     InterpolationModeHighQualityBicubic, LinearGradientModeForwardDiagonal,
     MatrixOrderAppend, MatrixOrderPrepend, PixelOffsetModeNone, SmoothingModeAntiAlias, StringAlignmentCenter,
@@ -38,12 +38,13 @@ use crate::desktop::{self, Placement};
 use crate::categories::{self, ICON_CHOICES};
 use crate::models::{Category, GridPosition, Item, Library, Theme};
 use crate::motion::{CardMotion, CardPose, LAND_DURATION, REORDER_DURATION};
-use crate::shell_icons::{ShellIcon, ShellIconCache};
+use crate::shell_icons::{self, ShellIcon, ShellIconCache};
 use crate::storage::AppData;
 use crate::web_icons::WebIconSource;
 
 mod settings_panel;
 mod group_transition;
+mod icon_layer;
 mod name_labels;
 mod bitmap;
 pub use settings_panel::SettingsAction;
@@ -578,6 +579,7 @@ pub struct LauncherUi {
     grid_top: i32,
     grid_bottom: i32,
     shell_icons: ShellIconCache,
+    icon_layers: icon_layer::IconLayerCache,
     hover_animations: HashMap<String, HoverAnimation>,
     missing_paths: HashMap<String, bool>,
     dpi: u32,
@@ -645,6 +647,7 @@ impl LauncherUi {
             grid_top: 0,
             grid_bottom: 0,
             shell_icons: ShellIconCache::new(),
+            icon_layers: icon_layer::IconLayerCache::default(),
             hover_animations: HashMap::new(),
             missing_paths: HashMap::new(),
             dpi: dpi.max(96),
@@ -699,6 +702,7 @@ impl LauncherUi {
         self.background_key.clear();
         self.background_size = (0, 0);
         self.shell_icons.clear();
+        self.icon_layers.clear();
         self.name_labels.clear();
         self.reset_hover();
         self.hide_sidebar();
@@ -1264,14 +1268,8 @@ impl LauncherUi {
                     fill_round_rect(graphics, tile.left, tile.top, tile.right, tile.bottom, radius,
                         color_opacity(color,theme.icon.opacity));
                 }
-                let mut icon_state = 0;
-                unsafe {
-                    GdipSaveGraphics(graphics,&mut icon_state);
-                    let path = rounded_rect_path(tile.left,tile.top,tile.right,tile.bottom,radius);
-                    if !path.is_null() { GdipSetClipPath(graphics,path,CombineModeIntersect); GdipDeletePath(path); }
-                }
-                draw_shell_icon_opacity(graphics, icon, tile, item.icon_scale, &image_opacity);
-                unsafe { GdipRestoreGraphics(graphics,icon_state); }
+                self.paint_icon(graphics, item, icon, tile, radius, &image_opacity,
+                    theme.icon.opacity, assets_dir);
             } else {
                 fill_round_rect(graphics, tile.left, tile.top+self.px(3), tile.right,
                     tile.bottom+self.px(3), radius, color_opacity(argb(0,0,0,70),theme.icon.opacity));
@@ -1320,6 +1318,38 @@ impl LauncherUi {
         }
         unsafe { GdipRestoreGraphics(graphics, grid_state); }
         pop_text_clip(grid_text_clip);
+    }
+
+    /// Draws a project icon with the tile's rounded corners. GDI+ clips paths
+    /// without anti-aliasing, so a rounded icon is painted by filling the tile
+    /// path with the pre-scaled icon as a texture brush; the layer is cached
+    /// per icon and geometry because the hover zoom is applied on top of it as
+    /// a world transform.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_icon(&mut self, graphics: *mut GpGraphics, item: &Item, icon: ShellIcon, tile: RECT,
+        radius: i32, opacity: &ImageOpacity, opacity_value: f64, assets_dir: &Path) {
+        let dest = shell_icon_rect(icon, tile, item.icon_scale);
+        // An icon that clears the corner squares never touches the rounded
+        // edge, so it can be drawn straight into the tile.
+        let inset_x = (dest.left - tile.left).min(tile.right - dest.right);
+        let inset_y = (dest.top - tile.top).min(tile.bottom - dest.bottom);
+        if radius <= 0 || inset_x >= radius || inset_y >= radius {
+            draw_shell_icon_opacity(graphics, icon, tile, item.icon_scale, opacity);
+            return;
+        }
+        let key = format!("{}|{}x{}|{}|{}|{}", shell_icons::icon_key(item, CACHE_ICON_PIXELS, assets_dir),
+            dest.right - dest.left, dest.bottom - dest.top, radius, item.icon_scale,
+            (opacity_value.clamp(0.0, 1.0) * 1000.0).round() as i32);
+        if let Some((image, width, height)) = self.icon_layers.get(&key) {
+            fill_icon_layer(graphics, image, width, height, dest, tile, radius);
+            return;
+        }
+        if let Some(layer) = icon_layer::render(icon, dest, opacity) {
+            fill_icon_layer(graphics, layer.image(), layer.width(), layer.height(), dest, tile, radius);
+            self.icon_layers.insert(key, layer);
+            return;
+        }
+        draw_shell_icon_opacity(graphics, icon, tile, item.icon_scale, opacity);
     }
 
     fn add_dialog_layout(&self, kind: AddItemKind, client: RECT) -> AddDialogLayout {
@@ -1723,14 +1753,11 @@ impl LauncherUi {
                     let path =
                         rounded_rect_path(rect.left, rect.top, rect.right, rect.bottom, (rect.right - rect.left) / 2);
                     if !path.is_null() {
-                        unsafe {
-                            let mut swatch_state = 0;
-                            GdipSaveGraphics(graphics, &mut swatch_state);
-                            GdipSetClipPath(graphics, path, CombineModeIntersect);
-                            fill_gradient(graphics, *rect, argb(239, 68, 68, 255), argb(59, 130, 246, 255), LinearGradientModeForwardDiagonal);
-                            GdipRestoreGraphics(graphics, swatch_state);
-                            GdipDeletePath(path);
-                        }
+                        // Filling the circle with the gradient brush keeps its
+                        // edge anti-aliased; a clip path would stair-step it.
+                        fill_gradient_path(graphics, path, *rect, argb(239, 68, 68, 255),
+                            argb(59, 130, 246, 255), LinearGradientModeForwardDiagonal);
+                        unsafe { GdipDeletePath(path); }
                     }
                 }
                 if selected {
@@ -2913,6 +2940,7 @@ impl Drop for LauncherUi {
     fn drop(&mut self) {
         self.cancel_group_transition();
         self.shell_icons.clear();
+        self.icon_layers.clear();
         self.name_labels.clear();
         unsafe {
             if !self.background_image.is_null() { GdipDisposeImage(self.background_image); self.background_image = null_mut(); }
@@ -3083,6 +3111,16 @@ fn fill_gradient(graphics: *mut GpGraphics, rect: RECT, color1: u32, color2: u32
     }
 }
 
+fn fill_gradient_path(graphics: *mut GpGraphics, path: *mut GpPath, rect: RECT, color1: u32, color2: u32, mode: i32) {
+    let mut brush = null_mut();
+    let gp_rect = GpRect { X: rect.left, Y: rect.top, Width: rect.right-rect.left, Height: rect.bottom-rect.top };
+    if unsafe { GdipCreateLineBrushFromRectI(&gp_rect, color1, color2, mode, WrapModeClamp, &mut brush) } != 0 || brush.is_null() { return; }
+    unsafe {
+        GdipFillPath(graphics, brush as *mut GpBrush, path);
+        GdipDeleteBrush(brush as *mut GpBrush);
+    }
+}
+
 fn fill_rect(graphics: *mut GpGraphics, left: i32, top: i32, right: i32, bottom: i32, color: u32) {
     unsafe {
         let brush = solid_brush(color);
@@ -3100,23 +3138,56 @@ fn color_opacity(color: u32, opacity: f64) -> u32 {
     (color & 0x00ffffff) | ((((color >> 24) as f64 * opacity.clamp(0.0,1.0)).round() as u32) << 24)
 }
 
-fn draw_shell_icon_opacity(graphics: *mut GpGraphics, icon: ShellIcon, tile: RECT, scale_percent: i32, opacity: &ImageOpacity) {
-    if icon.image.is_null() || icon.width <= 0 || icon.height <= 0 {
+/// Paints the tile's rounded rect with the icon layer. A path fill is
+/// anti-aliased, unlike the clip path this replaces, and the texture brush
+/// reproduces the layer pixel for pixel. The layer only covers the icon, so the
+/// fill is clipped to it while the path stays in tile coordinates.
+fn fill_icon_layer(graphics: *mut GpGraphics, image: *mut GpImage, width: i32, height: i32,
+    dest: RECT, tile: RECT, radius: i32) {
+    let mut brush: *mut GpTexture = null_mut();
+    if unsafe { GdipCreateTexture(image, WrapModeClamp, &mut brush) } != 0 || brush.is_null() {
         return;
     }
+    let path = rounded_rect_path(tile.left - dest.left, tile.top - dest.top,
+        tile.right - dest.left, tile.bottom - dest.top, radius);
+    unsafe {
+        if !path.is_null() {
+            let mut state = 0;
+            GdipSaveGraphics(graphics, &mut state);
+            GdipTranslateWorldTransform(graphics, dest.left as f32, dest.top as f32, MatrixOrderAppend);
+            GdipSetClipRectI(graphics, 0, 0, width, height, CombineModeIntersect);
+            GdipFillPath(graphics, brush as *mut GpBrush, path);
+            GdipRestoreGraphics(graphics, state);
+            GdipDeletePath(path);
+        }
+        GdipDeleteBrush(brush as *mut GpBrush);
+    }
+}
+
+fn shell_icon_rect(icon: ShellIcon, tile: RECT, scale_percent: i32) -> RECT {
     let tile_width = (tile.right - tile.left).max(1);
     let tile_height = (tile.bottom - tile.top).max(1);
     let available = (tile_width.min(tile_height) as f32 * scale_percent.clamp(20, 100) as f32 / 100.0)
         .round() as i32;
     let available = available.clamp(1, tile_width.min(tile_height));
-    let ratio = available as f32 / icon.width.max(icon.height) as f32;
+    let ratio = available as f32 / icon.width.max(icon.height).max(1) as f32;
     let width = (icon.width as f32 * ratio).round().max(1.0) as i32;
     let height = (icon.height as f32 * ratio).round().max(1.0) as i32;
     let left = tile.left + (tile_width - width) / 2;
     let top = tile.top + (tile_height - height) / 2;
+    RECT { left, top, right: left + width, bottom: top + height }
+}
+
+fn draw_shell_icon_opacity(graphics: *mut GpGraphics, icon: ShellIcon, tile: RECT, scale_percent: i32, opacity: &ImageOpacity) {
+    if icon.image.is_null() || icon.width <= 0 || icon.height <= 0 {
+        return;
+    }
+    let dest = shell_icon_rect(icon, tile, scale_percent);
+    let width = dest.right - dest.left;
+    let height = dest.bottom - dest.top;
     unsafe {
-        if opacity.0.is_null() { GdipDrawImageRectI(graphics, icon.image, left, top, width, height); }
-        else { GdipDrawImageRectRectI(graphics,icon.image,left,top,width,height,0,0,icon.width,icon.height,
+        if opacity.0.is_null() { GdipDrawImageRectI(graphics, icon.image, dest.left, dest.top, width, height); }
+        else { GdipDrawImageRectRectI(graphics,icon.image,dest.left,dest.top,width,height,0,0,icon.width,icon.height,
             UnitPixel,opacity.0 as _,0,null_mut()); }
     }
 }
