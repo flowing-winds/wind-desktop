@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod app_icon;
 mod desktop;
 mod categories;
 mod models;
@@ -59,12 +60,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, KillTimer,
     GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
     IsIconic, IsWindowVisible,
-    LoadCursorW, LoadIconW, MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW,
+    LoadCursorW, MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW,
     RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos,
     SetWindowTextW, SendMessageW, ShowWindow, TrackPopupMenu, TranslateMessage,
     CS_DBLCLKS,
     CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HTCAPTION, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
-    HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDI_APPLICATION,
+    HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, ICON_BIG, ICON_SMALL, IDC_ARROW,
     MB_ICONERROR,
     MB_OK, MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE,
     SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
@@ -75,7 +76,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HOTKEY,
     WM_KEYDOWN,
     WM_NCCALCSIZE, WM_NCHITTEST, WM_SYSKEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SETFONT, WM_SIZE, WM_TIMER,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SETFONT, WM_SETICON,
+    WM_SIZE, WM_TIMER,
     WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX,
     WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
 };
@@ -785,7 +787,7 @@ unsafe fn toggle_window_from_hotkey(hwnd: HWND) {
 }
 
 unsafe fn add_tray_icon(hwnd: HWND) -> bool {
-    let icon = LoadIconW(null_mut(), IDI_APPLICATION);
+    let icon = app_icon::small();
     if icon.is_null() {
         return false;
     }
@@ -2571,6 +2573,9 @@ fn wheel_delta_from_wparam(wparam: WPARAM) -> i32 {
 
 fn run() -> Result<(), String> {
     unsafe {
+        // The embedded manifest already declares PerMonitorV2 awareness, which
+        // makes this call fail harmlessly; it stays as the fallback for builds
+        // that run without the resource (for example a stripped test binary).
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
         let instance = GetModuleHandleW(null());
@@ -2601,7 +2606,7 @@ fn run() -> Result<(), String> {
         window_class.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
         window_class.lpfnWndProc = Some(window_proc);
         window_class.hInstance = instance;
-        window_class.hIcon = LoadIconW(null_mut(), IDI_APPLICATION);
+        window_class.hIcon = app_icon::large();
         window_class.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
         window_class.lpszClassName = class_name.as_ptr();
 
@@ -2635,6 +2640,11 @@ fn run() -> Result<(), String> {
         if hwnd.is_null() {
             return Err("CreateWindowExW failed".into());
         }
+
+        // The class icon covers the shell surfaces that look at the class;
+        // WM_SETICON also sets the per-window icons queried for the window.
+        SendMessageW(hwnd, WM_SETICON, ICON_BIG as WPARAM, app_icon::large() as LPARAM);
+        SendMessageW(hwnd, WM_SETICON, ICON_SMALL as WPARAM, app_icon::small() as LPARAM);
 
         // The launcher starts fullscreen, so the surface stays square and the
         // DWM border line is dropped. F11 switches to a rounded floating window.
@@ -2771,5 +2781,19 @@ mod tests {
         let rect = super::monitor_rect_at_cursor();
         assert!(rect.right > rect.left, "monitor width must be positive");
         assert!(rect.bottom > rect.top, "monitor height must be positive");
+    }
+
+    #[test]
+    fn links_the_application_icon_resource() {
+        // Guards the whole chain: build.rs rasterises assets/app-icon.svg, the
+        // resource compiler links it as id 1, and app_icon asks for that id.
+        assert!(
+            !super::app_icon::large().is_null(),
+            "large app icon resource is missing"
+        );
+        assert!(
+            !super::app_icon::small().is_null(),
+            "small app icon resource is missing"
+        );
     }
 }

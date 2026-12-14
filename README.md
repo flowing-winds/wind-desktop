@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/app-icon.svg" width="88" height="88" alt="Wind Desktop"></p>
+
 # Wind Desktop
 
 使用 Rust 和原生 Windows API 构建的轻量桌面启动器。
@@ -30,6 +32,7 @@
 - 侧栏、右键菜单和托盘打开原生设置面板，支持深浅主题、背景图片、侧栏宽度、时钟阴影、图标布局和名称样式
 - 自定义全局热键，冲突时保留原热键；设置支持取消、恢复默认和保存后立即生效
 - 导入和导出设置及背景图片，保留项目与分组数据
+- 正式应用图标用于 exe、窗口和托盘，内置 PerMonitorV2 DPI 感知 manifest
 
 ## 开发方向
 
