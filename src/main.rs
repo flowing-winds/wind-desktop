@@ -42,7 +42,8 @@ use windows_sys::Win32::UI::HiDpi::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, GetKeyState, RegisterHotKey, ReleaseCapture, SetActiveWindow, SetCapture, SetFocus,
     TrackMouseEvent, UnregisterHotKey, TRACKMOUSEEVENT, TME_LEAVE,
-    MOD_NOREPEAT, VK_A, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_F11, VK_RETURN,
+    MOD_NOREPEAT, VK_A, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F11, VK_LEFT,
+    VK_RETURN, VK_RIGHT, VK_UP,
 };
 use windows_sys::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, GetSaveFileNameW, OPENFILENAMEW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST,
@@ -2263,6 +2264,19 @@ unsafe extern "system" fn window_proc(
                         cancel_pointer_window(state);
                         let selected = (*state).ui.selected_ids();
                         delete_items(state, &selected, true);
+                    }
+                    VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN => {
+                        if !(*state).ui.pointer_active() {
+                            let direction = match wparam as u16 {
+                                VK_LEFT => ui::SelectionMove::Left,
+                                VK_RIGHT => ui::SelectionMove::Right,
+                                VK_UP => ui::SelectionMove::Up,
+                                _ => ui::SelectionMove::Down,
+                            };
+                            if (*state).ui.move_selection(direction) {
+                                invalidate_canvas(state);
+                            }
+                        }
                     }
                     VK_F11 => {
                         if !(*state).ui.pointer_active() {

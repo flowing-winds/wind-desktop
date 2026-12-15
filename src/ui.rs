@@ -283,6 +283,14 @@ pub enum PointerDrop {
     Category { source: String, target: String, item_ids: Vec<String> },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectionMove {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
 const ADD_DIALOG_COLORS: [&str; 12] = [
     "#ef4444", "#f97316", "#f59e0b", "#84cc16", "#10b981", "#06b6d4",
     "#3b82f6", "#6366f1", "#8b5cf6", "#d946ef", "#ec4899", "#64748b",
@@ -2871,6 +2879,64 @@ impl LauncherUi {
             .map(|hit| hit.item_id.clone())
     }
 
+    /// Moves the single selection to the nearest card in `direction`.
+    /// Left/right walk the current row and wrap to the nearest row that holds
+    /// cards; up/down pick the nearest row and then the closest column. The
+    /// selected card is scrolled back into view when it leaves the viewport.
+    /// Returns true when the selection or the scroll offset changed.
+    pub fn move_selection(&mut self, direction: SelectionMove) -> bool {
+        if self.modal_active() || self.pointer.is_some() || self.group_transition_blocks_input() {
+            return false;
+        }
+        let Some(grid) = self.grid else { return false; };
+        if self.placements.is_empty() { return false; }
+        let current = self.selected_item.as_deref()
+            .and_then(|id| self.placements.iter().position(|entry| entry.item_id == id))
+            .or_else(|| if self.selected_items.is_empty() { None } else {
+                self.placements.iter().position(|entry| self.selected_items.contains(&entry.item_id))
+            });
+        let index = match current {
+            Some(index) => match next_selection(&self.placements, self.placements[index].position, direction) {
+                Some(next) => next,
+                None => return false,
+            },
+            None => {
+                // Nothing is selected: pick the first card currently on screen
+                // so a scrolled view does not jump back to the top row.
+                let viewport_height = (grid.viewport.bottom - grid.viewport.top).max(1);
+                let scroll = self.scroll_offset;
+                self.placements.iter().position(|entry| {
+                    let top = entry.position.row as i32 * grid.step_y;
+                    top + grid.card_height > scroll && top < scroll + viewport_height
+                }).unwrap_or(0)
+            }
+        };
+        let position = self.placements[index].position;
+        let item_id = self.placements[index].item_id.clone();
+        self.selected_items.clear();
+        self.selected_items.insert(item_id.clone());
+        self.selection_anchor = Some(item_id.clone());
+        self.selected_item = Some(item_id);
+        self.scroll_selection_into_view(grid, position);
+        true
+    }
+
+    fn scroll_selection_into_view(&mut self, grid: GridGeometry, position: GridPosition) -> bool {
+        let top = position.row as i32 * grid.step_y;
+        let bottom = top + grid.card_height;
+        let viewport_height = (grid.viewport.bottom - grid.viewport.top).max(1);
+        let mut next = self.scroll_offset;
+        if top < next {
+            next = top;
+        } else if bottom > next + viewport_height {
+            next = bottom - viewport_height;
+        }
+        next = next.clamp(0, self.max_scroll);
+        if next == self.scroll_offset { return false; }
+        self.scroll_offset = next;
+        true
+    }
+
     pub fn select_item(&mut self, item_id: &str) {
         self.selected_items.clear();
         self.selected_items.insert(item_id.to_string());
@@ -3623,6 +3689,41 @@ fn scale_px(value: i32, dpi: u32) -> i32 {
 }
 
 fn wide(value: &str) -> Vec<u16> { value.encode_utf16().chain(std::iter::once(0)).collect() }
+
+fn next_selection(placements: &[Placement], from: GridPosition, direction: SelectionMove) -> Option<usize> {
+    let distance = |column: u32| (column as i64 - from.column as i64).abs();
+    match direction {
+        SelectionMove::Left => placements.iter().enumerate()
+            .filter(|(_, entry)| entry.position.row == from.row && entry.position.column < from.column)
+            .max_by_key(|(_, entry)| entry.position.column)
+            .or_else(|| placements.iter().enumerate()
+                .filter(|(_, entry)| entry.position.row < from.row)
+                .max_by_key(|(_, entry)| (entry.position.row, entry.position.column)))
+            .map(|(index, _)| index),
+        SelectionMove::Right => placements.iter().enumerate()
+            .filter(|(_, entry)| entry.position.row == from.row && entry.position.column > from.column)
+            .min_by_key(|(_, entry)| entry.position.column)
+            .or_else(|| placements.iter().enumerate()
+                .filter(|(_, entry)| entry.position.row > from.row)
+                .min_by_key(|(_, entry)| (entry.position.row, entry.position.column)))
+            .map(|(index, _)| index),
+        SelectionMove::Up | SelectionMove::Down => {
+            let up = direction == SelectionMove::Up;
+            let row = if up {
+                placements.iter().filter(|entry| entry.position.row < from.row)
+                    .map(|entry| entry.position.row).max()?
+            } else {
+                placements.iter().filter(|entry| entry.position.row > from.row)
+                    .map(|entry| entry.position.row).min()?
+            };
+            placements.iter().enumerate()
+                .filter(|(_, entry)| entry.position.row == row)
+                .min_by_key(|(_, entry)| (distance(entry.position.column), entry.position.column))
+                .map(|(index, _)| index)
+        }
+    }
+}
+
 fn selection_rect(start: (i32, i32), end: (i32, i32)) -> RECT {
     RECT { left: start.0.min(end.0), top: start.1.min(end.1),
         right: start.0.max(end.0), bottom: start.1.max(end.1) }
@@ -3638,10 +3739,11 @@ fn intersect_rect(left:RECT,right:RECT)->Option<RECT> {
 #[cfg(test)]
 mod tests {
     use super::{item_tile_color, AddItemKind, CardHit, CategoryHit, GridGeometry, HoverAnimation, LauncherUi,
-        PointerDrop, SidebarAnimation, HOVER_DURATION, SIDEBAR_DURATION, SIDEBAR_HOTZONE, SIDEBAR_WIDTH};
+        PointerDrop, SelectionMove, SidebarAnimation, HOVER_DURATION, SIDEBAR_DURATION, SIDEBAR_HOTZONE,
+        SIDEBAR_WIDTH};
     use crate::desktop::{position_at, Placement};
     use crate::motion::{CardMotion, CardPose, LAND_DURATION, REORDER_DURATION};
-    use crate::models::{Category, Item, Library, Settings};
+    use crate::models::{Category, GridPosition, Item, Library, Settings};
     use crate::storage::{AppData, StoragePaths};
     use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::RECT;
@@ -4086,6 +4188,142 @@ mod tests {
         ui.pointer_down(200, 220, false, false);
         assert_eq!(ui.selected_ids().len(), 5);
         ui.pointer_up(200, 220);
+        assert_eq!(ui.selected_ids(), ["b"]);
+    }
+
+    fn keyboard_launcher(dpi: u32, placements: &[(&str, u32, u32)]) -> LauncherUi {
+        let mut ui = desktop_launcher(dpi);
+        let grid = ui.grid.unwrap();
+        ui.placements = placements.iter().map(|(id, column, row)| Placement {
+            item_id: id.to_string(),
+            position: GridPosition { column: *column, row: *row },
+        }).collect();
+        ui.card_hits = ui.placements.iter().map(|entry| CardHit {
+            item_id: entry.item_id.clone(), rect: grid.card(entry.position, 0),
+        }).collect();
+        ui.sync_card_motions(Instant::now());
+        ui
+    }
+
+    #[test]
+    fn arrow_keys_walk_cards_and_wrap_between_rows() {
+        let mut ui = desktop_launcher(96);
+        assert!(ui.move_selection(SelectionMove::Right));
+        assert_eq!(ui.selected_ids(), ["a"]);
+        assert_eq!(ui.selected_item(), Some("a"));
+        assert_eq!(ui.selection_anchor.as_deref(), Some("a"));
+        for expected in ["b", "c", "d", "e"] {
+            assert!(ui.move_selection(SelectionMove::Right));
+            assert_eq!(ui.selected_ids(), [expected]);
+        }
+        // The last card has nowhere to go to the right.
+        assert!(!ui.move_selection(SelectionMove::Right));
+        assert_eq!(ui.selected_ids(), ["e"]);
+        // Up from the second row returns to the nearest column in the first row.
+        assert!(ui.move_selection(SelectionMove::Up));
+        assert_eq!(ui.selected_ids(), ["a"]);
+        assert!(!ui.move_selection(SelectionMove::Left));
+        assert_eq!(ui.selected_ids(), ["a"]);
+        // Left wraps to the last card of the row above.
+        ui.select_item("e");
+        assert!(ui.move_selection(SelectionMove::Left));
+        assert_eq!(ui.selected_ids(), ["d"]);
+        // Down picks the nearest column in the row below.
+        ui.select_item("d");
+        assert!(ui.move_selection(SelectionMove::Down));
+        assert_eq!(ui.selected_ids(), ["e"]);
+        assert!(!ui.move_selection(SelectionMove::Down));
+        assert_eq!(ui.selected_ids(), ["e"]);
+    }
+
+    #[test]
+    fn arrow_keys_collapse_multi_selection_from_the_active_card() {
+        let mut ui = desktop_launcher(96);
+        ui.select_ids(&["b".into(), "c".into()]);
+        assert!(ui.move_selection(SelectionMove::Right));
+        assert_eq!(ui.selected_ids(), ["c"]);
+        assert_eq!(ui.selection_anchor.as_deref(), Some("c"));
+        ui.select_all();
+        assert!(ui.move_selection(SelectionMove::Down));
+        assert_eq!(ui.selected_ids(), ["e"]);
+    }
+
+    #[test]
+    fn arrow_keys_skip_empty_cells_and_keep_the_nearest_column() {
+        let mut ui = keyboard_launcher(96, &[
+            ("a", 0, 0), ("b", 3, 0), ("c", 1, 1), ("d", 0, 3), ("e", 3, 3),
+        ]);
+        ui.select_item("a");
+        assert!(ui.move_selection(SelectionMove::Right));
+        assert_eq!(ui.selected_ids(), ["b"]);
+        assert!(ui.move_selection(SelectionMove::Right));
+        assert_eq!(ui.selected_ids(), ["c"]);
+        assert!(ui.move_selection(SelectionMove::Left));
+        assert_eq!(ui.selected_ids(), ["b"]);
+        assert!(ui.move_selection(SelectionMove::Down));
+        assert_eq!(ui.selected_ids(), ["c"]);
+        assert!(ui.move_selection(SelectionMove::Down));
+        assert_eq!(ui.selected_ids(), ["d"]);
+        assert!(ui.move_selection(SelectionMove::Right));
+        assert_eq!(ui.selected_ids(), ["e"]);
+        assert!(ui.move_selection(SelectionMove::Up));
+        assert_eq!(ui.selected_ids(), ["c"]);
+
+        // Equal distance on the target row resolves to the left-most column.
+        let mut tie = keyboard_launcher(96, &[("left", 0, 0), ("right", 2, 0), ("from", 1, 1)]);
+        tie.select_item("from");
+        assert!(tie.move_selection(SelectionMove::Up));
+        assert_eq!(tie.selected_ids(), ["left"]);
+    }
+
+    #[test]
+    fn arrow_keys_scroll_the_selected_card_into_view() {
+        for dpi in [96, 144, 192] {
+            let mut ui = desktop_launcher(dpi);
+            let grid = ui.grid.unwrap();
+            let rows = 4u32;
+            let viewport_height = grid.viewport.bottom - grid.viewport.top;
+            ui.placements = (0..rows).flat_map(|row| (0..2).map(move |column| Placement {
+                item_id: format!("r{row}c{column}"),
+                position: GridPosition { column, row },
+            })).collect();
+            ui.card_hits = ui.placements.iter().map(|entry| CardHit {
+                item_id: entry.item_id.clone(), rect: grid.card(entry.position, 0),
+            }).collect();
+            ui.max_scroll = ((rows as i32 - 1) * grid.step_y + grid.card_height - viewport_height).max(0);
+            assert!(ui.max_scroll > 0);
+            ui.select_item("r0c0");
+            for expected in ["r1c0", "r2c0", "r3c0"] {
+                assert!(ui.move_selection(SelectionMove::Down));
+                assert_eq!(ui.selected_ids(), [expected]);
+            }
+            assert_eq!(ui.scroll_offset, ui.max_scroll);
+            assert!(!ui.move_selection(SelectionMove::Down));
+            assert_eq!(ui.selected_ids(), ["r3c0"]);
+            for expected in ["r2c0", "r1c0", "r0c0"] {
+                assert!(ui.move_selection(SelectionMove::Up));
+                assert_eq!(ui.selected_ids(), [expected]);
+            }
+            assert_eq!(ui.scroll_offset, 0);
+        }
+    }
+
+    #[test]
+    fn arrow_keys_wait_for_dialogs_and_pointer_gestures() {
+        let mut fresh = launcher(96);
+        assert!(!fresh.move_selection(SelectionMove::Right));
+        let mut ui = desktop_launcher(96);
+        ui.select_item("a");
+        ui.open_add_dialog(AddItemKind::Url);
+        assert!(!ui.move_selection(SelectionMove::Right));
+        assert_eq!(ui.selected_ids(), ["a"]);
+        ui.close_add_dialog();
+        ui.pointer_down(60, 220, false, false);
+        assert!(ui.pointer_active());
+        assert!(!ui.move_selection(SelectionMove::Right));
+        assert_eq!(ui.selected_ids(), ["a"]);
+        ui.cancel_pointer();
+        assert!(ui.move_selection(SelectionMove::Right));
         assert_eq!(ui.selected_ids(), ["b"]);
     }
 
