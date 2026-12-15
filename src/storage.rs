@@ -190,16 +190,20 @@ impl AppData {
         library.normalize();
 
         if settings.schema_version > CURRENT_SCHEMA_VERSION {
-            return Err(format!(
-                "settings schema version {} is newer than supported version {}",
+            let message = format!(
+                "设置文件版本较新（{}），当前程序仅支持版本 {}，请更新 Wind Desktop 后再试。",
                 settings.schema_version, CURRENT_SCHEMA_VERSION
-            ));
+            );
+            crate::logging::error("storage", &message);
+            return Err(message);
         }
         if library.schema_version > CURRENT_SCHEMA_VERSION {
-            return Err(format!(
-                "library schema version {} is newer than supported version {}",
+            let message = format!(
+                "数据文件版本较新（{}），当前程序仅支持版本 {}，请更新 Wind Desktop 后再试。",
                 library.schema_version, CURRENT_SCHEMA_VERSION
-            ));
+            );
+            crate::logging::error("storage", &message);
+            return Err(message);
         }
 
         let app_data = Self {
@@ -221,6 +225,9 @@ impl AppData {
                 app_data.paths.legacy_file.display()
             );
             let _ = fs::write(&app_data.paths.migration_marker, marker);
+            crate::logging::info("storage", &format!(
+                "migrated legacy data.json into {}", app_data.paths.local_root.display()
+            ));
         }
 
         Ok(app_data)
@@ -232,21 +239,29 @@ impl AppData {
     }
 
     pub fn save_settings(&self) -> Result<(), String> {
-        write_json_atomic(
+        let result = write_json_atomic(
             &self.paths.settings_file,
             &self.paths.backups_dir,
             "settings",
             &self.settings,
-        )
+        );
+        if let Err(error) = &result {
+            crate::logging::error("storage", &format!("无法保存设置：{error}"));
+        }
+        result
     }
 
     pub fn save_library(&self) -> Result<(), String> {
-        write_json_atomic(
+        let result = write_json_atomic(
             &self.paths.library_file,
             &self.paths.backups_dir,
             "library",
             &self.library,
-        )
+        );
+        if let Err(error) = &result {
+            crate::logging::error("storage", &format!("无法保存数据：{error}"));
+        }
+        result
     }
 
     pub fn apply_settings(&mut self, mut settings: Settings) -> Result<(), String> {
@@ -440,7 +455,7 @@ fn load_legacy_state(paths: &StoragePaths) -> Result<LegacyState, String> {
             Ok(state) => {
                 if state.version > CURRENT_SCHEMA_VERSION {
                     return Err(format!(
-                        "legacy schema version {} is newer than supported version {}",
+                        "旧版数据文件版本较新（{}），当前程序仅支持版本 {}，请更新 Wind Desktop 后再试。",
                         state.version, CURRENT_SCHEMA_VERSION
                     ));
                 }
@@ -449,7 +464,10 @@ fn load_legacy_state(paths: &StoragePaths) -> Result<LegacyState, String> {
             Err(error) => last_error = Some(error),
         }
     }
-    Err(last_error.unwrap_or_else(|| "legacy data.json was not found".to_string()))
+    Err(match last_error {
+        Some(error) => format!("旧版数据文件 data.json 已损坏或无法读取：{error}"),
+        None => "未找到旧版数据文件 data.json。".to_string(),
+    })
 }
 
 fn settings_from_legacy(legacy: &LegacyState, paths: &StoragePaths) -> Result<Settings, String> {
@@ -584,22 +602,32 @@ fn load_json_with_backups<T: DeserializeOwned>(
         Err(primary_error) => {
             for backup in matching_backups(backups_dir, prefix)? {
                 if let Ok(value) = read_json_file(&backup) {
+                    crate::logging::warn("storage", &format!(
+                        "{prefix} 文件 {} 无法读取（{primary_error}），已从备份 {} 恢复",
+                        path.display(), backup.display()
+                    ));
                     return Ok(Some(Loaded {
                         value,
                         from_backup: true,
                     }));
                 }
             }
-            Err(primary_error)
+            let label = if prefix == "settings" { "设置文件" } else { "数据文件" };
+            let message = format!(
+                "{label}已损坏或无法读取，且没有可用备份：{}\n{primary_error}\n请修复该文件，或将其移走后重新启动。",
+                path.display()
+            );
+            crate::logging::error("storage", &message);
+            Err(message)
         }
     }
 }
 
 fn read_json_file<T: DeserializeOwned>(path: &Path) -> Result<T, String> {
     let contents = fs::read_to_string(path)
-        .map_err(|error| format!("failed to read {}: {error}", path.display()))?;
+        .map_err(|error| format!("无法读取 {}：{error}", path.display()))?;
     serde_json::from_str(&contents)
-        .map_err(|error| format!("failed to parse {}: {error}", path.display()))
+        .map_err(|error| format!("无法解析 {}：{error}", path.display()))
 }
 
 fn write_json_atomic<T: Serialize>(
@@ -819,6 +847,30 @@ mod tests {
         assert_eq!(backup_files.len(), 1);
         let previous: TestDocument = read_json_file(&backup_files[0]).unwrap();
         assert_eq!(previous.value, 1);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn corrupted_document_recovers_from_backup_and_reports_readable_errors() {
+        let root = unique_test_dir("recovery");
+        let target = root.join("settings.json");
+        let backups = root.join("backups");
+        write_json_atomic(&target, &backups, "settings", &TestDocument { value: 1 }).unwrap();
+        write_json_atomic(&target, &backups, "settings", &TestDocument { value: 2 }).unwrap();
+
+        fs::write(&target, b"{ not valid json").unwrap();
+        let loaded = load_json_with_backups::<TestDocument>(&target, &backups, "settings")
+            .unwrap().expect("backup should be used");
+        assert!(loaded.from_backup);
+        assert_eq!(loaded.value.value, 1);
+
+        for backup in matching_backups(&backups, "settings").unwrap() {
+            fs::write(backup, b"broken backup").unwrap();
+        }
+        let error = load_json_with_backups::<TestDocument>(&target, &backups, "settings").unwrap_err();
+        assert!(error.contains("设置文件已损坏或无法读取，且没有可用备份"), "{error}");
+        assert!(error.contains("settings.json"), "{error}");
+        assert!(error.contains("请修复该文件"), "{error}");
         let _ = fs::remove_dir_all(root);
     }
 

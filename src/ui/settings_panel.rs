@@ -4,7 +4,7 @@ use crate::models::{HotkeySettings, IconSettings, Settings};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsColor { Clock, Shadow, Name }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SettingsAction { Close, Save, PickBackground, PickColor(SettingsColor), Import, Export, Reset }
+pub enum SettingsAction { Close, Save, PickBackground, PickColor(SettingsColor), Import, Export, ExportDiagnostics, Reset }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Number { SidebarWidth, ClockSize, Blur, ShadowY, ShadowOpacity, Size, Radius, Opacity, Gap, NameSize, Width }
 
@@ -221,6 +221,23 @@ mod tests {
         ui.activate_settings_target(Target::RadiusWebOnly);
         assert_eq!(ui.settings_draft().unwrap().theme.icon.radius_for("file"),16);
     }
+
+    #[test]
+    fn data_page_offers_diagnostics_export() {
+        let mut ui = launcher(96);
+        ui.open_settings(&Settings::default());
+        ui.activate_settings_target(Target::Page(3));
+        let client = RECT { left: 0, top: 0, right: 1200, bottom: 900 };
+        let layout = ui.settings_layout(client);
+        let targets = ui.settings_targets(&layout);
+        let (_, rect) = targets.iter()
+            .find(|(target, _)| *target == Target::Action(SettingsAction::ExportDiagnostics))
+            .expect("diagnostics export button");
+        assert_eq!(
+            ui.settings_click((rect.left+rect.right)/2, (rect.top+rect.bottom)/2, client),
+            Some(SettingsAction::ExportDiagnostics)
+        );
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -243,7 +260,8 @@ fn rows(page: usize) -> Vec<Row> {
             ("图标间距", Number(Gap)), ("网格最大宽度", Number(Width)), ("显示项目名称", Names),
             ("名称字号", Number(NameSize)), ("名称颜色", Action(PickColor(SettingsColor::Name))),
             ("名称颜色跟随主题", DefaultNames), ("恢复默认图标设置", ResetIcons)],
-        _ => vec![("导出设置和背景", Action(Export)), ("导入设置和背景", Action(Import)), ("恢复默认设置", Action(Reset))],
+        _ => vec![("导出设置和背景", Action(Export)), ("导入设置和背景", Action(Import)),
+            ("导出诊断信息", Action(ExportDiagnostics)), ("恢复默认设置", Action(Reset))],
     };
     entries.into_iter().map(|(label, target)| Row { label, target }).collect()
 }
@@ -521,7 +539,7 @@ impl LauncherUi {
         let saved_text_clip = push_text_clip(layout.viewport);
         let heading = RECT { top: layout.viewport.top-p.scroll, bottom: layout.viewport.top+self.px(30)-p.scroll, ..layout.viewport };
         text(["外观与快捷键","时钟","图标与名称","数据管理"][p.page],heading,20,true,fg,StringAlignmentNear);
-        text(["主题、背景、侧栏和热键。","调整时钟的显示效果。","调整图标布局和名称。","导入、导出与恢复设置。"][p.page],
+        text(["主题、背景、侧栏和热键。","调整时钟的显示效果。","调整图标布局和名称。","导入、导出、诊断与恢复设置。"][p.page],
             RECT { top: heading.bottom+self.px(4), bottom: heading.bottom+self.px(32), ..heading },12,false,muted,StringAlignmentNear);
         for (index,row) in rows(p.page).iter().enumerate() {
             let rect = self.settings_row_rect(&layout,index);
@@ -561,6 +579,7 @@ impl LauncherUi {
                         Target::DefaultNames => "使用默认颜色".into(), Target::ResetIcons => "重置图标".into(),
                         Target::Action(SettingsAction::Export) => "导出 JSON".into(),
                         Target::Action(SettingsAction::Import) => "导入 JSON".into(),
+                        Target::Action(SettingsAction::ExportDiagnostics) => "导出诊断信息".into(),
                         Target::Action(SettingsAction::Reset) => "恢复默认".into(), _ => String::new(),
                     };
                     fill_round_rect(graphics,control.left,control.top,control.right,control.bottom,self.px(7),

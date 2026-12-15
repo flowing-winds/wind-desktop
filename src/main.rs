@@ -2,7 +2,9 @@
 
 mod app_icon;
 mod desktop;
+mod diagnostics;
 mod categories;
+mod logging;
 mod models;
 mod motion;
 mod shell_icons;
@@ -1825,15 +1827,16 @@ unsafe fn save_settings_window(state: *mut AppState) {
         (*state).hotkey_registered = true;
     }
     (*state).ui.apply_theme(&(*state).app_data.settings.theme);
+    logging::info("settings", "settings saved");
     close_settings_window(state);
 }
 
-unsafe fn pick_settings_export(hwnd: HWND) -> Option<String> {
+unsafe fn pick_save_file(hwnd: HWND, default_name: &str, filter: &str, title: &str, extension: &str) -> Option<String> {
     let mut buffer = vec![0u16;32768];
-    let name = wide("WindDesktop-settings.json");
+    let name = wide(default_name);
     buffer[..name.len()].copy_from_slice(&name);
-    let filter: Vec<u16> = "JSON 文件 (*.json)\0*.json\0\0".encode_utf16().collect();
-    let title = wide("导出设置"); let extension = wide("json");
+    let filter: Vec<u16> = filter.encode_utf16().collect();
+    let title = wide(title); let extension = wide(extension);
     let mut dialog: OPENFILENAMEW = zeroed();
     dialog.lStructSize = size_of::<OPENFILENAMEW>() as u32;
     dialog.hwndOwner = hwnd; dialog.lpstrFilter = filter.as_ptr();
@@ -1843,6 +1846,14 @@ unsafe fn pick_settings_export(hwnd: HWND) -> Option<String> {
     if GetSaveFileNameW(&mut dialog) == 0 { return None; }
     let length = buffer.iter().position(|v| *v == 0).unwrap_or(buffer.len());
     Some(String::from_utf16_lossy(&buffer[..length]))
+}
+
+unsafe fn pick_settings_export(hwnd: HWND) -> Option<String> {
+    pick_save_file(hwnd, "WindDesktop-settings.json", "JSON 文件 (*.json)\0*.json\0\0", "导出设置", "json")
+}
+
+unsafe fn pick_diagnostics_export(hwnd: HWND) -> Option<String> {
+    pick_save_file(hwnd, "WindDesktop-diagnostics.txt", "文本文件 (*.txt)\0*.txt\0\0", "导出诊断信息", "txt")
 }
 
 unsafe fn handle_settings_action(state: *mut AppState, action: ui::SettingsAction) {
@@ -1895,6 +1906,19 @@ unsafe fn handle_settings_action(state: *mut AppState, action: ui::SettingsActio
             if let (Some(path),Some(draft)) = (pick_settings_export(hwnd),(*state).ui.settings_draft()) {
                 let result = storage::export_settings(Path::new(&path),&draft,&(*state).app_data.paths);
                 (*state).ui.settings_message(match result { Ok(()) => "已导出设置和背景图片。".into(), Err(error) => error });
+            }
+        }
+        ui::SettingsAction::ExportDiagnostics => {
+            if let Some(path) = pick_diagnostics_export(hwnd) {
+                let report = diagnostics::build_report(&(*state).app_data, (*state).ui.dpi());
+                let result = diagnostics::write_report(Path::new(&path), &report);
+                (*state).ui.settings_message(match result {
+                    Ok(()) => {
+                        logging::info("settings", &format!("diagnostics exported to {path}"));
+                        "已导出诊断信息。".into()
+                    }
+                    Err(error) => error,
+                });
             }
         }
     }
@@ -2523,6 +2547,7 @@ unsafe extern "system" fn window_proc(
                 }
             }
             PostQuitMessage(0);
+            logging::info("app", "shutting down");
             0
         }
         WM_ERASEBKGND => 1,
@@ -2700,8 +2725,18 @@ fn run() -> Result<(), String> {
                 state.app_data.settings.hotkey.key) != 0;
 
         if !state.tray_added {
+            logging::warn("tray", "Shell_NotifyIconW 添加托盘图标失败，改为直接显示窗口");
             show_window(hwnd);
         }
+        if !state.hotkey_registered {
+            logging::warn("hotkey", &format!(
+                "RegisterHotKey 注册失败：{}", state.app_data.settings.hotkey.label()
+            ));
+        }
+        logging::info("app", &format!(
+            "started version={} pid={} tray_added={} hotkey_registered={}",
+            env!("CARGO_PKG_VERSION"), std::process::id(), state.tray_added, state.hotkey_registered
+        ));
 
         SetTimer(hwnd, TIMER_ID, 1000, None);
 
@@ -2716,7 +2751,9 @@ fn run() -> Result<(), String> {
 }
 
 fn main() {
+    logging::init();
     if let Err(error) = run() {
+        logging::error("startup", &format!("Wind Desktop 启动失败：{error}"));
         #[cfg(debug_assertions)]
         eprintln!("Wind Desktop failed to start: {error}");
 
