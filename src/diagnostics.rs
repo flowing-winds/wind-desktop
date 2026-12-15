@@ -117,7 +117,7 @@ mod tests {
         assert!(report.contains("时钟: 显示=true, 大小=73px"));
         assert!(report.contains("图标: 大小=100"));
         assert!(report.contains("全局热键: Ctrl + Shift + K"));
-        assert!(report.contains("分组数量: 1"));
+        assert!(report.contains("分组数量: 2"));
         assert!(report.contains("项目数量: 3"));
         assert!(report.contains("项目类型: 文件=1, 文件夹=1, 网址=1"));
         assert!(report.contains(&logs.display().to_string()));
