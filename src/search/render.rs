@@ -473,7 +473,7 @@ pub fn render_wallpaper_canvas(
 ) -> Vec<u8> {
     let width = width.max(1);
     let height = height.max(1);
-    let pixels = vec![0u8; (width as usize) * (height as usize) * 4];
+    let mut pixels = vec![0u8; (width as usize) * (height as usize) * 4];
     let mut bitmap: *mut GpBitmap = null_mut();
     if unsafe {
         GdipCreateBitmapFromScan0(width, height, width * 4, PIXEL_FORMAT_PARGB, pixels.as_ptr(), &mut bitmap)
