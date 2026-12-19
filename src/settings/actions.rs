@@ -357,7 +357,15 @@ fn apply_target(app: *mut AppState, target: Target, click_x: i32, click_y: i32) 
             other => {
                 if let Some(state) = unsafe { (*app).settings_state.as_mut() } {
                     state.focus = Some(target);
-                    state.capturing = None;
+                    // The "修改快捷键 / 取消录制" buttons toggle the capture
+                    // state in handle_button, so keep the current value here;
+                    // any other button cancels an in-progress recording.
+                    if !matches!(
+                        other,
+                        ButtonId::CaptureHotkey | ButtonId::CaptureDesktopHotkey
+                    ) {
+                        state.capturing = None;
+                    }
                     if !state.hwnd.is_null() {
                         unsafe { SetFocus(state.hwnd) };
                     }
@@ -1133,7 +1141,37 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
                     }) {
                     Ok(()) => {
                         state.clear_message();
-                        state.set_message("配置文件已导出。", false);
+                        state.set_message("数据已导出。", false);
+                    }
+                    Err(error) => state.set_message(error, true),
+                }
+            }
+        }
+        ButtonId::ImportConfig => {
+            let picked = unsafe {
+                crate::pick_file(state.hwnd, "导入数据", "JSON 文件 (*.json)\0*.json")
+            };
+            if let Some(path) = picked {
+                match store::import_search_settings(Path::new(&path), paths) {
+                    Ok(loaded) => {
+                        if confirm(
+                            state.hwnd,
+                            "导入数据",
+                            "载入文件中的搜索面板设置并替换当前草稿？保存设置后生效。",
+                        ) {
+                            state.draft = loaded;
+                            state.engine_search.clear();
+                            state.selected_engine = if state.draft.engines.is_empty() {
+                                None
+                            } else {
+                                Some(0)
+                            };
+                            state.edits_dirty = true;
+                            state.scroll = 0;
+                            refresh_wallpaper_state(state, paths);
+                            state.clear_message();
+                            state.set_message("数据已载入，保存设置后生效。", false);
+                        }
                     }
                     Err(error) => state.set_message(error, true),
                 }

@@ -3,11 +3,11 @@ use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::GdiPlus::{
-    CombineModeIntersect, GdipCreateBitmapFromFile, GdipCreateBitmapFromScan0, GdipDeletePath,
-    GdipDisposeImage, GdipDrawImageRectI, GdipDrawImageRectRectI, GdipGetImageHeight,
-    GdipGetImageWidth, GdipRestoreGraphics, GdipSaveGraphics, GdipSetClipPath, GdipSetClipRectI,
-    GpBitmap, GpGraphics, GpImage, RectF, StringAlignmentCenter, StringAlignmentFar,
-    StringAlignmentNear,
+    CombineModeIntersect, GdipCreateBitmapFromFile, GdipCreateBitmapFromScan0, GdipDeleteGraphics,
+    GdipDeletePath, GdipDisposeImage, GdipDrawImageRectI, GdipDrawImageRectRectI,
+    GdipGetImageGraphicsContext, GdipGetImageHeight, GdipGetImageWidth, GdipRestoreGraphics,
+    GdipSaveGraphics, GdipSetClipPath, GdipSetClipRectI, GpBitmap, GpGraphics, GpImage, RectF,
+    StringAlignmentCenter, StringAlignmentFar, StringAlignmentNear,
 };
 
 use crate::search::icons::EngineIcons;
@@ -188,6 +188,62 @@ fn stroke_circle(graphics: *mut GpGraphics, cx: i32, cy: i32, radius: i32, color
     ui::stroke_round_rect(graphics, cx - radius, cy - radius, cx + radius, cy + radius, radius, color, width);
 }
 
+/// Draws a circular arc as short segments. Screen coordinates: 0° points
+/// right and angles grow clockwise. Used by the circular-arrow glyphs so the
+/// ring has a visible gap for the arrow head (matching the reference design).
+fn stroke_arc(
+    graphics: *mut GpGraphics,
+    cx: i32,
+    cy: i32,
+    radius: f32,
+    start_deg: f32,
+    end_deg: f32,
+    color: u32,
+    width: f32,
+) {
+    let steps = ((end_deg - start_deg).abs() / 12.0).ceil().max(2.0) as usize;
+    let mut prev_x = (cx as f32 + radius * start_deg.to_radians().cos()).round() as i32;
+    let mut prev_y = (cy as f32 + radius * start_deg.to_radians().sin()).round() as i32;
+    for step in 1..=steps {
+        let angle = (start_deg + (end_deg - start_deg) * step as f32 / steps as f32).to_radians();
+        let x = (cx as f32 + radius * angle.cos()).round() as i32;
+        let y = (cy as f32 + radius * angle.sin()).round() as i32;
+        ui::draw_line(graphics, prev_x, prev_y, x, y, color, width);
+        prev_x = x;
+        prev_y = y;
+    }
+}
+
+/// Draws a filled-looking arrow head at `tip`, pointing along `(dir_x, dir_y)`.
+fn draw_arrow_head(
+    graphics: *mut GpGraphics,
+    tip_x: f32,
+    tip_y: f32,
+    dir_x: f32,
+    dir_y: f32,
+    size: f32,
+    color: u32,
+    width: f32,
+) {
+    let perp_x = -dir_y;
+    let perp_y = dir_x;
+    let back_x = tip_x - dir_x * size;
+    let back_y = tip_y - dir_y * size;
+    let wing = size * 0.62;
+    ui::draw_line(
+        graphics,
+        tip_x.round() as i32, tip_y.round() as i32,
+        (back_x + perp_x * wing).round() as i32, (back_y + perp_y * wing).round() as i32,
+        color, width,
+    );
+    ui::draw_line(
+        graphics,
+        tip_x.round() as i32, tip_y.round() as i32,
+        (back_x - perp_x * wing).round() as i32, (back_y - perp_y * wing).round() as i32,
+        color, width,
+    );
+}
+
 fn draw_glyph(graphics: *mut GpGraphics, glyph: Glyph, rect: RECT, color: u32, scale: f32) {
     let stroke = (1.6 * scale).max(1.0);
     let l = rect.left;
@@ -288,9 +344,21 @@ fn draw_glyph(graphics: *mut GpGraphics, glyph: Glyph, rect: RECT, color: u32, s
             ui::stroke_round_rect(graphics, l + w * 46 / 100, t + h * 46 / 100, r - w / 10, b - h / 10, px(scale, 3), color, stroke);
         }
         Glyph::Refresh => {
-            stroke_circle(graphics, cx, cy, w * 32 / 100, color, stroke);
-            ui::draw_line(graphics, cx + w * 16 / 100, t + h * 12 / 100, cx + w * 30 / 100, t + h * 26 / 100, color, stroke);
-            ui::draw_line(graphics, cx + w * 30 / 100, t + h * 26 / 100, cx + w * 12 / 100, t + h * 28 / 100, color, stroke);
+            // Clockwise circular arrow: ring with a gap at the top, arrow head
+            // on the upper-right pointing down-right along the circle.
+            let radius = w as f32 * 32.0 / 100.0;
+            stroke_arc(graphics, cx, cy, radius, 290.0, 590.0, color, stroke);
+            let tip = 290.0f32.to_radians();
+            draw_arrow_head(
+                graphics,
+                cx as f32 + radius * tip.cos(),
+                cy as f32 + radius * tip.sin(),
+                -tip.sin(),
+                tip.cos(),
+                w as f32 * 20.0 / 100.0,
+                color,
+                stroke,
+            );
         }
         Glyph::MousePointer => {
             ui::draw_line(graphics, l + w * 28 / 100, t + h * 10 / 100, l + w * 70 / 100, t + h * 58 / 100, color, stroke);
@@ -339,9 +407,22 @@ fn draw_glyph(graphics: *mut GpGraphics, glyph: Glyph, rect: RECT, color: u32, s
             ui::draw_line(graphics, r - w * 22 / 100, t + h * 22 / 100, l + w * 22 / 100, b - h * 22 / 100, color, stroke);
         }
         Glyph::RotateCcw => {
-            stroke_circle(graphics, cx, cy, w * 32 / 100, color, stroke);
-            ui::draw_line(graphics, l + w * 16 / 100, t + h * 26 / 100, l + w * 32 / 100, t + h * 14 / 100, color, stroke);
-            ui::draw_line(graphics, l + w * 16 / 100, t + h * 26 / 100, l + w * 34 / 100, t + h * 32 / 100, color, stroke);
+            // Counter-clockwise circular arrow (the "恢复默认" icon): ring
+            // with a gap at the top, arrow head on the upper-left pointing
+            // down-left along the circle.
+            let radius = w as f32 * 32.0 / 100.0;
+            stroke_arc(graphics, cx, cy, radius, 250.0, 550.0, color, stroke);
+            let tip = 250.0f32.to_radians();
+            draw_arrow_head(
+                graphics,
+                cx as f32 + radius * tip.cos(),
+                cy as f32 + radius * tip.sin(),
+                tip.sin(),
+                -tip.cos(),
+                w as f32 * 20.0 / 100.0,
+                color,
+                stroke,
+            );
         }
         Glyph::Upload => {
             ui::draw_line(graphics, cx, b - h * 22 / 100, cx, t + h * 20 / 100, color, stroke);
@@ -1579,11 +1660,12 @@ fn paint_background_preview(
         if let Some(thumb) = state.thumbs.get(reference) {
             let target_w = (rect.right - rect.left).max(1);
             let target_h = (rect.bottom - rect.top).max(1);
-            // Cover-crop the image to fill the preview without distortion.
+            // Contain the whole image inside the preview without cropping, so
+            // the full wallpaper is always visible regardless of aspect ratio.
             let factor = (target_w as f32 / thumb.width.max(1) as f32)
-                .max(target_h as f32 / thumb.height.max(1) as f32);
-            let draw_w = ((thumb.width.max(1) as f32 * factor).round() as i32).max(target_w);
-            let draw_h = ((thumb.height.max(1) as f32 * factor).round() as i32).max(target_h);
+                .min(target_h as f32 / thumb.height.max(1) as f32);
+            let draw_w = ((thumb.width.max(1) as f32 * factor).round() as i32).max(1).min(target_w);
+            let draw_h = ((thumb.height.max(1) as f32 * factor).round() as i32).max(1).min(target_h);
             let draw_x = rect.left + (target_w - draw_w) / 2;
             let draw_y = rect.top + (target_h - draw_h) / 2;
             let mut saved = 0u32;
@@ -1847,8 +1929,14 @@ fn paint_preview_card(
     let preview_h = (preview.bottom - preview.top).max(1);
     let preview_radius = ((state.draft.panel.corner_radius.max(0) as f32) * preview_scale).round() as i32;
     let dark = state.dark;
-    let key = format!(
-        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+
+    // The preview is fully static between settings changes: scrolling the wallpaper
+    // gallery does not affect it. Compose the wallpaper canvas AND the panel
+    // content into one cached pixel buffer so a repaint (e.g. every wheel notch)
+    // only needs a single blit instead of re-decoding the wallpaper and
+    // re-drawing every engine icon/text through GDI+.
+    let mut key = format!(
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
         preview_w,
         preview_h,
         preview_scale.to_bits(),
@@ -1860,12 +1948,70 @@ fn paint_preview_card(
         state.draft.panel.size_mode,
         state.draft.panel.width,
         state.draft.panel.height,
+        state.draft.icon.size,
+        state.draft.icon.radius,
     );
+    let visible: Vec<usize> = state
+        .draft
+        .engines
+        .iter()
+        .enumerate()
+        .filter(|(_, engine)| engine.enabled)
+        .map(|(index, _)| index)
+        .collect();
+    // Anything on-screen that an engine contributes (name, icon, alias) affects
+    // the preview, so fingerprint every enabled engine into the cache key.
+    for index in visible.iter().copied() {
+        if let Some(engine) = state.draft.engines.get(index) {
+            key.push('|');
+            key.push_str(&engine.name);
+            key.push_str(engine.icon.as_deref().unwrap_or(""));
+            key.push_str(&engine.filters);
+        }
+    }
+    let selected: Vec<usize> = if visible.len() > 2 { vec![2] } else { Vec::new() };
     if state.preview_cache.as_ref().map_or(true, |cache| cache.key != key) {
-        let canvas = render::render_wallpaper_canvas(
+        let mut pixels = render::render_wallpaper_canvas(
             preview_w, preview_h, preview_scale, &state.draft, &state.assets_dir, dark,
         );
-        state.preview_cache = Some(PreviewCache { key, pixels: canvas });
+        // Draw panel content into the same PARGB buffer via an in-memory GDI+
+        // canvas at local (0,0) coordinates.
+        let mut bitmap: *mut GpBitmap = null_mut();
+        if unsafe {
+            GdipCreateBitmapFromScan0(
+                preview_w, preview_h, preview_w * 4, PIXEL_FORMAT_PARGB,
+                pixels.as_mut_ptr(), &mut bitmap,
+            )
+        } == 0 && !bitmap.is_null()
+        {
+            let image = bitmap as *mut GpImage;
+            let mut surface: *mut GpGraphics = null_mut();
+            if unsafe { GdipGetImageGraphicsContext(image, &mut surface) } == 0 && !surface.is_null() {
+                unsafe { render::set_quality(surface) };
+                let panel_layout: PanelLayout =
+                    panel::layout_at(0, 0, preview_w, preview_h, preview_scale, &state.draft);
+                {
+                    let SettingsState { draft, assets_dir, icons, .. } = state;
+                    let mut data = PanelPaintData {
+                        dark,
+                        engines: draft.engines.as_slice(),
+                        icons,
+                        assets_dir: assets_dir.as_path(),
+                        query: "",
+                        visible: &visible,
+                        current: 0,
+                        selected: &selected,
+                        hover: None,
+                        scroll: 0,
+                        draw_input_text: true,
+                    };
+                    render::paint_panel(surface, &panel_layout, &mut data);
+                }
+                unsafe { GdipDeleteGraphics(surface) };
+            }
+            unsafe { GdipDisposeImage(image) };
+        }
+        state.preview_cache = Some(PreviewCache { key, pixels });
     }
     if let Some(cache) = state.preview_cache.as_ref() {
         render::draw_pixel_image(
@@ -1877,34 +2023,6 @@ fn paint_preview_card(
         graphics, preview.left, preview.top, preview.right, preview.bottom,
         preview_radius, palette.line, 1.0,
     );
-    let panel_layout: PanelLayout =
-        panel::layout_at(preview.left, preview.top, preview_w, preview_h, preview_scale, &state.draft);
-    let visible: Vec<usize> = state
-        .draft
-        .engines
-        .iter()
-        .enumerate()
-        .filter(|(_, engine)| engine.enabled)
-        .map(|(index, _)| index)
-        .collect();
-    let selected: Vec<usize> = if visible.len() > 2 { vec![2] } else { Vec::new() };
-    {
-        let SettingsState { draft, assets_dir, icons, .. } = state;
-        let mut data = PanelPaintData {
-            dark,
-            engines: draft.engines.as_slice(),
-            icons,
-            assets_dir: assets_dir.as_path(),
-            query: "",
-            visible: &visible,
-            current: 0,
-            selected: &selected,
-            hover: None,
-            scroll: 0,
-            draw_input_text: true,
-        };
-        render::paint_panel(graphics, &panel_layout, &mut data);
-    }
 
     // Info row
     let info = layout.preview_info;

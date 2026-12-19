@@ -220,6 +220,20 @@ pub fn save_search_settings(
     )
 }
 
+/// Loads a settings JSON exported by this app (or a compatible one) into a
+/// draft that can be applied after validation and save. Missing wallpaper /
+/// icon files are dropped so the draft never points at dead resources.
+pub fn import_search_settings(path: &Path, paths: &StoragePaths) -> Result<SearchSettings, String> {
+    let contents = fs::read_to_string(path)
+        .map_err(|error| format!("无法读取文件：{error}"))?;
+    let mut settings: SearchSettings = serde_json::from_str(&contents)
+        .map_err(|error| format!("文件不是有效的搜索面板配置：{error}"))?;
+    settings.normalize();
+    repair_wallpaper_reference(&mut settings, paths);
+    repair_engine_icons(&mut settings, paths);
+    Ok(settings)
+}
+
 /// Copies a user selected wallpaper into `assets/search/wallpapers` and returns
 /// its assets-relative reference.
 pub fn import_search_wallpaper(

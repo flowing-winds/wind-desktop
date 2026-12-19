@@ -517,7 +517,7 @@ pub fn draw_pixel_image(
     }
 }
 
-fn set_quality(graphics: *mut GpGraphics) {
+pub(crate) fn set_quality(graphics: *mut GpGraphics) {
     use windows_sys::Win32::Graphics::GdiPlus::{
         CompositingQualityHighQuality, GdipSetCompositingQuality, GdipSetInterpolationMode,
         GdipSetPixelOffsetMode, GdipSetSmoothingMode, InterpolationModeHighQualityBicubic,

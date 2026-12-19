@@ -49,6 +49,7 @@ const WM_APP: u32 = 0x8000;
 pub const WM_APP_ICON_FETCHED: u32 = WM_APP + 10;
 const WM_APP_EDIT_DONE: u32 = WM_APP + 11;
 const ES_AUTOHSCROLL: u32 = 0x0080;
+const ES_CENTER: u32 = 0x0001;
 const EN_CHANGE: u16 = 0x0300;
 const EM_SETCUEBANNER: u32 = 0x1501;
 
@@ -144,11 +145,22 @@ fn create_edits(state: &mut SettingsState) -> bool {
         let class_name = ui::wide("EDIT");
         let empty = ui::wide("");
         for field in FieldId::ALL {
+            // Every text field on the search-settings pages centres its text;
+            // the numeric panel-size fields keep normal left alignment.
+            let centered = matches!(
+                field,
+                FieldId::EngineName
+                    | FieldId::EngineUrl
+                    | FieldId::EngineFilters
+                    | FieldId::EngineSearch
+            );
+            let edit_style = WS_CHILD | WS_TABSTOP | WS_CLIPSIBLINGS
+                | (if centered { ES_CENTER } else { ES_AUTOHSCROLL });
             let edit = CreateWindowExW(
                 0,
                 class_name.as_ptr(),
                 empty.as_ptr(),
-                WS_CHILD | WS_TABSTOP | WS_CLIPSIBLINGS | ES_AUTOHSCROLL,
+                edit_style,
                 0,
                 0,
                 10,

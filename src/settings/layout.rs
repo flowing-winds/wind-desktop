@@ -275,6 +275,7 @@ pub enum ButtonId {
     CaptureHotkey,
     OpenDataDir,
     ExportConfig,
+    ImportConfig,
     ResetAll,
     ResetPage,
     Cancel,
@@ -1436,13 +1437,26 @@ fn build_data(state: &SettingsState, layout: &Layout) -> PageModel {
 
     let card = b.card_begin(Some(Glyph::Archive), "备份与迁移");
     b.between_row(
-        "导出配置文件",
+        "导出数据",
         "将当前搜索面板设置导出为 JSON 文件。",
         BetweenControl::Button {
             target: Target::Button(ButtonId::ExportConfig),
-            label: "导出配置".to_string(),
+            label: "导出数据".to_string(),
             style: ButtonStyle::Secondary,
             glyph: Some(Glyph::Download),
+        },
+        98,
+        54,
+    );
+    b.divider();
+    b.between_row(
+        "导入数据",
+        "从 JSON 文件载入搜索面板设置，保存设置后生效。",
+        BetweenControl::Button {
+            target: Target::Button(ButtonId::ImportConfig),
+            label: "导入数据".to_string(),
+            style: ButtonStyle::Secondary,
+            glyph: Some(Glyph::Upload),
         },
         98,
         54,
@@ -1568,8 +1582,8 @@ fn build_engines(state: &SettingsState, layout: &Layout) -> PageModel {
                 target: Target::Button(ButtonId::ResetEngines),
                 label: "恢复默认".to_string(),
                 style: ButtonStyle::Secondary,
-                glyph: None,
-                width: layout.px(88),
+                glyph: Some(Glyph::RotateCcw),
+                width: layout.px(104),
                 disabled: false,
             },
             ButtonSpec {
@@ -2058,7 +2072,7 @@ fn build_desktop_data(state: &SettingsState, layout: &Layout) -> PageModel {
         "将桌面设置与背景图片打包导出为 JSON 文件。",
         BetweenControl::Button {
             target: Target::Button(ButtonId::ExportSettings),
-            label: "导出 JSON".to_string(),
+            label: "导出数据".to_string(),
             style: ButtonStyle::Secondary,
             glyph: Some(Glyph::Download),
         },
@@ -2071,7 +2085,7 @@ fn build_desktop_data(state: &SettingsState, layout: &Layout) -> PageModel {
         "从 JSON 文件载入桌面设置，保存设置后生效。",
         BetweenControl::Button {
             target: Target::Button(ButtonId::ImportSettings),
-            label: "导入 JSON".to_string(),
+            label: "导入数据".to_string(),
             style: ButtonStyle::Secondary,
             glyph: Some(Glyph::Upload),
         },
@@ -2487,5 +2501,19 @@ mod tests {
         assert!(!Route::new(Section::Desktop, 3).is_data());
         assert!(Route::new(Section::Search, 4).is_data());
         assert!(!Route::new(Section::Desktop, 0).is_data());
+    }
+
+    #[test]
+    fn search_data_page_has_import_and_export_buttons() {
+        let (state, layout) = state_route(Section::Search, 4, 1.0, 1280, 720);
+        let model = build_page(&state, &layout);
+        assert!(model
+            .hits
+            .iter()
+            .any(|(target, _)| *target == Target::Button(ButtonId::ExportConfig)));
+        assert!(model
+            .hits
+            .iter()
+            .any(|(target, _)| *target == Target::Button(ButtonId::ImportConfig)));
     }
 }
