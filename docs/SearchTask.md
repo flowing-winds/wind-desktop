@@ -2,7 +2,7 @@
 
 > 最后更新：2026-12-19
 >
-> 状态：M1–M5 已实现，待 GitHub Actions 测试与新版 EXE 验收（`[x]` 已完成，`[ ]` 未完成）
+> 状态：M1–M5 已实现，GitHub Actions 运行 #98 测试、release 构建与 EXE 上传全部通过（提交 a4cc03f），待新版 EXE 实机验收（`[x]` 已完成，`[ ]` 未完成）
 >
 > 关联：`docs/task.md` 第 7 节、`src/search/`、`src/background_image/`、旧版参考 `D:\python_workspace\wind-launcher\wind-search`
 
@@ -482,7 +482,7 @@ impl SearchModule {
 - **M5 集成与收尾**
   - [x] 托盘「搜索面板设置…」、主题同步、退出清理
   - [x] `README.md`、`docs/task.md` 更新
-  - [ ] 推送并通过 GitHub Actions 测试/构建（按约定由用户检查 Actions 结果）
+  - [x] 推送并通过 GitHub Actions 测试/构建（运行 #98，提交 a4cc03f：全部测试、release 构建、三项基准与 EXE 上传通过）
   - [ ] 完成第 13 节验收清单
 - **M6 BackgroundImage（暂缓，后续单独立项）**
   - [ ] 参考 `wind-search/BackgroundImage.py`：458×874 纯背景浮窗、`Alt+-` 在鼠标处呼出、左键/进入即隐藏、置顶不抢焦点、`src/background_image/` 模块与存储
@@ -522,4 +522,6 @@ impl SearchModule {
   - 设置窗口逻辑尺寸 1280×720，`Consolas` 仅用于纯 ASCII 数值，中文统一 YaHei UI，见 7.3。
   - 面板分层窗口 + 拥有者弹出式原生 EDIT 按规划实现；`bring_to_foreground` 复用启动器逻辑。
   - 设置窗口加载时若 `search.json` 损坏且无可用备份，以默认值启动并把错误文案留在 `SearchModule.load_error`，不阻塞启动。
-- **待验证**：本地无 Rust 工具链，未执行 `cargo test`；需推送到 GitHub 由 Actions 运行测试与 release 构建，并用新版 EXE 完成第 13 节验收。
+- **CI 修复记录**：首轮提交 df9123c 后经 8 次运行（#91–#98）迭代修正：windows-sys 模块归属（Monitor*/ClientToScreen/InvalidateRect/UpdateWindow 在 Gdi，SetFocus/SetCapture/ReleaseCapture/TrackMouseEvent 在 KeyboardAndMouse，WM_MOUSELEAVE 在 Controls，GetClipboardSequenceNumber 在 DataExchange）；`ES_AUTOHSCROLL` 在 windows-sys 为 i32，改为本地 `const u32`；`PanelLayout` 不能 derive `Debug`（RECT 无 Debug）；`RECT` 无 `PartialEq` 改手写 `rect_eq`；`EM_SETSEL` 的 lParam 需 `LPARAM`；`settings::actions::sync_edits` 改为 `pub`；子 EDIT 创建补全 12 个参数；无壁纸时的渐变与压暗改为软件像素填充（避免 GDI+ 渐变在 PARGB 画布上的 alpha 不确定性）；两处单测期望修正（`@bd` 同时命中「豆瓣读书 dbds」改用 `@百度`；圆角测试分别断言画布遮罩 alpha 0 与窗口缓冲中透出的阴影）。
+- **CI 可观测性**：`.github/workflows/windows-build.yml` 的测试步骤改用 `--message-format=short`，失败注解直接带 `文件:行:列`。
+- **待验证**：本地无 Rust 工具链，未执行 `cargo test`；CI 运行 #98 已全绿，仍需用新版 EXE 完成第 13 节实机验收。
