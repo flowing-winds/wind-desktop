@@ -7,10 +7,12 @@ use std::sync::{Arc, Mutex};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::GdiPlus::{GdipDisposeImage, GpImage};
 
+use crate::models::Settings;
 use crate::search::icons::EngineIcons;
-use crate::search::settings::FetchResult;
 use crate::search::model::{SearchEngine, SearchSettings};
-use crate::search::settings::layout::Target;
+use crate::settings::layout::{Route, Section, Target};
+use crate::settings::FetchResult;
+use crate::storage::StoragePaths;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum FieldId {
@@ -67,6 +69,13 @@ impl FieldId {
     }
 }
 
+/// Which global hotkey is currently being recorded.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum CaptureTarget {
+    Desktop,
+    Search,
+}
+
 pub struct Thumb {
     image: *mut GpImage,
     pub width: i32,
@@ -101,11 +110,16 @@ pub struct PreviewCache {
 
 pub struct SettingsState {
     pub hwnd: HWND,
+    /// Search panel draft settings.
     pub draft: SearchSettings,
-    /// Snapshot of the settings when the window was opened, used by the
-    /// footer "unsaved changes" indicator.
+    /// Snapshot of the search settings when the window was opened.
     pub saved: SearchSettings,
+    /// Desktop launcher draft settings.
+    pub desktop: Settings,
+    /// Snapshot of the desktop settings when the window was opened.
+    pub desktop_saved: Settings,
     pub engine_search: String,
+    pub section: Section,
     pub page: usize,
     pub scroll: i32,
     pub hover: Option<Target>,
@@ -113,7 +127,7 @@ pub struct SettingsState {
     /// Active slider drag: target plus the track rectangle in client coordinates.
     pub drag: Option<(Target, windows_sys::Win32::Foundation::RECT)>,
     pub selected_engine: Option<usize>,
-    pub capturing: bool,
+    pub capturing: Option<CaptureTarget>,
     pub message: String,
     pub message_error: bool,
     pub syncing: bool,
@@ -134,6 +148,8 @@ pub struct SettingsState {
     pub assets_dir: PathBuf,
     pub search_file_text: String,
     pub assets_dir_text: String,
+    pub settings_file_text: String,
+    pub data_file_text: String,
     pub fetch_generation: u64,
     pub fetch_busy: Option<String>,
     /// Icon-fetch results waiting to be drained on the UI thread. Shared with
@@ -151,31 +167,36 @@ pub struct SettingsState {
 }
 
 impl SettingsState {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         hwnd: HWND,
+        desktop: Settings,
         draft: SearchSettings,
         dark: bool,
         scale: f32,
         client_w: i32,
         client_h: i32,
-        assets_dir: PathBuf,
-        search_file_text: String,
-        assets_dir_text: String,
+        paths: &StoragePaths,
+        route: Route,
     ) -> Self {
         let selected_engine = (!draft.engines.is_empty()).then_some(0);
         let saved = draft.clone();
+        let desktop_saved = desktop.clone();
         Self {
             hwnd,
             draft,
             saved,
+            desktop,
+            desktop_saved,
             engine_search: String::new(),
-            page: 0,
+            section: route.section,
+            page: route.page,
             scroll: 0,
             hover: None,
             focus: None,
             drag: None,
             selected_engine,
-            capturing: false,
+            capturing: None,
             message: String::new(),
             message_error: false,
             syncing: false,
@@ -193,9 +214,11 @@ impl SettingsState {
             thumbs: HashMap::new(),
             wallpapers: Vec::new(),
             wallpaper_dims: None,
-            assets_dir,
-            search_file_text,
-            assets_dir_text,
+            assets_dir: paths.assets_dir.clone(),
+            search_file_text: paths.search_file.to_string_lossy().into_owned(),
+            assets_dir_text: paths.search_assets_dir.to_string_lossy().into_owned(),
+            settings_file_text: paths.settings_file.to_string_lossy().into_owned(),
+            data_file_text: paths.library_file.to_string_lossy().into_owned(),
             fetch_generation: 0,
             fetch_busy: None,
             fetch_queue: Arc::new(Mutex::new(VecDeque::new())),
@@ -219,6 +242,12 @@ impl SettingsState {
 
     pub fn is_dirty(&self) -> bool {
         serde_json::to_value(&self.draft).ok() != serde_json::to_value(&self.saved).ok()
+            || serde_json::to_value(&self.desktop).ok()
+                != serde_json::to_value(&self.desktop_saved).ok()
+    }
+
+    pub fn route(&self) -> Route {
+        Route::new(self.section, self.page)
     }
 
     pub fn selected_engine(&self) -> Option<&SearchEngine> {

@@ -1,18 +1,18 @@
-//! 搜索面板子模块：独立的 Ctrl+` 搜索面板，以及托盘进入的「搜索面板设置」窗口。
+//! 搜索面板子模块：独立的 Ctrl+` 搜索面板。
 //!
 //! 规划、存储格式、交互规格与里程碑见 `docs/SearchTask.md`。
 //! 由 `AppState` 持有 `Box<SearchModule>`，窗口回调通过稳定的模块指针访问状态。
+//! 搜索面板的设置页面已合并到统一的 `crate::settings` 窗口中。
 
-mod clipboard;
-mod engine;
-mod hotkey;
-mod icons;
-mod model;
-mod panel;
-mod render;
-mod settings;
-mod store;
-mod window;
+pub(crate) mod clipboard;
+pub(crate) mod engine;
+pub(crate) mod hotkey;
+pub(crate) mod icons;
+pub(crate) mod model;
+pub(crate) mod panel;
+pub(crate) mod render;
+pub(crate) mod store;
+pub(crate) mod window;
 
 use std::ptr::null_mut;
 
@@ -29,11 +29,9 @@ pub struct SearchModule {
     pub(crate) dark: bool,
     pub(crate) panel_hwnd: HWND,
     pub(crate) panel_edit: HWND,
-    pub(crate) settings_hwnd: HWND,
     pub(crate) hotkey_registered: bool,
     pub(crate) hotkey_id: i32,
     pub(crate) panel: window::PanelWindow,
-    pub(crate) settings_state: Option<Box<settings::model::SettingsState>>,
     pub(crate) wallpaper_info: Option<(String, u32, u32)>,
 }
 
@@ -50,11 +48,9 @@ impl SearchModule {
             dark,
             panel_hwnd: null_mut(),
             panel_edit: null_mut(),
-            settings_hwnd: null_mut(),
             hotkey_registered: false,
             hotkey_id: hotkey::HOTKEY_ID_A,
             panel: window::PanelWindow::default(),
-            settings_state: None,
             wallpaper_info: None,
         });
         let pointer = &mut *module as *mut Self;
@@ -86,8 +82,10 @@ impl SearchModule {
         module
     }
 
-    pub fn open_settings(&mut self) {
-        settings::open_settings(self);
+    /// Applies settings that were just validated and saved from the unified
+    /// settings window.
+    pub(crate) fn apply_saved_settings(&mut self) {
+        window::apply_saved_settings(self);
     }
 
     /// Keeps the panel colours in sync with the launcher theme.
@@ -96,9 +94,6 @@ impl SearchModule {
             return;
         }
         self.dark = dark;
-        if !self.settings_hwnd.is_null() {
-            settings::close_window(self);
-        }
         self.panel.icons.clear();
         self.panel.layout = None;
         self.panel.bg_pixels.clear();
@@ -108,9 +103,6 @@ impl SearchModule {
     }
 
     pub fn shutdown(&mut self) {
-        if !self.settings_hwnd.is_null() {
-            settings::close_window(self);
-        }
         if self.hotkey_registered {
             hotkey::unregister(self.panel_hwnd, self.hotkey_id);
             self.hotkey_registered = false;

@@ -12,11 +12,11 @@ use windows_sys::Win32::Graphics::GdiPlus::{
 use crate::search::icons::EngineIcons;
 use crate::search::panel::{self, px, PanelLayout};
 use crate::search::render::{self, PanelPaintData};
-use crate::search::settings::layout::{
-    self, BetweenControl, ButtonId, ButtonStyle, Glyph, Layout, PillTone, Target, Widget,
-    WidgetKind, NAV_LABELS, NAV_SECTIONS, PAGE_COUNT, PAGE_HINTS, PAGE_TITLES,
+use crate::settings::layout::{
+    self, BetweenControl, ButtonId, ButtonStyle, Glyph, Layout, PillTone, Section, Target, Widget,
+    WidgetKind, DESKTOP_NAV_LABELS, NAV_LABELS,
 };
-use crate::search::settings::model::{PreviewCache, SettingsState, Thumb};
+use crate::settings::model::{PreviewCache, SettingsState, Thumb};
 use crate::ui;
 
 struct SettingsPalette {
@@ -202,6 +202,16 @@ fn draw_glyph(graphics: *mut GpGraphics, glyph: Glyph, rect: RECT, color: u32, s
             ui::draw_line(graphics, l + w * 14 / 100, t + h * 70 / 100, l + w * 64 / 100, t + h * 70 / 100, color, s);
             ui::draw_line(graphics, l + w * 76 / 100, t + h * 34 / 100, l + w * 88 / 100, t + h * 26 / 100, color, s);
             ui::draw_line(graphics, l + w * 88 / 100, t + h * 52 / 100, l + w * 80 / 100, t + h * 62 / 100, color, s);
+        }
+        Glyph::Monitor => {
+            ui::stroke_round_rect(graphics, l + w / 10, t + h / 8, r - w / 10, b - h * 30 / 100, px(scale, 3), color, stroke);
+            ui::draw_line(graphics, cx, b - h * 30 / 100, cx, b - h / 12, color, stroke);
+            ui::draw_line(graphics, l + w * 28 / 100, b - h / 12, r - w * 28 / 100, b - h / 12, color, stroke);
+        }
+        Glyph::Clock => {
+            stroke_circle(graphics, cx, cy, w * 34 / 100, color, stroke);
+            ui::draw_line(graphics, cx, cy, cx, t + h * 30 / 100, color, stroke);
+            ui::draw_line(graphics, cx, cy, r - w * 30 / 100, cy + h * 10 / 100, color, stroke);
         }
         Glyph::Image | Glyph::Images => {
             ui::stroke_round_rect(graphics, l + w / 10, t + h / 8, r - w / 10, b - h / 8, px(scale, 4), color, stroke);
@@ -836,7 +846,7 @@ fn paint_field(
     face: &[u16],
     scale: f32,
     widget: &Widget,
-    id: crate::search::settings::model::FieldId,
+    id: crate::settings::model::FieldId,
     glyph: Option<Glyph>,
     focused: bool,
 ) {
@@ -1034,8 +1044,7 @@ fn paint_key_stage(
     face: &[u16],
     scale: f32,
     rect: RECT,
-    modifiers: u32,
-    key: u32,
+    label: &str,
     capturing: bool,
 ) {
     let radius = px(scale, 12);
@@ -1056,8 +1065,7 @@ fn paint_key_stage(
         );
         return;
     }
-    let hotkey = crate::search::model::SearchHotkey { modifiers, key, extra: Default::default() };
-    let tokens: Vec<String> = hotkey.label().split(" + ").map(|token| token.to_string()).collect();
+    let tokens: Vec<String> = label.split(" + ").map(|token| token.to_string()).collect();
     let font = px(scale, 17).max(11);
     let key_h = px(scale, 46);
     let gap = px(scale, 8);
@@ -1454,8 +1462,8 @@ fn paint_widget(
         WidgetKind::IconShowcase => {
             paint_icon_showcase(graphics, state, palette, face, scale, rect);
         }
-        WidgetKind::KeyStage { modifiers, key, capturing } => {
-            paint_key_stage(graphics, palette, face, scale, rect, *modifiers, *key, *capturing);
+        WidgetKind::KeyStage { label, capturing } => {
+            paint_key_stage(graphics, palette, face, scale, rect, label, *capturing);
         }
         WidgetKind::InfoBox { lines, glyph } => {
             paint_info_box(graphics, palette, face, scale, rect, lines, *glyph);
@@ -1524,62 +1532,91 @@ fn paint_sidebar(graphics: *mut GpGraphics, state: &SettingsState, palette: &Set
         palette.ink, StringAlignmentNear, StringAlignmentCenter, true,
     );
     text(
-        graphics, face, px(scale, 10).max(8), false, "搜索面板设置", layout.brand_sub,
+        graphics, face, px(scale, 10).max(8), false, "设置中心", layout.brand_sub,
         palette.muted, StringAlignmentNear, StringAlignmentCenter, true,
     );
 
-    // Nav section labels and separators
-    for (index, label) in NAV_SECTIONS.iter().enumerate() {
-        text(
-            graphics, face, px(scale, 10).max(8), false, label, layout.nav_sections[index],
-            palette.muted, StringAlignmentNear, StringAlignmentCenter, true,
-        );
-    }
     for sep in layout.nav_seps {
         ui::draw_line(graphics, px(scale, 26), sep, layout.sidebar_w - px(scale, 26), sep, palette.line, 1.0);
     }
 
-    // Nav items
-    for page in 0..PAGE_COUNT {
-        let rect = layout.nav[page];
-        let active = state.page == page;
-        let hovered = state.hover == Some(Target::Page(page));
-        if active {
-            ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, px(scale, 10), palette.accent_wash);
-        } else if hovered {
-            ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, px(scale, 10), palette.hover_bg);
+    // First level: 桌面设置 / 搜索面板设置
+    for (index, section) in Section::ALL.iter().enumerate() {
+        let rect = layout.nav_sections[index];
+        let active = state.section == *section;
+        let hovered = state.hover == Some(Target::Section(*section));
+        if hovered && !active {
+            ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, px(scale, 8), palette.hover_bg);
         }
-        let color = if active {
-            palette.accent_dark
-        } else if hovered {
-            palette.ink
-        } else {
-            palette.secondary
-        };
-        let glyph = match page {
-            0 => Glyph::Image,
-            1 => Glyph::Search,
-            2 => Glyph::Grid,
-            3 => Glyph::Keyboard,
-            _ => Glyph::Database,
-        };
-        let gs = px(scale, 17);
+        let color = if active { palette.accent_dark } else { palette.muted };
+        let gs = px(scale, 14);
         let gy = (rect.top + rect.bottom) / 2 - gs / 2;
-        let gx = rect.left + px(scale, 14);
+        let gx = rect.left + px(scale, 8);
         draw_glyph(
-            graphics, glyph,
+            graphics, section.glyph(),
             RECT { left: gx, top: gy, right: gx + gs, bottom: gy + gs },
-            if active { palette.accent } else { color }, scale,
+            if active { palette.accent } else { palette.muted }, scale,
         );
-        let text_right = if active { rect.right - px(scale, 24) } else { rect.right - px(scale, 10) };
         text(
-            graphics, face, px(scale, 12), active, NAV_LABELS[page],
-            RECT { left: gx + gs + px(scale, 10), top: rect.top, right: text_right, bottom: rect.bottom },
+            graphics, face, px(scale, 11).max(9), true, section.label(),
+            RECT { left: gx + gs + px(scale, 8), top: rect.top, right: rect.right - px(scale, 6), bottom: rect.bottom },
             color, StringAlignmentNear, StringAlignmentCenter, true,
         );
-        if active {
-            let cy = (rect.top + rect.bottom) / 2;
-            fill_circle(graphics, rect.right - px(scale, 14), cy, px(scale, 3).max(2), palette.accent);
+    }
+
+    // Second level: pages nested under each section
+    for section in Section::ALL {
+        for page in 0..section.page_count() {
+            let index = section.nav_index(page);
+            let rect = layout.nav[index];
+            let route = layout::Route::new(section, page);
+            let active = state.section == section && state.page == page;
+            let hovered = state.hover == Some(Target::Page(route));
+            if active {
+                ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, px(scale, 9), palette.accent_wash);
+            } else if hovered {
+                ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, px(scale, 9), palette.hover_bg);
+            }
+            let color = if active {
+                palette.accent_dark
+            } else if hovered {
+                palette.ink
+            } else {
+                palette.secondary
+            };
+            let glyph = match (section, page) {
+                (Section::Desktop, 0) => Glyph::Sliders,
+                (Section::Desktop, 1) => Glyph::Clock,
+                (Section::Desktop, 2) => Glyph::Shapes,
+                (Section::Desktop, _) => Glyph::Database,
+                (Section::Search, 0) => Glyph::Image,
+                (Section::Search, 1) => Glyph::Search,
+                (Section::Search, 2) => Glyph::Grid,
+                (Section::Search, 3) => Glyph::Keyboard,
+                (Section::Search, _) => Glyph::Database,
+            };
+            let gs = px(scale, 15);
+            let gy = (rect.top + rect.bottom) / 2 - gs / 2;
+            let gx = rect.left + px(scale, 12);
+            draw_glyph(
+                graphics, glyph,
+                RECT { left: gx, top: gy, right: gx + gs, bottom: gy + gs },
+                if active { palette.accent } else { color }, scale,
+            );
+            let label = match section {
+                Section::Desktop => DESKTOP_NAV_LABELS[page],
+                Section::Search => NAV_LABELS[page],
+            };
+            let text_right = if active { rect.right - px(scale, 22) } else { rect.right - px(scale, 8) };
+            text(
+                graphics, face, px(scale, 12), active, label,
+                RECT { left: gx + gs + px(scale, 9), top: rect.top, right: text_right, bottom: rect.bottom },
+                color, StringAlignmentNear, StringAlignmentCenter, true,
+            );
+            if active {
+                let cy = (rect.top + rect.bottom) / 2;
+                fill_circle(graphics, rect.right - px(scale, 12), cy, px(scale, 3).max(2), palette.accent);
+            }
         }
     }
 
@@ -1611,7 +1648,7 @@ fn paint_sidebar(graphics: *mut GpGraphics, state: &SettingsState, palette: &Set
 
     // Version row
     text(
-        graphics, face, px(scale, 10).max(8), false, "搜索面板设置", layout.version,
+        graphics, face, px(scale, 10).max(8), false, "Wind Desktop 设置", layout.version,
         palette.muted, StringAlignmentNear, StringAlignmentCenter, true,
     );
     text(
@@ -1622,15 +1659,21 @@ fn paint_sidebar(graphics: *mut GpGraphics, state: &SettingsState, palette: &Set
 
 fn paint_header(graphics: *mut GpGraphics, state: &SettingsState, palette: &SettingsPalette, face: &[u16], layout: &Layout) {
     let scale = layout.scale;
+    let route = state.route();
+    let breadcrumb = format!("设置 / {} / {}", route.section.label(), route.page_label());
     text(
-        graphics, face, px(scale, 24), true, PAGE_TITLES[state.page], layout.title,
+        graphics, face, px(scale, 10).max(8), false, &breadcrumb, layout.breadcrumb,
+        palette.muted, StringAlignmentNear, StringAlignmentCenter, true,
+    );
+    text(
+        graphics, face, px(scale, 24), true, route.title(), layout.title,
         palette.ink, StringAlignmentNear, StringAlignmentCenter, true,
     );
     text(
-        graphics, face, px(scale, 11).max(9), false, PAGE_HINTS[state.page], layout.hint,
+        graphics, face, px(scale, 11).max(9), false, route.hint(), layout.hint,
         palette.muted, StringAlignmentNear, StringAlignmentCenter, true,
     );
-    if state.page != PAGE_COUNT - 1 {
+    if !route.is_data() {
         draw_button(
             graphics, palette, face, scale, layout.reset_button, "恢复默认",
             ButtonStyle::Secondary, Some(Glyph::RotateCcw), false,
@@ -1842,12 +1885,12 @@ pub fn paint_settings(graphics: *mut GpGraphics, state: &mut SettingsState) {
     paint_sidebar(graphics, state, &palette, &face, &layout);
     paint_header(graphics, state, &palette, &face, &layout);
 
-    // Page-specific fixed card backgrounds.
-    if state.page == 1 {
+    // Page-specific fixed card backgrounds (search settings pages only).
+    if state.section == Section::Search && state.page == 1 {
         paint_card(graphics, &palette, layout.engine_list_card, scale, false);
         paint_card(graphics, &palette, layout.engine_editor, scale, false);
     }
-    if state.page == 0 {
+    if state.section == Section::Search && state.page == 0 {
         paint_preview_card(graphics, state, &palette, &face, &layout);
     }
 
@@ -1916,20 +1959,28 @@ pub fn paint_settings(graphics: *mut GpGraphics, state: &mut SettingsState) {
             palette.accent, (1.5 * scale).max(1.0),
         );
     };
-    if state.capturing {
-        if let Some((_, rect)) = page
-            .hits
-            .iter()
-            .find(|(target, _)| *target == Target::Button(ButtonId::CaptureHotkey))
-        {
-            ring(*rect);
+    if state.capturing.is_some() {
+        let capture_target = match state.capturing {
+            Some(crate::settings::model::CaptureTarget::Desktop) => {
+                Some(Target::Button(ButtonId::CaptureDesktopHotkey))
+            }
+            Some(crate::settings::model::CaptureTarget::Search) => {
+                Some(Target::Button(ButtonId::CaptureHotkey))
+            }
+            None => None,
+        };
+        if let Some(target) = capture_target {
+            if let Some((_, rect)) = page.hits.iter().find(|(hit, _)| *hit == target) {
+                ring(*rect);
+            }
         }
     } else if let Some(target) = state.focus {
         match target {
             Target::Button(ButtonId::Cancel) => ring(layout.cancel),
             Target::Button(ButtonId::Save) => ring(layout.save),
-            Target::Button(ButtonId::ResetPage) if state.page != PAGE_COUNT - 1 => ring(layout.reset_button),
-            Target::Page(index) if index < PAGE_COUNT => ring(layout.nav[index]),
+            Target::Button(ButtonId::ResetPage) if !state.route().is_data() => ring(layout.reset_button),
+            Target::Page(route) => ring(layout.nav[route.nav_index()]),
+            Target::Section(section) => ring(layout.nav_sections[section.index()]),
             Target::Field(_) => {}
             _ => {
                 if let Some((_, rect)) = page.hits.iter().find(|(hit, _)| *hit == target) {

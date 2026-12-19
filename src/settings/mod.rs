@@ -26,24 +26,25 @@ use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_ESCAPE, VK_RETURN};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos,
-    GetSystemMetrics, GetWindowLongPtrW, IsWindowVisible, LoadCursorW, PostMessageW, RegisterClassW,
-    SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, CREATESTRUCTW,
-    GWLP_USERDATA, IDC_ARROW, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE,
-    SWP_NOZORDER, SW_SHOWNORMAL, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCCREATE, WM_PAINT, WM_SETFONT, WM_SIZE, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
-    WS_CLIPSIBLINGS, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP,
+    GetSystemMetrics, GetWindowLongPtrW, IsIconic, IsWindowVisible, LoadCursorW, PostMessageW,
+    RegisterClassW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    CREATESTRUCTW, GWLP_USERDATA, IDC_ARROW, MINMAXINFO, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE,
+    SWP_NOZORDER, SW_RESTORE, SW_SHOWNORMAL, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
+    WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_SYSCHAR, WM_SYSKEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WM_SETFONT,
+    WM_SIZE, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_MAXIMIZEBOX,
+    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP,
 };
 
 use crate::search::panel;
 use crate::search::render;
-use crate::search::settings::layout::{WINDOW_LOGICAL_H, WINDOW_LOGICAL_W};
-use crate::search::settings::model::{FieldId, SettingsState};
-use crate::search::SearchModule;
+use crate::settings::layout::{Route, WINDOW_LOGICAL_H, WINDOW_LOGICAL_W};
+use crate::settings::model::{FieldId, SettingsState};
 use crate::ui;
+use crate::AppState;
 
-const SETTINGS_CLASS: &str = "WindDesktop.SearchSettings";
-const SETTINGS_TITLE: &str = "搜索面板设置";
+const SETTINGS_CLASS: &str = "WindDesktop.Settings";
+const SETTINGS_TITLE: &str = "Wind Desktop 设置";
 const WM_APP: u32 = 0x8000;
 pub const WM_APP_ICON_FETCHED: u32 = WM_APP + 10;
 const WM_APP_EDIT_DONE: u32 = WM_APP + 11;
@@ -68,6 +69,10 @@ pub struct FetchResult {
     pub done: bool,
 }
 
+fn window_style() -> u32 {
+    WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN
+}
+
 fn register_class() -> Result<(), String> {
     if CLASS_REGISTERED.load(Ordering::SeqCst) {
         return Ok(());
@@ -86,7 +91,7 @@ fn register_class() -> Result<(), String> {
         window_class.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
         window_class.lpszClassName = class_name.as_ptr();
         if RegisterClassW(&window_class) == 0 {
-            return Err("RegisterClassW failed for search settings".into());
+            return Err("RegisterClassW failed for settings".into());
         }
     }
     CLASS_REGISTERED.store(true, Ordering::SeqCst);
@@ -166,25 +171,34 @@ fn create_edits(state: &mut SettingsState) -> bool {
     }
 }
 
-pub fn open_settings(module: &mut SearchModule) {
-    if !module.settings_hwnd.is_null() {
-        unsafe {
-            if IsWindowVisible(module.settings_hwnd) == 0 {
-                ShowWindow(module.settings_hwnd, SW_SHOWNORMAL);
-            }
-            SetForegroundWindow(module.settings_hwnd);
-        }
+/// Opens the unified settings window (or brings an existing one to the front)
+/// and routes it to `route`.
+pub fn open(app: *mut AppState, route: Route) {
+    if app.is_null() {
         return;
     }
+    unsafe {
+        let existing = (*app).settings_hwnd;
+        if !existing.is_null() {
+            if IsIconic(existing) != 0 {
+                ShowWindow(existing, SW_RESTORE);
+            } else if IsWindowVisible(existing) == 0 {
+                ShowWindow(existing, SW_SHOWNORMAL);
+            }
+            SetForegroundWindow(existing);
+            navigate(app, route);
+            return;
+        }
+    }
     if let Err(error) = register_class() {
-        crate::logging::error("search", &format!("无法注册搜索设置窗口类：{error}"));
+        crate::logging::error("settings", &format!("无法注册设置窗口类：{error}"));
         return;
     }
     unsafe {
         let instance = GetModuleHandleW(null_mut());
         let class_name = ui::wide(SETTINGS_CLASS);
         let title = ui::wide(SETTINGS_TITLE);
-        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+        let style = window_style();
         let hwnd = CreateWindowExW(
             0,
             class_name.as_ptr(),
@@ -197,10 +211,10 @@ pub fn open_settings(module: &mut SearchModule) {
             null_mut(),
             null_mut(),
             instance,
-            module as *const SearchModule as *const c_void,
+            app as *const c_void,
         );
         if hwnd.is_null() {
-            crate::logging::error("search", "CreateWindowExW failed for search settings");
+            crate::logging::error("settings", "CreateWindowExW failed for settings");
             return;
         }
         // Move onto the cursor monitor first so GetDpiForWindow reports its DPI.
@@ -225,54 +239,90 @@ pub fn open_settings(module: &mut SearchModule) {
         let top = work.top + ((work.bottom - work.top) - win_h) / 2;
         SetWindowPos(hwnd, null_mut(), left, top, win_w, win_h, SWP_NOZORDER | SWP_NOACTIVATE);
 
-        let state = SettingsState::new(
-            hwnd,
-            module.settings.clone(),
-            module.dark,
-            scale,
-            client_w,
-            client_h,
-            module.paths.assets_dir.clone(),
-            module.paths.search_file.to_string_lossy().into_owned(),
-            module.paths.search_assets_dir.to_string_lossy().into_owned(),
-        );
-        module.settings_state = Some(Box::new(state));
-        module.settings_hwnd = hwnd;
+        let state = {
+            let app_ref = &*app;
+            SettingsState::new(
+                hwnd,
+                app_ref.app_data.settings.clone(),
+                app_ref.search.settings.clone(),
+                app_ref.app_data.settings.theme.mode == "dark",
+                scale,
+                client_w,
+                client_h,
+                &app_ref.app_data.paths,
+                route,
+            )
+        };
+        (*app).settings_state = Some(Box::new(state));
+        (*app).settings_hwnd = hwnd;
+        let paths = (*app).app_data.paths.clone();
         let created = {
-            let Some(state) = module.settings_state.as_mut() else {
+            let Some(state) = (*app).settings_state.as_mut() else {
                 return;
             };
-            actions::initialize_state(state, &module.paths);
+            actions::initialize_state(state, &paths);
             create_edits(state)
         };
         if !created {
-            crate::logging::error("search", "failed to create search settings input controls");
+            crate::logging::error("settings", "failed to create settings input controls");
         }
         ShowWindow(hwnd, SW_SHOWNORMAL);
         SetForegroundWindow(hwnd);
         SetFocus(hwnd);
         UpdateWindow(hwnd);
-        actions::sync_edits(module);
-        crate::logging::info("search", "search settings opened");
+        actions::sync_edits(app);
+        crate::logging::info("settings", "settings opened");
     }
 }
 
-pub fn close_window(module: &mut SearchModule) {
-    let hwnd = module.settings_hwnd;
-    if !hwnd.is_null() {
-        unsafe { DestroyWindow(hwnd) };
+pub fn close_window(app: *mut AppState) {
+    if app.is_null() {
+        return;
+    }
+    unsafe {
+        let hwnd = (*app).settings_hwnd;
+        if !hwnd.is_null() {
+            DestroyWindow(hwnd);
+        }
     }
 }
 
-unsafe fn paint_window(hwnd: HWND, module: *mut SearchModule) {
+pub fn navigate(app: *mut AppState, route: Route) {
+    if app.is_null() {
+        return;
+    }
+    unsafe {
+        let hwnd = (*app).settings_hwnd;
+        if let Some(state) = (*app).settings_state.as_mut() {
+            state.section = route.section;
+            state.page = route.page;
+            state.scroll = 0;
+            state.hover = None;
+            state.focus = None;
+            state.capturing = None;
+            state.edits_dirty = true;
+            state.clear_message();
+        }
+        if !hwnd.is_null() {
+            actions::sync_edits(app);
+            InvalidateRect(hwnd, null_mut(), 0);
+        }
+    }
+}
+
+pub fn is_open(app: *mut AppState) -> bool {
+    !app.is_null() && unsafe { !(*app).settings_hwnd.is_null() }
+}
+
+unsafe fn paint_window(hwnd: HWND, app: *mut AppState) {
     let mut paint_struct: PAINTSTRUCT = zeroed();
     let hdc = BeginPaint(hwnd, &mut paint_struct);
     let mut client: RECT = zeroed();
     GetClientRect(hwnd, &mut client);
     let width = (client.right - client.left).max(1);
     let height = (client.bottom - client.top).max(1);
-    if !module.is_null() {
-        if let Some(state) = (*module).settings_state.as_mut() {
+    if !app.is_null() {
+        if let Some(state) = (*app).settings_state.as_mut() {
             // The DC is cheap to create; the full-size bitmap is not. Keep one
             // bitmap across paints and only recreate it when the client size
             // actually changes (WM_SIZE / DPI change).
@@ -332,41 +382,59 @@ unsafe extern "system" fn settings_proc(
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, create.lpCreateParams as isize);
         return 1;
     }
-    let module = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SearchModule;
+    let app = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState;
     match message {
         WM_APP_ICON_FETCHED => {
-            if !module.is_null() {
-                actions::on_icon_fetched(&mut *module);
+            if !app.is_null() {
+                actions::on_icon_fetched(app);
             }
             0
         }
         WM_APP_EDIT_DONE => {
-            if !module.is_null() {
-                actions::on_edit_done(&mut *module);
+            if !app.is_null() {
+                actions::on_edit_done(app);
             }
             0
         }
+        WM_GETMINMAXINFO => {
+            if !app.is_null() {
+                if let Some(state) = (*app).settings_state.as_ref() {
+                    let info = &mut *(lparam as *mut MINMAXINFO);
+                    let mut rect = RECT {
+                        left: 0,
+                        top: 0,
+                        right: panel::px(state.scale, 960),
+                        bottom: panel::px(state.scale, 600),
+                    };
+                    AdjustWindowRectEx(&mut rect, window_style(), 0, 0);
+                    info.ptMinTrackSize.x = rect.right - rect.left;
+                    info.ptMinTrackSize.y = rect.bottom - rect.top;
+                    return 0;
+                }
+            }
+            DefWindowProcW(hwnd, message, wparam, lparam)
+        }
         WM_SIZE => {
-            if !module.is_null() {
-                if let Some(state) = (*module).settings_state.as_mut() {
+            if !app.is_null() {
+                if let Some(state) = (*app).settings_state.as_mut() {
                     let mut client: RECT = zeroed();
                     GetClientRect(hwnd, &mut client);
                     state.client_w = (client.right - client.left).max(1);
                     state.client_h = (client.bottom - client.top).max(1);
                 }
-                actions::sync_edits(&mut *module);
+                actions::sync_edits(app);
                 InvalidateRect(hwnd, null_mut(), 0);
             }
             0
         }
         WM_PAINT => {
-            paint_window(hwnd, module);
+            paint_window(hwnd, app);
             0
         }
         WM_ERASEBKGND => 1,
         WM_CTLCOLOREDIT => {
-            if !module.is_null() {
-                if let Some(state) = (*module).settings_state.as_ref() {
+            if !app.is_null() {
+                if let Some(state) = (*app).settings_state.as_ref() {
                     let hdc = wparam as *mut c_void;
                     SetBkColor(hdc, state.edit_bg);
                     SetTextColor(hdc, state.edit_fg);
@@ -377,58 +445,59 @@ unsafe extern "system" fn settings_proc(
             DefWindowProcW(hwnd, message, wparam, lparam)
         }
         WM_COMMAND => {
-            if !module.is_null() {
+            if !app.is_null() {
                 let id = (wparam & 0xFFFF) as usize;
                 let notification = ((wparam >> 16) & 0xFFFF) as u16;
                 if notification == EN_CHANGE {
                     if let Some(field) = FieldId::from_control_id(id) {
-                        actions::on_edit_changed(&mut *module, field);
+                        actions::on_edit_changed(app, field);
                     }
                 }
             }
             0
         }
         WM_MOUSEMOVE => {
-            if !module.is_null() {
+            if !app.is_null() {
                 let (x, y) = point_from_lparam(lparam);
-                actions::on_mouse_move(&mut *module, x, y);
+                actions::on_mouse_move(app, x, y);
             }
             0
         }
         WM_LBUTTONDOWN => {
-            if !module.is_null() {
+            if !app.is_null() {
                 let (x, y) = point_from_lparam(lparam);
-                actions::on_click(&mut *module, x, y, wparam);
+                actions::on_click(app, x, y, wparam);
             }
             0
         }
         WM_LBUTTONUP => {
-            if !module.is_null() {
-                actions::on_mouse_up(&mut *module);
+            if !app.is_null() {
+                actions::on_mouse_up(app);
             }
             0
         }
         WM_MOUSEWHEEL => {
-            if !module.is_null() {
+            if !app.is_null() {
                 let delta = ((wparam >> 16) & 0xFFFF) as u16 as i16 as i32;
-                actions::on_wheel(&mut *module, delta);
+                actions::on_wheel(app, delta);
             }
             0
         }
-        WM_KEYDOWN => {
-            if !module.is_null() {
-                actions::on_key(&mut *module, wparam as u16);
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            if !app.is_null() {
+                actions::on_key(app, wparam as u16);
             }
             0
         }
+        WM_SYSCHAR => 0,
         WM_CLOSE => {
             DestroyWindow(hwnd);
             0
         }
         WM_DESTROY => {
-            if !module.is_null() {
-                (*module).settings_hwnd = null_mut();
-                (*module).settings_state = None;
+            if !app.is_null() {
+                (*app).settings_hwnd = null_mut();
+                (*app).settings_state = None;
             }
             0
         }

@@ -1,4 +1,5 @@
 use std::collections::{HashSet, VecDeque};
+use std::path::Path;
 use std::ptr::null_mut;
 use std::sync::{Arc, Mutex};
 
@@ -13,20 +14,22 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SetWindowTextW, ShowWindow, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
 };
 
+use crate::models::{ClockSettings, HotkeySettings, IconSettings, Settings, Theme};
 use crate::search::hotkey;
 use crate::search::model::{
     unique_engine_id, SearchEngine, SearchHotkey, SearchSettings, MAX_ALIAS_CHARS, MAX_ENGINES,
     MAX_NAME_CHARS,
 };
-use crate::search::settings::layout::{
-    self, ButtonId, SliderId, Target, FIT_KEYS, SIZE_MODE_KEYS,
+use crate::search::store;
+use crate::settings::layout::{
+    self, ButtonId, Section, SliderId, Target, FIT_KEYS, SIZE_MODE_KEYS,
 };
-use crate::search::settings::model::{FieldId, SettingsState};
-use crate::search::settings::{close_window, FetchResult, WM_APP_ICON_FETCHED};
-use crate::search::{store, window, SearchModule};
-use crate::storage::StoragePaths;
+use crate::settings::model::{CaptureTarget, FieldId, SettingsState};
+use crate::settings::{close_window, FetchResult, WM_APP_ICON_FETCHED};
+use crate::storage::{self, StoragePaths};
 use crate::ui;
 use crate::web_icons::WebIconSource;
+use crate::AppState;
 
 const IDYES: i32 = 6;
 const MB_YESNO_ICONQUESTION: u32 = 0x0000_0004 | 0x0000_0020;
@@ -103,11 +106,71 @@ fn apply_slider(state: &mut SettingsState, id: SliderId, track: RECT, x: i32) {
         SliderId::IconRadius => {
             state.draft.icon.radius = (fraction * 32.0).round() as i32;
         }
+        SliderId::SidebarWidth => {
+            state.desktop.theme.sidebar_width = 96 + (fraction * 224.0).round() as i32;
+        }
+        SliderId::ClockSize => {
+            let value = 16 + (fraction * 304.0).round() as i32;
+            state.desktop.theme.clock.set_size_px(value);
+        }
+        SliderId::ShadowBlur => {
+            state.desktop.theme.clock.shadow_blur = (fraction * 80.0).round() as i32;
+        }
+        SliderId::ShadowY => {
+            state.desktop.theme.clock.shadow_y = (fraction * 40.0).round() as i32;
+        }
+        SliderId::ShadowOpacity => {
+            state.desktop.theme.clock.shadow_opacity = (fraction * 100.0).round() as i32;
+        }
+        SliderId::DesktopIconSize => {
+            state.desktop.theme.icon.size = 20 + (fraction * 180.0).round() as i32;
+        }
+        SliderId::DesktopIconRadius => {
+            state.desktop.theme.icon.radius = (fraction * 100.0).round() as i32;
+        }
+        SliderId::IconOpacity => {
+            state.desktop.theme.icon.opacity = ((fraction * 100.0).round() as f64) / 100.0;
+        }
+        SliderId::IconGap => {
+            state.desktop.theme.icon.gap = (fraction * 240.0).round() as i32;
+        }
+        SliderId::IconMaxWidth => {
+            state.desktop.theme.icon.max_width = 40 + (fraction * 60.0).round() as i32;
+        }
+        SliderId::NameSize => {
+            state.desktop.theme.icon.name_size = 8 + (fraction * 40.0).round() as i32;
+        }
     }
 }
 
-pub fn sync_edits(module: &mut SearchModule) {
-    let Some(state) = module.settings_state.as_mut() else {
+fn sync_edit_colors(state: &mut SettingsState) {
+    let background = crate::search::render::colorref(crate::settings::paint::surface_color(state.dark));
+    let foreground = crate::search::render::colorref(crate::settings::paint::ink_color(state.dark));
+    unsafe {
+        let brush = windows_sys::Win32::Graphics::Gdi::CreateSolidBrush(background);
+        if !brush.is_null() {
+            if !state.edit_brush.is_null() {
+                windows_sys::Win32::Graphics::Gdi::DeleteObject(state.edit_brush);
+            }
+            state.edit_brush = brush;
+            state.edit_bg = background;
+            state.edit_fg = foreground;
+        }
+    }
+}
+
+fn set_dark_mode(state: &mut SettingsState, dark: bool) {
+    if state.dark != dark {
+        state.dark = dark;
+        sync_edit_colors(state);
+    }
+}
+
+pub fn sync_edits(app: *mut AppState) {
+    if app.is_null() {
+        return;
+    }
+    let Some(state) = (unsafe { (*app).settings_state.as_mut() }) else {
         return;
     };
     let layout = layout::compute(state.client_w, state.client_h, state.scale);
@@ -171,21 +234,30 @@ pub fn sync_edits(module: &mut SearchModule) {
     }
 }
 
-pub fn on_click(module: &mut SearchModule, x: i32, y: i32, _wparam: usize) {
+pub fn on_click(app: *mut AppState, x: i32, y: i32, _wparam: usize) {
+    if app.is_null() {
+        return;
+    }
     let target = {
-        let Some(state) = module.settings_state.as_mut() else {
+        let Some(state) = (unsafe { (*app).settings_state.as_mut() }) else {
             return;
         };
         let layout = layout::compute(state.client_w, state.client_h, state.scale);
         let page = layout::build_page(state, &layout);
-        let target = if state.page != layout::PAGE_COUNT - 1 && rect_contains(layout.reset_button, x, y) {
+        let target = if !state.route().is_data() && rect_contains(layout.reset_button, x, y) {
             Some(Target::Button(ButtonId::ResetPage))
         } else if rect_contains(layout.cancel, x, y) {
             Some(Target::Button(ButtonId::Cancel))
         } else if rect_contains(layout.save, x, y) {
             Some(Target::Button(ButtonId::Save))
+        } else if let Some(index) = layout
+            .nav_sections
+            .iter()
+            .position(|rect| rect_contains(*rect, x, y))
+        {
+            Some(Target::Section(Section::ALL[index]))
         } else if let Some(index) = layout.nav.iter().position(|rect| rect_contains(*rect, x, y)) {
-            Some(Target::Page(index))
+            layout::nav_route(index).map(Target::Page)
         } else if let Some((hit, _)) = page.hits.iter().find(|(_, rect)| rect_contains(*rect, x, y)) {
             Some(*hit)
         } else {
@@ -209,23 +281,26 @@ pub fn on_click(module: &mut SearchModule, x: i32, y: i32, _wparam: usize) {
         }
     };
     let Some(target) = target else {
-        if let Some(state) = module.settings_state.as_mut() {
+        if let Some(state) = (unsafe { (*app).settings_state.as_mut() }) {
             state.focus = None;
-            state.capturing = false;
+            state.capturing = None;
         }
-        invalidate(module);
+        invalidate(app);
         return;
     };
-    apply_target(module, target, x, y);
+    apply_target(app, target, x, y);
 }
 
-fn apply_target(module: &mut SearchModule, target: Target, click_x: i32, _click_y: i32) {
+fn apply_target(app: *mut AppState, target: Target, click_x: i32, _click_y: i32) {
+    if app.is_null() {
+        return;
+    }
     if let Target::DeleteWallpaper(index) = target {
-        let paths = module.paths.clone();
-        let Some(state) = module.settings_state.as_mut() else {
+        let paths = unsafe { (*app).app_data.paths.clone() };
+        let Some(state) = (unsafe { (*app).settings_state.as_mut() }) else {
             return;
         };
-        state.capturing = false;
+        state.capturing = None;
         state.focus = None;
         let Some(reference) = state.wallpapers.get(index).cloned() else {
             return;
@@ -255,28 +330,31 @@ fn apply_target(module: &mut SearchModule, target: Target, click_x: i32, _click_
             }
             Err(error) => state.set_message(error, true),
         }
-        invalidate(module);
-        sync_edits(module);
+        invalidate(app);
+        sync_edits(app);
         return;
     }
     if let Target::Button(id) = target {
         match id {
             ButtonId::Cancel => {
-                close_window(module);
+                close_window(app);
                 return;
             }
             ButtonId::Save => {
-                save_and_close(module);
+                save_and_close(app);
                 return;
             }
             other => {
-                if let Some(state) = module.settings_state.as_mut() {
+                if let Some(state) = (unsafe { (*app).settings_state.as_mut() }) {
                     state.focus = Some(target);
-                    state.capturing = false;
+                    state.capturing = None;
+                    if !state.hwnd.is_null() {
+                        unsafe { SetFocus(state.hwnd) };
+                    }
                 }
-                handle_button(module, other);
-                invalidate(module);
-                sync_edits(module);
+                handle_button(app, other);
+                invalidate(app);
+                sync_edits(app);
                 return;
             }
         }
@@ -284,25 +362,58 @@ fn apply_target(module: &mut SearchModule, target: Target, click_x: i32, _click_
     let mut layout_changed = false;
     let mut capture_track: Option<RECT> = None;
     {
-        let Some(state) = module.settings_state.as_mut() else {
+        let Some(state) = (unsafe { (*app).settings_state.as_mut() }) else {
             return;
         };
         state.focus = Some(target);
-        state.capturing = false;
+        state.capturing = None;
+        if !state.hwnd.is_null() {
+            unsafe { SetFocus(state.hwnd) };
+        }
         match target {
-            Target::Page(index) => {
-                if index < layout::PAGE_COUNT {
-                    state.page = index;
-                    state.scroll = 0;
-                    state.hover = None;
-                    state.edits_dirty = true;
-                    state.clear_message();
-                    layout_changed = true;
-                }
-            }
-            Target::Toggle(_) => {
-                state.draft.auto_copy_selection = !state.draft.auto_copy_selection;
+            Target::Page(route) => {
+                state.section = route.section;
+                state.page = route.page;
+                state.scroll = 0;
+                state.hover = None;
+                state.edits_dirty = true;
                 state.clear_message();
+                layout_changed = true;
+            }
+            Target::Section(section) => {
+                state.section = section;
+                state.page = 0;
+                state.scroll = 0;
+                state.hover = None;
+                state.edits_dirty = true;
+                state.clear_message();
+                layout_changed = true;
+            }
+            Target::Toggle(id) => {
+                state.clear_message();
+                match id {
+                    layout::ToggleId::AutoCopy => {
+                        state.draft.auto_copy_selection = !state.draft.auto_copy_selection;
+                    }
+                    layout::ToggleId::ThemeDark => {
+                        state.desktop.theme.mode = if state.desktop.theme.mode == "dark" {
+                            "light".to_string()
+                        } else {
+                            "dark".to_string()
+                        };
+                        let dark = state.desktop.theme.mode == "dark";
+                        set_dark_mode(state, dark);
+                    }
+                    layout::ToggleId::ClockShow => {
+                        state.desktop.theme.clock.show = !state.desktop.theme.clock.show;
+                    }
+                    layout::ToggleId::ClockShadow => {
+                        state.desktop.theme.clock.shadow = !state.desktop.theme.clock.shadow;
+                    }
+                    layout::ToggleId::ShowNames => {
+                        state.desktop.theme.icon.show_name = !state.desktop.theme.icon.show_name;
+                    }
+                }
             }
             Target::Segment(segment, index) => {
                 state.clear_message();
@@ -323,6 +434,10 @@ fn apply_target(module: &mut SearchModule, target: Target, click_x: i32, _click_
                         if let Some(source) = WebIconSource::ALL.get(index) {
                             state.draft.icon.source = source.key().to_string();
                         }
+                    }
+                    layout::SegmentId::RadiusScope => {
+                        state.desktop.theme.icon.radius_scope =
+                            if index == 1 { "web" } else { "all" }.to_string();
                     }
                 }
             }
@@ -362,7 +477,7 @@ fn apply_target(module: &mut SearchModule, target: Target, click_x: i32, _click_
         }
     }
     if capture_track.is_some() {
-        let hwnd = module.settings_hwnd;
+        let hwnd = unsafe { (*app).settings_hwnd };
         if !hwnd.is_null() {
             unsafe {
                 SetCapture(hwnd);
@@ -370,35 +485,44 @@ fn apply_target(module: &mut SearchModule, target: Target, click_x: i32, _click_
         }
     }
     if layout_changed {
-        if let Some(state) = module.settings_state.as_mut() {
+        if let Some(state) = (unsafe { (*app).settings_state.as_mut() }) {
             clamp_scroll(state);
         }
     }
-    invalidate(module);
-    sync_edits(module);
+    invalidate(app);
+    sync_edits(app);
 }
 
-pub fn on_mouse_move(module: &mut SearchModule, x: i32, y: i32) {
-    let Some(state) = module.settings_state.as_mut() else {
+pub fn on_mouse_move(app: *mut AppState, x: i32, y: i32) {
+    if app.is_null() {
+        return;
+    }
+    let Some(state) = (unsafe { (*app).settings_state.as_mut() }) else {
         return;
     };
     if let Some((target, track)) = state.drag {
         if let Target::Slider(id) = target {
             apply_slider(state, id, track, x);
-            invalidate(module);
+            invalidate(app);
         }
         return;
     }
     let layout = layout::compute(state.client_w, state.client_h, state.scale);
     let page = layout::build_page(state, &layout);
-    let hover = if state.page != layout::PAGE_COUNT - 1 && rect_contains(layout.reset_button, x, y) {
+    let hover = if !state.route().is_data() && rect_contains(layout.reset_button, x, y) {
         Some(Target::Button(ButtonId::ResetPage))
     } else if rect_contains(layout.cancel, x, y) {
         Some(Target::Button(ButtonId::Cancel))
     } else if rect_contains(layout.save, x, y) {
         Some(Target::Button(ButtonId::Save))
+    } else if let Some(index) = layout
+        .nav_sections
+        .iter()
+        .position(|rect| rect_contains(*rect, x, y))
+    {
+        Some(Target::Section(Section::ALL[index]))
     } else if let Some(index) = layout.nav.iter().position(|rect| rect_contains(*rect, x, y)) {
-        Some(Target::Page(index))
+        layout::nav_route(index).map(Target::Page)
     } else {
         page.hits
             .iter()
@@ -407,27 +531,32 @@ pub fn on_mouse_move(module: &mut SearchModule, x: i32, y: i32) {
     };
     if state.hover != hover {
         state.hover = hover;
-        invalidate(module);
+        invalidate(app);
     }
 }
 
-pub fn on_mouse_up(module: &mut SearchModule) {
-    if let Some(state) = module.settings_state.as_mut() {
-        state.drag = None;
+pub fn on_mouse_up(app: *mut AppState) {
+    if !app.is_null() {
+        if let Some(state) = (unsafe { (*app).settings_state.as_mut() }) {
+            state.drag = None;
+        }
     }
     unsafe {
         ReleaseCapture();
     }
-    invalidate(module);
+    invalidate(app);
 }
 
-pub fn on_wheel(module: &mut SearchModule, delta: i32) {
+pub fn on_wheel(app: *mut AppState, delta: i32) {
+    if app.is_null() {
+        return;
+    }
     let steps = delta / 120;
     if steps == 0 {
         return;
     }
     let changed = {
-        let Some(state) = module.settings_state.as_mut() else {
+        let Some(state) = (unsafe { (*app).settings_state.as_mut() }) else {
             return;
         };
         let layout = layout::compute(state.client_w, state.client_h, state.scale);
@@ -443,21 +572,24 @@ pub fn on_wheel(module: &mut SearchModule, delta: i32) {
         }
     };
     if changed {
-        invalidate(module);
-        sync_edits(module);
+        invalidate(app);
+        sync_edits(app);
     }
 }
 
-pub fn on_key(module: &mut SearchModule, vk: u16) {
+pub fn on_key(app: *mut AppState, vk: u16) {
+    if app.is_null() {
+        return;
+    }
     let mut handled = false;
     let close = {
-        let Some(state) = module.settings_state.as_mut() else {
+        let Some(state) = (unsafe { (*app).settings_state.as_mut() }) else {
             return;
         };
-        if state.capturing {
+        if let Some(capture) = state.capturing {
             handled = true;
             if vk == VK_ESCAPE {
-                state.capturing = false;
+                state.capturing = None;
                 state.clear_message();
             } else if matches!(vk, 0x10..=0x12 | 0xA0..=0xA5) {
                 // Pure modifier keys wait for the actual key.
@@ -465,13 +597,27 @@ pub fn on_key(module: &mut SearchModule, vk: u16) {
                 let modifiers = (if unsafe { GetKeyState(0x12) } < 0 { 1 } else { 0 })
                     | (if unsafe { GetKeyState(VK_CONTROL as i32) } < 0 { 2 } else { 0 })
                     | (if unsafe { GetKeyState(0x10) } < 0 { 4 } else { 0 });
-                if SearchHotkey::valid(modifiers, vk as u32) {
-                    state.draft.hotkey.modifiers = modifiers;
-                    state.draft.hotkey.key = vk as u32;
-                    state.capturing = false;
-                    state.clear_message();
-                } else {
-                    state.set_message("请按 Ctrl 或 Alt，加字母、数字、F1–F11 或符号键。", true);
+                match capture {
+                    CaptureTarget::Search => {
+                        if SearchHotkey::valid(modifiers, vk as u32) {
+                            state.draft.hotkey.modifiers = modifiers;
+                            state.draft.hotkey.key = vk as u32;
+                            state.capturing = None;
+                            state.clear_message();
+                        } else {
+                            state.set_message("请按 Ctrl 或 Alt，加字母、数字、F1–F11 或符号键。", true);
+                        }
+                    }
+                    CaptureTarget::Desktop => {
+                        if HotkeySettings::valid(modifiers, vk as u32) {
+                            state.desktop.hotkey.modifiers = modifiers;
+                            state.desktop.hotkey.key = vk as u32;
+                            state.capturing = None;
+                            state.clear_message();
+                        } else {
+                            state.set_message("请按 Ctrl 或 Alt，加字母、数字或 F1–F11。", true);
+                        }
+                    }
                 }
             }
             false
@@ -482,15 +628,18 @@ pub fn on_key(module: &mut SearchModule, vk: u16) {
         }
     };
     if handled {
-        invalidate(module);
+        invalidate(app);
     }
     if close {
-        close_window(module);
+        close_window(app);
     }
 }
 
-pub fn on_edit_changed(module: &mut SearchModule, field: FieldId) {
-    let Some(state) = module.settings_state.as_mut() else {
+pub fn on_edit_changed(app: *mut AppState, field: FieldId) {
+    if app.is_null() {
+        return;
+    }
+    let Some(state) = (unsafe { (*app).settings_state.as_mut() }) else {
         return;
     };
     if state.syncing {
@@ -531,19 +680,25 @@ pub fn on_edit_changed(module: &mut SearchModule, field: FieldId) {
             state.hover = None;
         }
     }
-    invalidate(module);
+    invalidate(app);
 }
 
-pub fn on_edit_done(module: &mut SearchModule) {
-    let hwnd = module.settings_hwnd;
+pub fn on_edit_done(app: *mut AppState) {
+    if app.is_null() {
+        return;
+    }
+    let hwnd = unsafe { (*app).settings_hwnd };
     if !hwnd.is_null() {
         unsafe { SetFocus(hwnd) };
     }
-    invalidate(module);
+    invalidate(app);
 }
 
-pub fn on_icon_fetched(module: &mut SearchModule) {
-    let Some(state) = module.settings_state.as_mut() else {
+pub fn on_icon_fetched(app: *mut AppState) {
+    if app.is_null() {
+        return;
+    }
+    let Some(state) = (unsafe { (*app).settings_state.as_mut() }) else {
         return;
     };
     let hwnd = state.hwnd;
@@ -594,18 +749,26 @@ pub fn on_icon_fetched(module: &mut SearchModule) {
     }
 }
 
-fn invalidate(module: &mut SearchModule) {
-    let hwnd = module.settings_hwnd;
+fn invalidate(app: *mut AppState) {
+    if app.is_null() {
+        return;
+    }
+    let hwnd = unsafe { (*app).settings_hwnd };
     if !hwnd.is_null() {
         unsafe { InvalidateRect(hwnd, null_mut(), 0) };
     }
 }
 
-fn handle_button(module: &mut SearchModule, id: ButtonId) {
-    let SearchModule { settings_state, paths, .. } = module;
+fn handle_button(app: *mut AppState, id: ButtonId) {
+    if app.is_null() {
+        return;
+    }
+    let app_ref = unsafe { &mut *app };
+    let AppState { app_data, settings_state, .. } = app_ref;
     let Some(state) = settings_state.as_mut() else {
         return;
     };
+    let paths = &app_data.paths;
     match id {
         ButtonId::PickWallpaper => {
             let picked = unsafe {
@@ -616,7 +779,7 @@ fn handle_button(module: &mut SearchModule, id: ButtonId) {
                 )
             };
             if let Some(path) = picked {
-                match store::import_search_wallpaper(std::path::Path::new(&path), paths) {
+                match store::import_search_wallpaper(Path::new(&path), paths) {
                     Ok(reference) => {
                         state.draft.wallpaper.image = Some(reference);
                         refresh_wallpaper_state(state, paths);
@@ -677,7 +840,7 @@ fn handle_button(module: &mut SearchModule, id: ButtonId) {
                 crate::pick_file(state.hwnd, "选择旧版 search-engine.json", "JSON 文件 (*.json)\0*.json")
             };
             if let Some(path) = picked {
-                match store::import_legacy_engines(std::path::Path::new(&path), paths) {
+                match store::import_legacy_engines(Path::new(&path), paths) {
                     Ok(imported) => {
                         if imported.engines.is_empty() {
                             state.set_message("没有从该文件里读到可用的搜索引擎。", true);
@@ -804,7 +967,7 @@ fn handle_button(module: &mut SearchModule, id: ButtonId) {
                 )
             };
             if let Some(path) = picked {
-                match store::import_search_icon(std::path::Path::new(&path), paths) {
+                match store::import_search_icon(Path::new(&path), paths) {
                     Ok(reference) => {
                         if let Some(engine) = state.selected_engine_mut() {
                             engine.icon = Some(reference);
@@ -879,7 +1042,19 @@ fn handle_button(module: &mut SearchModule, id: ButtonId) {
             });
         }
         ButtonId::CaptureHotkey => {
-            state.capturing = !state.capturing;
+            state.capturing = if state.capturing == Some(CaptureTarget::Search) {
+                None
+            } else {
+                Some(CaptureTarget::Search)
+            };
+            state.clear_message();
+        }
+        ButtonId::CaptureDesktopHotkey => {
+            state.capturing = if state.capturing == Some(CaptureTarget::Desktop) {
+                None
+            } else {
+                Some(CaptureTarget::Desktop)
+            };
             state.clear_message();
         }
         ButtonId::OpenDataDir => {
@@ -913,37 +1088,62 @@ fn handle_button(module: &mut SearchModule, id: ButtonId) {
             }
         }
         ButtonId::ResetPage => {
-            let page = state.page;
-            if page == 4 {
+            let route = state.route();
+            if route.is_data() {
                 return;
             }
             if confirm(state.hwnd, "恢复默认", "恢复当前页面的默认设置？保存设置后生效。") {
-                match page {
-                    0 => {
-                        state.draft.wallpaper.image = None;
-                        state.draft.wallpaper.fit = "cover".to_string();
-                        state.draft.panel.corner_radius = 10;
-                        state.draft.panel.dim = 0;
-                        state.draft.panel.size_mode = "wallpaper".to_string();
-                        state.draft.panel.width = 1096;
-                        state.draft.panel.height = 728;
-                        refresh_wallpaper_state(state, paths);
-                    }
-                    1 => {
-                        state.draft.engines = crate::search::model::default_engines();
-                        state.engine_search.clear();
-                        state.selected_engine = Some(0);
-                    }
-                    2 => {
-                        state.draft.icon.size = 40;
-                        state.draft.icon.radius = 8;
-                    }
-                    3 => {
-                        state.draft.hotkey = SearchHotkey::default();
-                        state.draft.auto_copy_selection = true;
-                        state.capturing = false;
-                    }
-                    _ => {}
+                match route.section {
+                    Section::Desktop => match route.page {
+                        0 => {
+                            let defaults = Settings::default();
+                            state.desktop.theme.mode = defaults.theme.mode;
+                            state.desktop.theme.background_image = None;
+                            state.desktop.theme.sidebar_width = defaults.theme.sidebar_width;
+                            let extra = state.desktop.hotkey.extra.clone();
+                            state.desktop.hotkey = HotkeySettings { extra, ..defaults.hotkey };
+                            let dark = state.desktop.theme.mode == "dark";
+                            set_dark_mode(state, dark);
+                        }
+                        1 => {
+                            let defaults = ClockSettings::default();
+                            let extra = state.desktop.theme.clock.extra.clone();
+                            state.desktop.theme.clock = ClockSettings { extra, ..defaults };
+                        }
+                        2 => {
+                            let defaults = IconSettings::default();
+                            let extra = state.desktop.theme.icon.extra.clone();
+                            state.desktop.theme.icon = IconSettings { extra, ..defaults };
+                        }
+                        _ => {}
+                    },
+                    Section::Search => match route.page {
+                        0 => {
+                            state.draft.wallpaper.image = None;
+                            state.draft.wallpaper.fit = "cover".to_string();
+                            state.draft.panel.corner_radius = 10;
+                            state.draft.panel.dim = 0;
+                            state.draft.panel.size_mode = "wallpaper".to_string();
+                            state.draft.panel.width = 1096;
+                            state.draft.panel.height = 728;
+                            refresh_wallpaper_state(state, paths);
+                        }
+                        1 => {
+                            state.draft.engines = crate::search::model::default_engines();
+                            state.engine_search.clear();
+                            state.selected_engine = Some(0);
+                        }
+                        2 => {
+                            state.draft.icon.size = 40;
+                            state.draft.icon.radius = 8;
+                        }
+                        3 => {
+                            state.draft.hotkey = SearchHotkey::default();
+                            state.draft.auto_copy_selection = true;
+                            state.capturing = None;
+                        }
+                        _ => {}
+                    },
                 }
                 state.scroll = 0;
                 state.edits_dirty = true;
@@ -965,11 +1165,159 @@ fn handle_button(module: &mut SearchModule, id: ButtonId) {
                 state.engine_search.clear();
                 state.selected_engine = Some(0);
                 state.scroll = 0;
-                state.capturing = false;
+                state.capturing = None;
                 state.edits_dirty = true;
                 state.clear_message();
                 state.set_message("已恢复默认设置，保存后生效。", false);
                 refresh_wallpaper_state(state, paths);
+            }
+        }
+        ButtonId::PickBackground => {
+            let picked = unsafe {
+                crate::pick_file(
+                    state.hwnd,
+                    "选择背景图片",
+                    "图片 (*.png;*.jpg;*.jpeg;*.bmp;*.webp)\0*.png;*.jpg;*.jpeg;*.bmp;*.webp",
+                )
+            };
+            if let Some(path) = picked {
+                if store::image_dimensions(Path::new(&path)).is_none() {
+                    state.set_message("无法解码这张图片，请选择有效的图片文件。", true);
+                } else {
+                    match storage::import_background(Path::new(&path), paths) {
+                        Ok(reference) => {
+                            state.desktop.theme.background_image = Some(reference);
+                            state.clear_message();
+                            state.set_message("已选择背景图片，保存后生效。", false);
+                        }
+                        Err(error) => state.set_message(error, true),
+                    }
+                }
+            }
+        }
+        ButtonId::ClearBackground => {
+            state.desktop.theme.background_image = None;
+            state.clear_message();
+            state.set_message("已清除背景图片，保存后生效。", false);
+        }
+        ButtonId::PickClockColor => {
+            let current = state.desktop.theme.clock.color.clone();
+            if let Some(value) = unsafe { crate::pick_icon_color(state.hwnd, Some(&current)) } {
+                state.desktop.theme.clock.color = value;
+                state.clear_message();
+            }
+        }
+        ButtonId::PickShadowColor => {
+            let current = state.desktop.theme.clock.shadow_color.clone();
+            if let Some(value) = unsafe { crate::pick_icon_color(state.hwnd, Some(&current)) } {
+                state.desktop.theme.clock.shadow_color = value;
+                state.clear_message();
+            }
+        }
+        ButtonId::PickNameColor => {
+            let current = state.desktop.theme.icon.name_color.clone();
+            let initial: &str = if current.trim().is_empty() { "#0f172a" } else { current.as_str() };
+            if let Some(value) = unsafe { crate::pick_icon_color(state.hwnd, Some(initial)) } {
+                state.desktop.theme.icon.name_color = value;
+                state.clear_message();
+            }
+        }
+        ButtonId::DefaultNameColor => {
+            state.desktop.theme.icon.name_color.clear();
+            state.clear_message();
+        }
+        ButtonId::ResetDesktopIcons => {
+            let extra = state.desktop.theme.icon.extra.clone();
+            state.desktop.theme.icon = IconSettings { extra, ..IconSettings::default() };
+            state.clear_message();
+            state.set_message("图标设置已恢复默认，保存后生效。", false);
+        }
+        ButtonId::ExportSettings => {
+            let picked = unsafe {
+                crate::pick_save_file(
+                    state.hwnd,
+                    "WindDesktop-settings.json",
+                    "JSON 文件 (*.json)\0*.json\0\0",
+                    "导出设置",
+                    "json",
+                )
+            };
+            if let Some(path) = picked {
+                match storage::export_settings(Path::new(&path), &state.desktop, paths) {
+                    Ok(()) => {
+                        state.clear_message();
+                        state.set_message("已导出设置和背景图片。", false);
+                    }
+                    Err(error) => state.set_message(error, true),
+                }
+            }
+        }
+        ButtonId::ImportSettings => {
+            let picked = unsafe {
+                crate::pick_file(state.hwnd, "导入设置", "JSON 文件 (*.json)\0*.json")
+            };
+            if let Some(path) = picked {
+                match storage::import_settings(Path::new(&path), paths) {
+                    Ok(draft) => {
+                        state.desktop = draft;
+                        let dark = state.desktop.theme.mode == "dark";
+                        set_dark_mode(state, dark);
+                        state.clear_message();
+                        state.set_message("已载入设置，点击保存设置后生效。", false);
+                    }
+                    Err(error) => state.set_message(error, true),
+                }
+            }
+        }
+        ButtonId::ExportDiagnostics => {
+            let picked = unsafe {
+                crate::pick_save_file(
+                    state.hwnd,
+                    "WindDesktop-diagnostics.txt",
+                    "文本文件 (*.txt)\0*.txt\0\0",
+                    "导出诊断信息",
+                    "txt",
+                )
+            };
+            if let Some(path) = picked {
+                let dpi = (state.scale * 96.0).round().max(96.0) as u32;
+                let report = crate::diagnostics::build_report(app_data, dpi);
+                match crate::diagnostics::write_report(Path::new(&path), &report) {
+                    Ok(()) => {
+                        crate::logging::info("settings", &format!("diagnostics exported to {path}"));
+                        state.clear_message();
+                        state.set_message("已导出诊断信息。", false);
+                    }
+                    Err(error) => state.set_message(error, true),
+                }
+            }
+        }
+        ButtonId::ResetDesktop => {
+            if confirm(
+                state.hwnd,
+                "恢复默认设置",
+                "恢复桌面启动器的默认设置？\n外观、时钟、图标和全局热键都会重置，保存设置后生效。",
+            ) {
+                let defaults = Settings::default();
+                let theme_extra = state.desktop.theme.extra.clone();
+                let clock_extra = state.desktop.theme.clock.extra.clone();
+                let icon_extra = state.desktop.theme.icon.extra.clone();
+                let hotkey_extra = state.desktop.hotkey.extra.clone();
+                state.desktop.theme = Theme {
+                    mode: defaults.theme.mode,
+                    background_image: defaults.theme.background_image,
+                    sidebar_width: defaults.theme.sidebar_width,
+                    clock: ClockSettings { extra: clock_extra, ..defaults.theme.clock },
+                    icon: IconSettings { extra: icon_extra, ..defaults.theme.icon },
+                    extra: theme_extra,
+                };
+                state.desktop.hotkey = HotkeySettings { extra: hotkey_extra, ..defaults.hotkey };
+                let dark = state.desktop.theme.mode == "dark";
+                set_dark_mode(state, dark);
+                state.scroll = 0;
+                state.capturing = None;
+                state.clear_message();
+                state.set_message("已恢复默认设置，保存后生效。", false);
             }
         }
         ButtonId::Cancel | ButtonId::Save => {}
@@ -1046,54 +1394,117 @@ fn validate(draft: &mut SearchSettings, paths: &StoragePaths) -> Result<(), Stri
     Ok(())
 }
 
-pub fn save_and_close(module: &mut SearchModule) {
-    let hwnd = module.settings_hwnd;
-    if hwnd.is_null() {
+pub fn save_and_close(app_ptr: *mut AppState) {
+    if app_ptr.is_null() {
         return;
     }
-    let Some(state) = module.settings_state.as_mut() else {
-        return;
-    };
-    let mut draft = state.draft.clone();
-    draft.normalize();
-    if let Err(message) = validate(&mut draft, &module.paths) {
-        state.set_message(message, true);
-        invalidate_hwnd(hwnd);
-        return;
-    }
-    let changed = draft.hotkey.modifiers != module.settings.hotkey.modifiers
-        || draft.hotkey.key != module.settings.hotkey.key;
-    let need_registration = changed || !module.hotkey_registered;
-    let mut next_id = module.hotkey_id;
-    if need_registration {
-        match hotkey::reserve(module.panel_hwnd, module.hotkey_id, &draft.hotkey) {
-            Ok(id) => next_id = id,
-            Err(message) => {
+    unsafe {
+        let hwnd = (*app_ptr).settings_hwnd;
+        if hwnd.is_null() {
+            return;
+        }
+        // Phase 1: validate both drafts before touching any persisted state.
+        let app_paths = (*app_ptr).app_data.paths.clone();
+        let (search_draft, desktop_draft) = {
+            let Some(state) = (*app_ptr).settings_state.as_mut() else {
+                return;
+            };
+            let mut search_draft = state.draft.clone();
+            search_draft.normalize();
+            if let Err(message) = validate(&mut search_draft, &app_paths) {
                 state.set_message(message, true);
                 invalidate_hwnd(hwnd);
                 return;
             }
+            let mut desktop_draft = state.desktop.clone();
+            desktop_draft.normalize();
+            if let Some(reference) = desktop_draft.theme.background_image.as_ref() {
+                let path = Path::new(reference);
+                let path = if path.is_absolute() {
+                    path.to_path_buf()
+                } else {
+                    app_paths.assets_dir.join(path)
+                };
+                if store::image_dimensions(&path).is_none() {
+                    state.set_message("背景图片无法读取，请重新选择图片或清除背景。", true);
+                    invalidate_hwnd(hwnd);
+                    return;
+                }
+            }
+            (search_draft, desktop_draft)
+        };
+        // Phase 2: reserve the search hotkey if it changed.
+        let search_hotkey_changed = {
+            let search = &*(*app_ptr).search;
+            search_draft.hotkey.modifiers != search.settings.hotkey.modifiers
+                || search_draft.hotkey.key != search.settings.hotkey.key
+        };
+        let previous_hotkey_id = (*app_ptr).search.hotkey_id;
+        let previous_hotkey_registered = (*app_ptr).search.hotkey_registered;
+        let need_search_registration = search_hotkey_changed || !previous_hotkey_registered;
+        let mut next_search_id = previous_hotkey_id;
+        if need_search_registration {
+            let search = &mut *(*app_ptr).search;
+            match hotkey::reserve(search.panel_hwnd, search.hotkey_id, &search_draft.hotkey) {
+                Ok(id) => next_search_id = id,
+                Err(message) => {
+                    if let Some(state) = (*app_ptr).settings_state.as_mut() {
+                        state.set_message(message, true);
+                    }
+                    invalidate_hwnd(hwnd);
+                    return;
+                }
+            }
         }
-    }
-    if let Err(error) = store::save_search_settings(&module.paths, &draft) {
-        if need_registration {
-            hotkey::unregister(module.panel_hwnd, next_id);
+        // Phase 3: persist search.json first; roll back the reservation on error.
+        let search_paths = (*app_ptr).search.paths.clone();
+        if let Err(error) = store::save_search_settings(&search_paths, &search_draft) {
+            if need_search_registration {
+                hotkey::unregister((*app_ptr).search.panel_hwnd, next_search_id);
+            }
+            if let Some(state) = (*app_ptr).settings_state.as_mut() {
+                state.set_message(format!("保存失败：{error}"), true);
+            }
+            invalidate_hwnd(hwnd);
+            return;
         }
-        state.set_message(format!("保存失败：{error}"), true);
-        invalidate_hwnd(hwnd);
-        return;
+        // Phase 4: persist desktop settings, including its hotkey registration.
+        let previous_search = (*app_ptr).search.settings.clone();
+        if let Err(error) = crate::save_desktop_settings(app_ptr, desktop_draft.clone()) {
+            let _ = store::save_search_settings(&search_paths, &previous_search);
+            if need_search_registration {
+                hotkey::unregister((*app_ptr).search.panel_hwnd, next_search_id);
+            }
+            if let Some(state) = (*app_ptr).settings_state.as_mut() {
+                state.set_message(error, true);
+            }
+            invalidate_hwnd(hwnd);
+            return;
+        }
+        // Phase 5: commit the search hotkey and in-memory search settings.
+        {
+            let search = &mut *(*app_ptr).search;
+            if need_search_registration {
+                hotkey::commit(
+                    search.panel_hwnd,
+                    previous_hotkey_id,
+                    previous_hotkey_registered,
+                    next_search_id,
+                );
+                search.hotkey_id = next_search_id;
+                search.hotkey_registered = true;
+            }
+            search.settings = search_draft.clone();
+            search.wallpaper_info = None;
+            crate::logging::info("search", "search settings saved");
+            search.apply_saved_settings();
+        }
+        if let Some(state) = (*app_ptr).settings_state.as_mut() {
+            state.draft = search_draft;
+            state.desktop = desktop_draft;
+        }
+        close_window(app_ptr);
     }
-    if need_registration {
-        hotkey::commit(module.panel_hwnd, module.hotkey_id, module.hotkey_registered, next_id);
-        module.hotkey_id = next_id;
-        module.hotkey_registered = true;
-    }
-    module.settings = draft.clone();
-    module.wallpaper_info = None;
-    state.draft = draft;
-    crate::logging::info("search", "search settings saved");
-    window::apply_saved_settings(module);
-    close_window(module);
 }
 
 pub fn invalidate_hwnd(hwnd: HWND) {

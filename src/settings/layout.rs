@@ -4,15 +4,27 @@ use windows_sys::Win32::Foundation::RECT;
 
 use crate::search::model::{SearchEngine, SearchSettings};
 use crate::search::panel::px;
-use crate::search::settings::model::{FieldId, SettingsState};
+use crate::settings::model::{CaptureTarget, FieldId, SettingsState};
 use crate::web_icons::WebIconSource;
 
+pub const DESKTOP_PAGE_COUNT: usize = 4;
 pub const PAGE_COUNT: usize = 5;
-/// Sidebar display order (page indices): wallpaper, icons, engines, keys, data.
-pub const NAV_ORDER: [usize; PAGE_COUNT] = [0, 2, 1, 3, 4];
-/// Indexed by page id.
+pub const SECTION_COUNT: usize = 2;
+pub const NAV_ITEM_COUNT: usize = DESKTOP_PAGE_COUNT + PAGE_COUNT;
+/// Sidebar section labels.
+pub const NAV_SECTIONS: [&str; SECTION_COUNT] = ["桌面设置", "搜索面板设置"];
+/// Desktop page labels (indexed by desktop page id).
+pub const DESKTOP_NAV_LABELS: [&str; DESKTOP_PAGE_COUNT] = ["外观", "时钟", "图标", "数据管理"];
+/// Search page labels (indexed by search page id).
 pub const NAV_LABELS: [&str; PAGE_COUNT] = ["壁纸与外观", "搜索引擎", "图标样式", "快捷键", "数据管理"];
+pub const DESKTOP_PAGE_TITLES: [&str; DESKTOP_PAGE_COUNT] = ["外观", "时钟", "图标", "数据管理"];
 pub const PAGE_TITLES: [&str; PAGE_COUNT] = ["壁纸与外观", "搜索引擎", "图标样式", "快捷键", "数据管理"];
+pub const DESKTOP_PAGE_HINTS: [&str; DESKTOP_PAGE_COUNT] = [
+    "调整桌面启动器的主题、背景、左侧栏宽度与全局快捷键。",
+    "设置桌面时钟的显示、大小、颜色和文字阴影。",
+    "调整桌面图标的大小、圆角、透明度、间距和名称样式。",
+    "管理桌面设置的导入、导出、诊断与重置。",
+];
 pub const PAGE_HINTS: [&str; PAGE_COUNT] = [
     "打造属于你的搜索面板，所有调整都将实时预览。",
     "管理常用搜索服务、快捷别名和显示顺序。",
@@ -20,19 +32,124 @@ pub const PAGE_HINTS: [&str; PAGE_COUNT] = [
     "设置唤出搜索面板的快捷键及相关行为。",
     "管理本地配置、资源与设置备份。",
 ];
-pub const NAV_SECTIONS: [&str; 3] = ["个性化", "功能设置", "系统"];
 pub const FIT_OPTIONS: [&str; 3] = ["填充", "适应", "拉伸"];
 pub const FIT_KEYS: [&str; 3] = ["cover", "contain", "stretch"];
 pub const SIZE_MODE_OPTIONS: [&str; 2] = ["跟随壁纸", "固定尺寸"];
 pub const SIZE_MODE_KEYS: [&str; 2] = ["wallpaper", "fixed"];
+pub const RADIUS_SCOPE_OPTIONS: [&str; 2] = ["全部图标", "仅网页图标"];
 pub const ICON_SOURCE_LABELS: [&str; 3] = ["Favicons.page", "Twenty Icons", "Google"];
 
 pub const WINDOW_LOGICAL_W: i32 = 1280;
 pub const WINDOW_LOGICAL_H: i32 = 720;
 
+/// First navigation level: the two settings domains.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Section {
+    Desktop,
+    Search,
+}
+
+impl Section {
+    pub const ALL: [Section; SECTION_COUNT] = [Section::Desktop, Section::Search];
+
+    pub fn index(self) -> usize {
+        match self {
+            Section::Desktop => 0,
+            Section::Search => 1,
+        }
+    }
+
+    pub fn page_count(self) -> usize {
+        match self {
+            Section::Desktop => DESKTOP_PAGE_COUNT,
+            Section::Search => PAGE_COUNT,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        NAV_SECTIONS[self.index()]
+    }
+
+    pub fn glyph(self) -> Glyph {
+        match self {
+            Section::Desktop => Glyph::Monitor,
+            Section::Search => Glyph::Search,
+        }
+    }
+
+    pub fn nav_offset(self) -> usize {
+        match self {
+            Section::Desktop => 0,
+            Section::Search => DESKTOP_PAGE_COUNT,
+        }
+    }
+
+    pub fn nav_index(self, page: usize) -> usize {
+        self.nav_offset() + page
+    }
+}
+
+/// Three-level route: 设置 / 分区（桌面设置、搜索面板设置）/ 页面（外观、搜索引擎…）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub struct Route {
+    pub section: Section,
+    pub page: usize,
+}
+
+impl Route {
+    pub fn new(section: Section, page: usize) -> Self {
+        let page = if page >= section.page_count() { 0 } else { page };
+        Self { section, page }
+    }
+
+    pub fn nav_index(self) -> usize {
+        self.section.nav_index(self.page)
+    }
+
+    pub fn page_label(self) -> &'static str {
+        match self.section {
+            Section::Desktop => DESKTOP_NAV_LABELS[self.page],
+            Section::Search => NAV_LABELS[self.page],
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self.section {
+            Section::Desktop => DESKTOP_PAGE_TITLES[self.page],
+            Section::Search => PAGE_TITLES[self.page],
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self.section {
+            Section::Desktop => DESKTOP_PAGE_HINTS[self.page],
+            Section::Search => PAGE_HINTS[self.page],
+        }
+    }
+
+    pub fn is_data(self) -> bool {
+        match self.section {
+            Section::Desktop => self.page + 1 >= DESKTOP_PAGE_COUNT,
+            Section::Search => self.page + 1 >= PAGE_COUNT,
+        }
+    }
+}
+
+pub fn nav_route(index: usize) -> Option<Route> {
+    if index < DESKTOP_PAGE_COUNT {
+        Some(Route::new(Section::Desktop, index))
+    } else if index < NAV_ITEM_COUNT {
+        Some(Route::new(Section::Search, index - DESKTOP_PAGE_COUNT))
+    } else {
+        None
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Glyph {
     Wind,
+    Monitor,
+    Clock,
     Image,
     Images,
     Grid,
@@ -104,6 +221,10 @@ pub enum BetweenControl {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum ToggleId {
     AutoCopy,
+    ThemeDark,
+    ClockShow,
+    ClockShadow,
+    ShowNames,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -111,6 +232,7 @@ pub enum SegmentId {
     Fit,
     SizeMode,
     IconSource,
+    RadiusScope,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -119,6 +241,17 @@ pub enum SliderId {
     Dim,
     IconSize,
     IconRadius,
+    SidebarWidth,
+    ClockSize,
+    ShadowBlur,
+    ShadowY,
+    ShadowOpacity,
+    DesktopIconSize,
+    DesktopIconRadius,
+    IconOpacity,
+    IconGap,
+    IconMaxWidth,
+    NameSize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -143,11 +276,24 @@ pub enum ButtonId {
     ResetPage,
     Cancel,
     Save,
+    PickBackground,
+    ClearBackground,
+    CaptureDesktopHotkey,
+    PickClockColor,
+    PickShadowColor,
+    PickNameColor,
+    DefaultNameColor,
+    ResetDesktopIcons,
+    ExportSettings,
+    ImportSettings,
+    ExportDiagnostics,
+    ResetDesktop,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Target {
-    Page(usize),
+    Page(Route),
+    Section(Section),
     Toggle(ToggleId),
     Segment(SegmentId, usize),
     Slider(SliderId),
@@ -166,13 +312,14 @@ pub struct Layout {
     pub brand_logo: RECT,
     pub brand_name: RECT,
     pub brand_sub: RECT,
-    pub nav: [RECT; PAGE_COUNT],
-    pub nav_sections: [RECT; 3],
-    pub nav_seps: [i32; 2],
+    pub nav: [RECT; NAV_ITEM_COUNT],
+    pub nav_sections: [RECT; SECTION_COUNT],
+    pub nav_seps: [i32; 1],
     pub side_tip: RECT,
     pub side_keys: RECT,
     pub version: RECT,
     pub content: RECT,
+    pub breadcrumb: RECT,
     pub title: RECT,
     pub hint: RECT,
     pub reset_button: RECT,
@@ -234,37 +381,37 @@ pub fn compute(client_w: i32, client_h: i32, scale: f32) -> Layout {
         bottom: brand_name.bottom + p(16),
     };
 
-    // Sidebar navigation
+    // Sidebar navigation: two top-level sections, each with nested pages.
     let nav_left = p(14);
     let nav_right = sidebar_w - p(14);
-    let section_h = p(22);
-    let item_h = p(40);
-    let item_gap = p(4);
-    let mut nav_sections = [zero_rect(); 3];
-    let mut nav = [zero_rect(); PAGE_COUNT];
-    let mut nav_seps = [0i32; 2];
-    let mut y = p(96);
-    nav_sections[0] = RECT { left: nav_left + p(12), top: y, right: nav_right, bottom: y + section_h };
-    y += section_h;
-    for page in [0usize, 2usize] {
-        nav[page] = RECT { left: nav_left, top: y, right: nav_right, bottom: y + item_h };
-        y += item_h + item_gap;
+    let section_h = p(24);
+    let item_h = p(36);
+    let item_gap = p(3);
+    let item_indent = p(12);
+    let mut nav_sections = [zero_rect(); SECTION_COUNT];
+    let mut nav = [zero_rect(); NAV_ITEM_COUNT];
+    let mut nav_seps = [0i32; 1];
+    let mut y = p(92);
+    for (section_index, section) in Section::ALL.iter().enumerate() {
+        nav_sections[section_index] =
+            RECT { left: nav_left, top: y, right: nav_right, bottom: y + section_h };
+        y += section_h + p(2);
+        for page in 0..section.page_count() {
+            let index = section.nav_index(page);
+            nav[index] = RECT {
+                left: nav_left + item_indent,
+                top: y,
+                right: nav_right,
+                bottom: y + item_h,
+            };
+            y += item_h + item_gap;
+        }
+        y += p(8);
+        if section_index == 0 {
+            nav_seps[0] = y;
+            y += p(10);
+        }
     }
-    y += p(6);
-    nav_seps[0] = y;
-    y += p(12);
-    nav_sections[1] = RECT { left: nav_left + p(12), top: y, right: nav_right, bottom: y + section_h };
-    y += section_h;
-    for page in [1usize, 3usize] {
-        nav[page] = RECT { left: nav_left, top: y, right: nav_right, bottom: y + item_h };
-        y += item_h + item_gap;
-    }
-    y += p(6);
-    nav_seps[1] = y;
-    y += p(12);
-    nav_sections[2] = RECT { left: nav_left + p(12), top: y, right: nav_right, bottom: y + section_h };
-    y += section_h;
-    nav[4] = RECT { left: nav_left, top: y, right: nav_right, bottom: y + item_h };
 
     // Sidebar bottom tip and version
     let version = RECT {
@@ -292,7 +439,18 @@ pub fn compute(client_w: i32, client_h: i32, scale: f32) -> Layout {
     let pad_x = p(32);
     let inner_left = sidebar_w + pad_x;
     let inner_right = client_w - pad_x;
-    let title = RECT { left: inner_left, top: p(20), right: inner_right - p(128), bottom: p(20) + p(34) };
+    let breadcrumb = RECT {
+        left: inner_left,
+        top: p(16),
+        right: inner_right - p(128),
+        bottom: p(16) + p(16),
+    };
+    let title = RECT {
+        left: inner_left,
+        top: breadcrumb.bottom + p(2),
+        right: inner_right - p(128),
+        bottom: breadcrumb.bottom + p(2) + p(32),
+    };
     let hint = RECT { left: inner_left, top: title.bottom, right: inner_right - p(128), bottom: title.bottom + p(20) };
     let reset_button = RECT {
         left: inner_right - p(104),
@@ -312,7 +470,8 @@ pub fn compute(client_w: i32, client_h: i32, scale: f32) -> Layout {
 
     // Wallpaper page columns
     let wall_left_w = (((body_w - gap).max(1) as f32) * 0.43).round() as i32;
-    let wall_left_w = wall_left_w.clamp(p(340), (body_w - gap - p(360)).max(p(300)));
+    let wall_left_max = (body_w - gap - p(360)).max(p(300));
+    let wall_left_w = wall_left_w.clamp(p(340).min(wall_left_max), wall_left_max);
     let wall_left = RECT { left: body.left, top: body.top, right: body.left + wall_left_w, bottom: body.bottom };
     let wall_preview = RECT { left: wall_left.right + gap, top: body.top, right: body.right, bottom: body.bottom };
     let preview_pad = p(16);
@@ -340,7 +499,8 @@ pub fn compute(client_w: i32, client_h: i32, scale: f32) -> Layout {
 
     // Engine page columns
     let engine_left_w = (((body_w - gap).max(1) as f32) * 0.40).round() as i32;
-    let engine_left_w = engine_left_w.clamp(p(330), (body_w - gap - p(380)).max(p(300)));
+    let engine_left_max = (body_w - gap - p(380)).max(p(300));
+    let engine_left_w = engine_left_w.clamp(p(330).min(engine_left_max), engine_left_max);
     let engine_list_card = RECT { left: body.left, top: body.top, right: body.left + engine_left_w, bottom: body.bottom };
     let engine_editor = RECT { left: engine_list_card.right + gap, top: body.top, right: body.right, bottom: body.bottom };
     let list_pad = p(14);
@@ -399,6 +559,7 @@ pub fn compute(client_w: i32, client_h: i32, scale: f32) -> Layout {
         side_keys,
         version,
         content,
+        breadcrumb,
         title,
         hint,
         reset_button,
@@ -509,7 +670,7 @@ pub enum WidgetKind {
     IconPicker { icon: Option<String>, busy: bool },
     WallpaperGrid { items: Vec<WallpaperItem> },
     IconShowcase,
-    KeyStage { modifiers: u32, key: u32, capturing: bool },
+    KeyStage { label: String, capturing: bool },
     InfoBox { lines: Vec<String>, glyph: Glyph },
     DataRow { glyph: Glyph, title: String, desc: String, pill: String, divider: bool },
     EngineRow { index: usize, selected: bool, enabled: bool },
@@ -961,10 +1122,10 @@ impl Builder {
         self.y += height + self.px(14);
     }
 
-    fn key_stage(&mut self, modifiers: u32, key: u32, capturing: bool) {
+    fn key_stage(&mut self, label: &str, capturing: bool) {
         let height = self.px(112);
         let rect = RECT { left: self.left, top: self.y, right: self.right, bottom: self.y + height };
-        self.push(rect, rect, "", WidgetKind::KeyStage { modifiers, key, capturing });
+        self.push(rect, rect, "", WidgetKind::KeyStage { label: label.to_string(), capturing });
         self.y += height + self.px(10);
     }
 
@@ -1147,8 +1308,8 @@ fn build_keys(state: &SettingsState, layout: &Layout) -> PageModel {
 
     let card = b.card_begin(Some(Glyph::Keyboard), "唤出快捷键");
     b.header_pill("全局快捷键", PillTone::Neutral, 78);
-    b.key_stage(draft.hotkey.modifiers, draft.hotkey.key, state.capturing);
-    let label = if state.capturing { "取消录制" } else { "修改快捷键" };
+    b.key_stage(&draft.hotkey.label(), state.capturing == Some(CaptureTarget::Search));
+    let label = if state.capturing == Some(CaptureTarget::Search) { "取消录制" } else { "修改快捷键" };
     b.between_row(
         "显示或隐藏搜索面板",
         "组合键需包含 Ctrl 或 Alt，按 Esc 取消录制。",
@@ -1485,13 +1646,455 @@ fn build_engines(state: &SettingsState, layout: &Layout) -> PageModel {
     }
 }
 
+fn desktop_color_label(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        "跟随主题".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn build_desktop_appearance(state: &SettingsState, layout: &Layout) -> PageModel {
+    let draft = &state.desktop;
+    let mut b = Builder::new(layout, layout.narrow, state.scroll);
+
+    let card = b.card_begin(Some(Glyph::Sliders), "主题与背景");
+    b.between_row(
+        "深色模式",
+        "切换桌面启动器的深色 / 浅色主题，设置窗口会同步预览。",
+        BetweenControl::Toggle {
+            target: Target::Toggle(ToggleId::ThemeDark),
+            on: draft.theme.mode == "dark",
+        },
+        44,
+        54,
+    );
+    b.divider();
+    let background_desc = draft
+        .theme
+        .background_image
+        .as_deref()
+        .and_then(|reference| Path::new(reference).file_name())
+        .and_then(|name| name.to_str())
+        .map(|name| format!("当前背景：{name}"))
+        .unwrap_or_else(|| "未设置背景图片，使用纯色背景。".to_string());
+    b.between_row(
+        "背景图片",
+        &background_desc,
+        BetweenControl::Button {
+            target: Target::Button(ButtonId::PickBackground),
+            label: "选择图片".to_string(),
+            style: ButtonStyle::Secondary,
+            glyph: Some(Glyph::Upload),
+        },
+        98,
+        54,
+    );
+    b.divider();
+    b.between_row(
+        "清除背景",
+        "移除桌面背景图片，恢复纯色背景。",
+        BetweenControl::Button {
+            target: Target::Button(ButtonId::ClearBackground),
+            label: "清除背景".to_string(),
+            style: ButtonStyle::Secondary,
+            glyph: Some(Glyph::Eraser),
+        },
+        98,
+        54,
+    );
+    b.card_end(card);
+
+    let card = b.card_begin(Some(Glyph::Grid), "启动器布局");
+    b.slider_row(
+        "左侧栏宽度",
+        Target::Slider(SliderId::SidebarWidth),
+        draft.theme.sidebar_width,
+        96,
+        320,
+        format!("{} px", draft.theme.sidebar_width),
+    );
+    b.card_end(card);
+
+    let capturing = state.capturing == Some(CaptureTarget::Desktop);
+    let card = b.card_begin(Some(Glyph::Keyboard), "全局快捷键");
+    b.header_pill("全局快捷键", PillTone::Neutral, 78);
+    b.key_stage(&draft.hotkey.label(), capturing);
+    b.between_row(
+        "显示或隐藏桌面",
+        "组合键需包含 Ctrl 或 Alt，按 Esc 取消录制。",
+        BetweenControl::Button {
+            target: Target::Button(ButtonId::CaptureDesktopHotkey),
+            label: if capturing { "取消录制" } else { "修改快捷键" }.to_string(),
+            style: ButtonStyle::Secondary,
+            glyph: Some(Glyph::Pencil),
+        },
+        104,
+        54,
+    );
+    b.card_end(card);
+
+    let max_scroll = b.max_scroll();
+    PageModel {
+        widgets: b.widgets,
+        hits: b.hits,
+        fields: b.fields,
+        max_scroll,
+        scroll_start: 0,
+        scroll_clip: None,
+        clip: layout.narrow,
+        scroll_rect: layout.narrow,
+    }
+}
+
+fn build_desktop_clock(state: &SettingsState, layout: &Layout) -> PageModel {
+    let clock = &state.desktop.theme.clock;
+    let mut b = Builder::new(layout, layout.narrow, state.scroll);
+
+    let card = b.card_begin(Some(Glyph::Clock), "时钟显示");
+    b.between_row(
+        "显示时钟",
+        "在桌面顶部显示当前时间。",
+        BetweenControl::Toggle {
+            target: Target::Toggle(ToggleId::ClockShow),
+            on: clock.show,
+        },
+        44,
+        54,
+    );
+    b.divider();
+    b.slider_row(
+        "时钟大小",
+        Target::Slider(SliderId::ClockSize),
+        clock.size_px(),
+        16,
+        320,
+        format!("{} px", clock.size_px()),
+    );
+    b.divider();
+    b.between_row(
+        "时钟颜色",
+        "设置时钟文字颜色，支持自定义十六进制色值。",
+        BetweenControl::Button {
+            target: Target::Button(ButtonId::PickClockColor),
+            label: desktop_color_label(&clock.color),
+            style: ButtonStyle::Secondary,
+            glyph: Some(Glyph::Sparkles),
+        },
+        104,
+        54,
+    );
+    b.card_end(card);
+
+    let card = b.card_begin(Some(Glyph::Sparkles), "文字阴影");
+    b.between_row(
+        "显示阴影",
+        "为时钟文字添加柔和投影。",
+        BetweenControl::Toggle {
+            target: Target::Toggle(ToggleId::ClockShadow),
+            on: clock.shadow,
+        },
+        44,
+        54,
+    );
+    b.divider();
+    b.slider_row(
+        "阴影模糊",
+        Target::Slider(SliderId::ShadowBlur),
+        clock.shadow_blur,
+        0,
+        80,
+        format!("{} px", clock.shadow_blur),
+    );
+    b.slider_row(
+        "阴影下移",
+        Target::Slider(SliderId::ShadowY),
+        clock.shadow_y,
+        0,
+        40,
+        format!("{} px", clock.shadow_y),
+    );
+    b.slider_row(
+        "阴影不透明度",
+        Target::Slider(SliderId::ShadowOpacity),
+        clock.shadow_opacity,
+        0,
+        100,
+        format!("{}%", clock.shadow_opacity),
+    );
+    b.divider();
+    b.between_row(
+        "阴影颜色",
+        "设置文字阴影颜色。",
+        BetweenControl::Button {
+            target: Target::Button(ButtonId::PickShadowColor),
+            label: desktop_color_label(&clock.shadow_color),
+            style: ButtonStyle::Secondary,
+            glyph: Some(Glyph::Sparkles),
+        },
+        104,
+        54,
+    );
+    b.card_end(card);
+
+    let max_scroll = b.max_scroll();
+    PageModel {
+        widgets: b.widgets,
+        hits: b.hits,
+        fields: b.fields,
+        max_scroll,
+        scroll_start: 0,
+        scroll_clip: None,
+        clip: layout.narrow,
+        scroll_rect: layout.narrow,
+    }
+}
+
+fn build_desktop_icons(state: &SettingsState, layout: &Layout) -> PageModel {
+    let icon = &state.desktop.theme.icon;
+    let opacity = (icon.opacity * 100.0).round().clamp(0.0, 100.0) as i32;
+    let mut b = Builder::new(layout, layout.narrow, state.scroll);
+
+    let card = b.card_begin(Some(Glyph::Shapes), "图标外观");
+    b.slider_row(
+        "图标大小",
+        Target::Slider(SliderId::DesktopIconSize),
+        icon.size,
+        20,
+        200,
+        format!("{} px", icon.size),
+    );
+    b.slider_row(
+        "图标圆角",
+        Target::Slider(SliderId::DesktopIconRadius),
+        icon.radius,
+        0,
+        100,
+        format!("{} px", icon.radius),
+    );
+    b.segment_row(
+        "圆角范围",
+        SegmentId::RadiusScope,
+        &RADIUS_SCOPE_OPTIONS,
+        if icon.radius_scope == "web" { 1 } else { 0 },
+        220,
+    );
+    b.slider_row(
+        "图标不透明度",
+        Target::Slider(SliderId::IconOpacity),
+        opacity,
+        0,
+        100,
+        format!("{opacity}%"),
+    );
+    b.slider_row(
+        "图标间距",
+        Target::Slider(SliderId::IconGap),
+        icon.gap,
+        0,
+        240,
+        format!("{} px", icon.gap),
+    );
+    b.slider_row(
+        "网格最大宽度",
+        Target::Slider(SliderId::IconMaxWidth),
+        icon.max_width,
+        40,
+        100,
+        format!("{}%", icon.max_width),
+    );
+    b.card_end(card);
+
+    let card = b.card_begin(Some(Glyph::Pencil), "名称与文字");
+    b.between_row(
+        "显示项目名称",
+        "在图标下方显示项目名称。",
+        BetweenControl::Toggle {
+            target: Target::Toggle(ToggleId::ShowNames),
+            on: icon.show_name,
+        },
+        44,
+        54,
+    );
+    b.divider();
+    b.slider_row(
+        "名称字号",
+        Target::Slider(SliderId::NameSize),
+        icon.name_size,
+        8,
+        48,
+        format!("{} px", icon.name_size),
+    );
+    b.divider();
+    b.between_row(
+        "名称颜色",
+        "自定义项目名称文字颜色。",
+        BetweenControl::Button {
+            target: Target::Button(ButtonId::PickNameColor),
+            label: desktop_color_label(&icon.name_color),
+            style: ButtonStyle::Secondary,
+            glyph: Some(Glyph::Sparkles),
+        },
+        104,
+        54,
+    );
+    b.divider();
+    b.between_row(
+        "名称颜色跟随主题",
+        "恢复为当前主题的默认文字颜色。",
+        BetweenControl::Button {
+            target: Target::Button(ButtonId::DefaultNameColor),
+            label: "使用默认颜色".to_string(),
+            style: ButtonStyle::Secondary,
+            glyph: Some(Glyph::RotateCcw),
+        },
+        128,
+        54,
+    );
+    b.card_end(card);
+
+    let card = b.card_begin(Some(Glyph::RotateCcw), "图标默认值");
+    b.between_row(
+        "恢复默认图标设置",
+        "重置图标大小、圆角、透明度、间距和名称样式。",
+        BetweenControl::Button {
+            target: Target::Button(ButtonId::ResetDesktopIcons),
+            label: "恢复默认".to_string(),
+            style: ButtonStyle::Secondary,
+            glyph: Some(Glyph::RotateCcw),
+        },
+        104,
+        54,
+    );
+    b.card_end(card);
+
+    let max_scroll = b.max_scroll();
+    PageModel {
+        widgets: b.widgets,
+        hits: b.hits,
+        fields: b.fields,
+        max_scroll,
+        scroll_start: 0,
+        scroll_clip: None,
+        clip: layout.narrow,
+        scroll_rect: layout.narrow,
+    }
+}
+
+fn file_size_text(path: &str) -> String {
+    std::fs::metadata(path)
+        .map(|metadata| format!("{:.1} KB", metadata.len() as f64 / 1024.0))
+        .unwrap_or_else(|_| "0 KB".to_string())
+}
+
+fn build_desktop_data(state: &SettingsState, layout: &Layout) -> PageModel {
+    let mut b = Builder::new(layout, layout.narrow, state.scroll);
+
+    let card = b.card_begin(Some(Glyph::Archive), "备份与迁移");
+    b.between_row(
+        "导出设置和背景",
+        "将桌面设置与背景图片打包导出为 JSON 文件。",
+        BetweenControl::Button {
+            target: Target::Button(ButtonId::ExportSettings),
+            label: "导出 JSON".to_string(),
+            style: ButtonStyle::Secondary,
+            glyph: Some(Glyph::Download),
+        },
+        104,
+        54,
+    );
+    b.divider();
+    b.between_row(
+        "导入设置和背景",
+        "从 JSON 文件载入桌面设置，保存设置后生效。",
+        BetweenControl::Button {
+            target: Target::Button(ButtonId::ImportSettings),
+            label: "导入 JSON".to_string(),
+            style: ButtonStyle::Secondary,
+            glyph: Some(Glyph::Upload),
+        },
+        104,
+        54,
+    );
+    b.card_end(card);
+
+    let card = b.card_begin(Some(Glyph::FileJson), "本地存储");
+    b.header_pill("本地配置", PillTone::Green, 74);
+    b.data_row(
+        Glyph::FileJson,
+        "桌面设置",
+        &state.settings_file_text,
+        &file_size_text(&state.settings_file_text),
+        true,
+    );
+    b.data_row(
+        Glyph::Database,
+        "项目数据",
+        &state.data_file_text,
+        &file_size_text(&state.data_file_text),
+        false,
+    );
+    b.info_box(
+        vec!["桌面设置只保存在本机，不会上传到网络；修改后需点击保存设置生效。".to_string()],
+        Glyph::Lock,
+    );
+    b.card_end(card);
+
+    let card = b.card_begin(Some(Glyph::HardDrive), "诊断");
+    b.between_row(
+        "导出诊断信息",
+        "导出环境、路径、设置概况与最近日志，便于排查问题。",
+        BetweenControl::Button {
+            target: Target::Button(ButtonId::ExportDiagnostics),
+            label: "导出诊断".to_string(),
+            style: ButtonStyle::Secondary,
+            glyph: Some(Glyph::Download),
+        },
+        104,
+        54,
+    );
+    b.card_end(card);
+
+    let card = b.card_begin_danger(Some(Glyph::AlertTriangle), "重置设置");
+    b.between_row(
+        "恢复默认设置",
+        "重置桌面外观、时钟、图标和全局热键，保存前仍可撤销。",
+        BetweenControl::Button {
+            target: Target::Button(ButtonId::ResetDesktop),
+            label: "恢复默认".to_string(),
+            style: ButtonStyle::Danger,
+            glyph: Some(Glyph::RotateCcw),
+        },
+        104,
+        54,
+    );
+    b.card_end(card);
+
+    let max_scroll = b.max_scroll();
+    PageModel {
+        widgets: b.widgets,
+        hits: b.hits,
+        fields: b.fields,
+        max_scroll,
+        scroll_start: 0,
+        scroll_clip: None,
+        clip: layout.narrow,
+        scroll_rect: layout.narrow,
+    }
+}
+
 pub fn build_page(state: &SettingsState, layout: &Layout) -> PageModel {
-    match state.page {
-        0 => build_wallpaper(state, layout),
-        1 => build_engines(state, layout),
-        2 => build_icons(state, layout),
-        3 => build_keys(state, layout),
-        _ => build_data(state, layout),
+    match (state.section, state.page) {
+        (Section::Desktop, 0) => build_desktop_appearance(state, layout),
+        (Section::Desktop, 1) => build_desktop_clock(state, layout),
+        (Section::Desktop, 2) => build_desktop_icons(state, layout),
+        (Section::Desktop, _) => build_desktop_data(state, layout),
+        (Section::Search, 0) => build_wallpaper(state, layout),
+        (Section::Search, 1) => build_engines(state, layout),
+        (Section::Search, 2) => build_icons(state, layout),
+        (Section::Search, 3) => build_keys(state, layout),
+        (Section::Search, _) => build_data(state, layout),
     }
 }
 
@@ -1535,22 +2138,32 @@ pub fn preview_rect(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::search::settings::model::SettingsState;
-    use std::path::PathBuf;
+    use crate::models::Settings;
+    use crate::storage::StoragePaths;
 
     fn state(page: usize, scale: f32, width: i32, height: i32) -> (SettingsState, Layout) {
+        state_route(Section::Search, page, scale, width, height)
+    }
+
+    fn state_route(
+        section: Section,
+        page: usize,
+        scale: f32,
+        width: i32,
+        height: i32,
+    ) -> (SettingsState, Layout) {
+        let paths = StoragePaths::discover().unwrap();
         let mut state = SettingsState::new(
             std::ptr::null_mut(),
+            Settings::default(),
             SearchSettings::default(),
             false,
             scale,
             width,
             height,
-            PathBuf::from("assets"),
-            "search.json".into(),
-            "assets/search".into(),
+            &paths,
+            Route::new(section, page),
         );
-        state.page = page;
         state.wallpapers = vec![
             "search/wallpapers/sample.jpg".into(),
             "search/wallpapers/other.png".into(),
@@ -1670,5 +2283,55 @@ mod tests {
         assert!(model.hits.iter().any(|(target, _)| *target == Target::WallpaperThumb(0)));
         assert!(model.hits.iter().any(|(target, _)| *target == Target::DeleteWallpaper(0)));
         assert!(model.hits.iter().any(|(target, _)| *target == Target::Button(ButtonId::PickWallpaper)));
+    }
+
+    #[test]
+    fn desktop_pages_expose_controls_and_stay_inside_content() {
+        for page in 0..DESKTOP_PAGE_COUNT {
+            for dpi_scale in [1.0f32, 1.5, 2.0] {
+                let width = px(dpi_scale, WINDOW_LOGICAL_W);
+                let height = px(dpi_scale, WINDOW_LOGICAL_H);
+                let (state, layout) =
+                    state_route(Section::Desktop, page, dpi_scale, width, height);
+                let model = build_page(&state, &layout);
+                assert!(!model.widgets.is_empty(), "desktop page {page} renders widgets");
+                for (target, rect) in &model.hits {
+                    assert!(
+                        rect.left >= layout.content.left && rect.right <= layout.content.right,
+                        "{target:?} inside body horizontally"
+                    );
+                    assert!(
+                        rect.top >= layout.content.top && rect.bottom <= layout.content.bottom,
+                        "{target:?} clipped to body vertically"
+                    );
+                    assert!(rect.right > rect.left && rect.bottom > rect.top);
+                }
+                assert!(model.max_scroll >= 0);
+            }
+        }
+        let (state, layout) =
+            state_route(Section::Desktop, 0, 1.0, WINDOW_LOGICAL_W, WINDOW_LOGICAL_H);
+        let appearance = build_page(&state, &layout);
+        assert!(appearance.hits.iter().any(|(target, _)| *target == Target::Toggle(ToggleId::ThemeDark)));
+        assert!(appearance.hits.iter().any(|(target, _)| *target == Target::Button(ButtonId::PickBackground)));
+        assert!(appearance.hits.iter().any(|(target, _)| *target == Target::Slider(SliderId::SidebarWidth)));
+        let (state, layout) =
+            state_route(Section::Desktop, 2, 1.0, WINDOW_LOGICAL_W, WINDOW_LOGICAL_H);
+        let icons = build_page(&state, &layout);
+        assert!(icons.hits.iter().any(|(target, _)| *target == Target::Segment(SegmentId::RadiusScope, 0)));
+        assert!(icons.hits.iter().any(|(target, _)| *target == Target::Button(ButtonId::ResetDesktopIcons)));
+    }
+
+    #[test]
+    fn three_level_routes_map_to_sidebar_sections_and_pages() {
+        assert_eq!(Route::new(Section::Desktop, 0).title(), "外观");
+        assert_eq!(Route::new(Section::Search, 1).title(), "搜索引擎");
+        assert_eq!(Route::new(Section::Desktop, 0).nav_index(), 0);
+        assert_eq!(Route::new(Section::Search, 0).nav_index(), DESKTOP_PAGE_COUNT);
+        assert_eq!(nav_route(DESKTOP_PAGE_COUNT), Some(Route::new(Section::Search, 0)));
+        assert_eq!(nav_route(NAV_ITEM_COUNT), None);
+        assert!(Route::new(Section::Desktop, 3).is_data());
+        assert!(Route::new(Section::Search, 4).is_data());
+        assert!(!Route::new(Section::Desktop, 0).is_data());
     }
 }

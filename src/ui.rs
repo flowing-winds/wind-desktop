@@ -42,13 +42,11 @@ use crate::shell_icons::{self, ShellIcon, ShellIconCache};
 use crate::storage::AppData;
 use crate::web_icons::WebIconSource;
 
-mod settings_panel;
 mod group_transition;
 mod icon_layer;
 mod name_labels;
 pub(crate) mod bitmap;
 mod search;
-pub use settings_panel::SettingsAction;
 pub use search::{SearchAction, SearchLayout};
 
 #[cfg(test)]
@@ -595,7 +593,6 @@ pub struct LauncherUi {
     dpi: u32,
     add_dialog: Option<AddDialogState>,
     category_dialog: Option<CategoryDialogState>,
-    settings_panel: Option<settings_panel::SettingsPanel>,
     search: Option<search::SearchState>,
 }
 
@@ -664,7 +661,6 @@ impl LauncherUi {
             dpi: dpi.max(96),
             add_dialog: None,
             category_dialog: None,
-            settings_panel: None,
             search: None,
         }
     }
@@ -788,8 +784,6 @@ impl LauncherUi {
         let saved_clip = push_text_clip(dirty);
         if self.search.is_some() {
             self.paint_search(graphics, client, app_data);
-        } else if self.settings_panel.is_some() {
-            self.paint_settings_panel(graphics, client);
         } else if self.category_dialog.is_some() {
             self.paint_category_dialog(graphics, client);
         } else if self.add_dialog.is_some() {
@@ -2149,8 +2143,7 @@ impl LauncherUi {
     }
 
     pub fn modal_active(&self) -> bool {
-        self.add_dialog.is_some() || self.category_dialog.is_some() || self.settings_panel.is_some()
-            || self.search.is_some()
+        self.add_dialog.is_some() || self.category_dialog.is_some() || self.search.is_some()
     }
 
     pub fn category_dialog_active(&self) -> bool { self.category_dialog.is_some() }
@@ -2583,7 +2576,6 @@ impl LauncherUi {
     }
 
     pub fn mouse_leave(&mut self) -> bool {
-        if self.settings_active() { return self.settings_mouse_leave(); }
         if let Some(dialog) = self.category_dialog.as_mut() {
             return dialog.hovered.take().is_some();
         }
