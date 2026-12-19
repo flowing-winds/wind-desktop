@@ -55,6 +55,9 @@ jobs:
       - name: Measure animation timer cadence
         run: cargo test --release --target x86_64-pc-windows-msvc measure_animation_timer_cadence -- --ignored --nocapture
 
+      - name: Measure search latency
+        run: cargo test --release --target x86_64-pc-windows-msvc measure_search_latency -- --ignored --nocapture
+
       - name: Prepare artifact
         shell: pwsh
         run: |

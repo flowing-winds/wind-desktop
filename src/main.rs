@@ -46,7 +46,7 @@ use windows_sys::Win32::UI::HiDpi::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, GetKeyState, RegisterHotKey, ReleaseCapture, SetActiveWindow, SetCapture, SetFocus,
     TrackMouseEvent, UnregisterHotKey, TRACKMOUSEEVENT, TME_LEAVE,
-    MOD_NOREPEAT, VK_A, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F11, VK_LEFT,
+    MOD_NOREPEAT, VK_A, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F, VK_F11, VK_LEFT,
     VK_RETURN, VK_RIGHT, VK_UP,
 };
 use windows_sys::Win32::UI::Controls::Dialogs::{
@@ -77,7 +77,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     TPM_NONOTIFY,
     TPM_RIGHTBUTTON, TPM_RETURNCMD,
     HWND_TOP,
-    WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY,
+    WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY,
     WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HOTKEY,
     WM_KEYDOWN,
     WM_NCCALCSIZE, WM_NCHITTEST, WM_SYSKEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
@@ -192,6 +192,7 @@ const RESTART_WAIT_TIMEOUT_MS: u32 = 10_000;
 const ID_MENU_ADD_FILE: usize = 2001;
 const ID_MENU_ADD_FOLDER: usize = 2002;
 const ID_MENU_ADD_URL: usize = 2003;
+const ID_MENU_SEARCH: usize = 2004;
 const ID_ITEM_OPEN: usize = 2101;
 const ID_ITEM_REVEAL: usize = 2102;
 const ID_ITEM_EDIT: usize = 2103;
@@ -203,7 +204,9 @@ const ID_ICON_SOURCE_BASE: usize = 4001;
 const EDIT_PATH_ID: usize = 3001;
 const EDIT_NAME_ID: usize = 3002;
 const EDIT_ICON_TEXT_ID: usize = 3003;
+const SEARCH_EDIT_ID: usize = 3101;
 const EN_CHANGE: u16 = 0x0300;
+const EM_SETCUEBANNER: u32 = 0x1501;
 const EN_KILLFOCUS: u16 = 0x0200;
 const ES_AUTOHSCROLL: u32 = 0x0080;
 const BIF_RETURNONLYFSDIRS: u32 = 0x0000_0001;
@@ -269,6 +272,7 @@ struct AppState {
     hover_timer_running: bool,
     dialog_controls: Option<AddDialogControls>,
     category_controls: Option<CategoryDialogControls>,
+    search_controls: Option<SearchControls>,
 }
 
 struct BackBuffer {
@@ -513,6 +517,101 @@ unsafe extern "system" fn edit_subclass_proc(
     DefSubclassProc(hwnd, message, wparam, lparam)
 }
 
+
+struct SearchControls {
+    edit: HWND,
+    font: *mut c_void,
+    brush: *mut c_void,
+    font_px: i32,
+    bg: u32,
+    fg: u32,
+}
+
+impl SearchControls {
+    unsafe fn create(parent: HWND, scale: f32, dark: bool) -> Option<Self> {
+        let font_px = (17.0 * scale).round().max(1.0) as i32;
+        let face = wide("Microsoft YaHei UI");
+        let font = CreateFontW(-font_px, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
+        let (bg, fg) = if dark {
+            (0x0040_2E25, 0x00FF_F2EE)
+        } else {
+            (0x00F9_F5F1, 0x002A_170F)
+        };
+        let brush = CreateSolidBrush(bg);
+        if font.is_null() || brush.is_null() {
+            if !font.is_null() { DeleteObject(font); }
+            if !brush.is_null() { DeleteObject(brush); }
+            return None;
+        }
+        let edit = create_dialog_edit(parent, GetModuleHandleW(null()), SEARCH_EDIT_ID, font, false);
+        if edit.is_null() {
+            DeleteObject(font);
+            DeleteObject(brush);
+            return None;
+        }
+        SendMessageW(edit, 0x00C5, 256, 0); // EM_SETLIMITTEXT
+        let cue = wide("搜索名称、路径或分组…");
+        SendMessageW(edit, EM_SETCUEBANNER, 1, cue.as_ptr() as LPARAM);
+        SetWindowSubclass(edit, search_edit_subclass_proc, 1, parent as usize);
+        Some(Self { edit, font, brush, font_px, bg, fg })
+    }
+
+    unsafe fn position(&mut self, layout: &ui::SearchLayout) {
+        let font_px = (17.0 * layout.scale).round().max(1.0) as i32;
+        if font_px != self.font_px {
+            let face = wide("Microsoft YaHei UI");
+            let font = CreateFontW(-font_px, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
+            if !font.is_null() {
+                SendMessageW(self.edit, WM_SETFONT, font as usize, 1);
+                DeleteObject(self.font);
+                self.font = font;
+                self.font_px = font_px;
+            }
+        }
+        let rect = layout.edit;
+        MoveWindow(self.edit, rect.left, rect.top, (rect.right - rect.left).max(1),
+            (rect.bottom - rect.top).max(1), 1);
+    }
+}
+
+impl Drop for SearchControls {
+    fn drop(&mut self) {
+        unsafe {
+            let edit = self.edit;
+            self.edit = null_mut();
+            if !edit.is_null() { DestroyWindow(edit); }
+            if !self.font.is_null() { DeleteObject(self.font); }
+            if !self.brush.is_null() { DeleteObject(self.brush); }
+        }
+    }
+}
+
+unsafe extern "system" fn search_edit_subclass_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    parent: usize,
+) -> LRESULT {
+    if message == WM_KEYDOWN {
+        let key = wparam as u16;
+        let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+        if key == VK_ESCAPE || key == VK_RETURN || key == VK_UP || key == VK_DOWN || (ctrl && key == VK_F) {
+            PostMessageW(parent as HWND, WM_KEYDOWN, wparam, 0);
+            return 0;
+        }
+    }
+    if message == WM_CHAR && matches!(wparam as u16, 13 | 27) {
+        return 0;
+    }
+    if message == WM_MOUSEWHEEL {
+        PostMessageW(parent as HWND, WM_MOUSEWHEEL, wparam, lparam);
+        return 0;
+    }
+    DefSubclassProc(hwnd, message, wparam, lparam)
+}
+
 fn scale_px(value: i32, dpi: u32) -> i32 {
     (value as f64 * dpi as f64 / 96.0).round() as i32
 }
@@ -742,6 +841,9 @@ unsafe fn show_window(hwnd: HWND) {
 unsafe fn hide_window(hwnd: HWND) {
     let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState;
     if !state.is_null() {
+        if (*state).ui.search_active() {
+            close_search_window(state);
+        }
         cancel_pointer_window(state);
         (*state).ui.settings_pointer_up();
         if GetCapture() == hwnd { ReleaseCapture(); }
@@ -1101,6 +1203,61 @@ unsafe fn sync_dialog_control_positions(state: *mut AppState) {
     }
 }
 
+unsafe fn sync_search_control_position(state: *mut AppState) {
+    if state.is_null() || !(*state).ui.search_active() {
+        return;
+    }
+    if let Some(controls) = (*state).search_controls.as_mut() {
+        let layout = (*state).ui.search_layout(dialog_client_rect((*state).hwnd));
+        controls.position(&layout);
+    }
+}
+
+unsafe fn open_search_window(state: *mut AppState) {
+    if state.is_null() || ((*state).ui.modal_active() && !(*state).ui.search_active()) {
+        return;
+    }
+    if (*state).ui.search_active() {
+        close_search_window(state);
+        return;
+    }
+    let hwnd = (*state).hwnd;
+    cancel_pointer_window(state);
+    KillTimer(hwnd, PREVIEW_TIMER_ID);
+    KillTimer(hwnd, HOVER_TIMER_ID);
+    (*state).hover_timer_running = false;
+    (*state).scene_dirty = true;
+    let client = dialog_client_rect(hwnd);
+    let dark = (*state).app_data.settings.theme.mode == "dark";
+    (*state).ui.open_search();
+    let layout = (*state).ui.search_layout(client);
+    let Some(controls) = SearchControls::create(hwnd, layout.scale, dark) else {
+        (*state).ui.close_search();
+        show_error(hwnd, "无法打开搜索", "创建输入控件失败。");
+        invalidate_window(hwnd);
+        return;
+    };
+    (*state).search_controls = Some(controls);
+    sync_search_control_position(state);
+    if let Some(controls) = (*state).search_controls.as_ref() {
+        SetFocus(controls.edit);
+    }
+    invalidate_window(hwnd);
+}
+
+unsafe fn close_search_window(state: *mut AppState) {
+    if state.is_null() {
+        return;
+    }
+    let hwnd = (*state).hwnd;
+    let controls = (*state).search_controls.take();
+    (*state).ui.close_search();
+    drop(controls);
+    (*state).scene_dirty = true;
+    SetFocus(hwnd);
+    invalidate_window(hwnd);
+}
+
 unsafe fn open_item_dialog_window(
     state: *mut AppState,
     kind: ui::AddItemKind,
@@ -1293,6 +1450,7 @@ unsafe fn show_launcher_menu(state: *mut AppState) {
     AppendMenuW(menu, MF_STRING, ID_MENU_ADD_FOLDER, add_folder.as_ptr());
     AppendMenuW(menu, MF_STRING, ID_MENU_ADD_URL, add_url.as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
+    AppendMenuW(menu, MF_STRING, ID_MENU_SEARCH, wide("搜索\tCtrl+F").as_ptr());
     AppendMenuW(menu, MF_STRING, ID_SETTINGS, wide("设置").as_ptr());
     SetForegroundWindow(hwnd);
     let command = TrackPopupMenu(
@@ -1310,6 +1468,7 @@ unsafe fn show_launcher_menu(state: *mut AppState) {
         ID_MENU_ADD_FILE => open_add_dialog_window(state, ui::AddItemKind::File),
         ID_MENU_ADD_FOLDER => open_add_dialog_window(state, ui::AddItemKind::Folder),
         ID_MENU_ADD_URL => open_add_dialog_window(state, ui::AddItemKind::Url),
+        ID_MENU_SEARCH => open_search_window(state),
         ID_SETTINGS => open_settings_window(state),
         _ => {}
     }
@@ -2016,7 +2175,15 @@ unsafe extern "system" fn window_proc(
                 && IsWindowVisible(hwnd) != 0
             {
                 SetActiveWindow(hwnd);
-                SetFocus(hwnd);
+                if (*state).ui.search_active() {
+                    if let Some(controls) = (*state).search_controls.as_ref() {
+                        SetFocus(controls.edit);
+                    } else {
+                        SetFocus(hwnd);
+                    }
+                } else {
+                    SetFocus(hwnd);
+                }
             }
             result
         }
@@ -2087,6 +2254,13 @@ unsafe extern "system" fn window_proc(
         }
         WM_CTLCOLOREDIT => {
             if !state.is_null() {
+                if let Some(controls) = (*state).search_controls.as_ref() {
+                    let hdc = wparam as *mut c_void;
+                    SetBkColor(hdc, controls.bg);
+                    SetTextColor(hdc, controls.fg);
+                    SetBkMode(hdc, 1);
+                    return controls.brush as LRESULT;
+                }
                 if let Some(controls) = (*state).category_controls.as_ref() {
                     let hdc = wparam as *mut c_void;
                     SetBkColor(hdc, 0x00FC_FAF8);
@@ -2108,6 +2282,15 @@ unsafe extern "system" fn window_proc(
             if !state.is_null() {
                 let id = (wparam & 0xFFFF) as usize;
                 let notification = ((wparam >> 16) & 0xFFFF) as u16;
+                if notification == EN_CHANGE && id == SEARCH_EDIT_ID && (*state).ui.search_active() {
+                    if let Some(controls) = (*state).search_controls.as_ref() {
+                        let query = control_text(controls.edit);
+                        if (*state).ui.set_search_query(&query, &(*state).app_data.library) {
+                            invalidate_window(hwnd);
+                        }
+                    }
+                    return 0;
+                }
                 if notification == EN_CHANGE && id == EDIT_CATEGORY_NAME_ID {
                     if let Some(controls) = (*state).category_controls.as_ref() {
                         (*state).ui.update_category_name(control_text(controls.name));
@@ -2238,6 +2421,9 @@ unsafe extern "system" fn window_proc(
         WM_DPICHANGED => {
             if !state.is_null() {
                 let dpi = (wparam & 0xFFFF) as u32;
+                if (*state).ui.search_active() {
+                    close_search_window(state);
+                }
                 (*state).ui.set_dpi(dpi);
                 (*state).scene_dirty = true;
                 (*state).back_buffer = None;
@@ -2271,6 +2457,7 @@ unsafe extern "system" fn window_proc(
                 (*state).ui.reset_hover();
                 (*state).ui.reset_card_motions();
                 sync_dialog_control_positions(state);
+                sync_search_control_position(state);
             }
             invalidate_window(hwnd);
             0
@@ -2320,6 +2507,32 @@ unsafe extern "system" fn window_proc(
                     }
                     return 0;
                 }
+                if (*state).ui.search_active() {
+                    let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+                    let client = dialog_client_rect(hwnd);
+                    match wparam as u16 {
+                        VK_ESCAPE => close_search_window(state),
+                        VK_RETURN => {
+                            if let Some(item_id) = (*state).ui.search_activate() {
+                                close_search_window(state);
+                                open_item(hwnd, &(*state).app_data, &item_id);
+                            }
+                        }
+                        VK_UP => {
+                            if (*state).ui.search_move(-1, client) {
+                                invalidate_window(hwnd);
+                            }
+                        }
+                        VK_DOWN => {
+                            if (*state).ui.search_move(1, client) {
+                                invalidate_window(hwnd);
+                            }
+                        }
+                        VK_F if ctrl => close_search_window(state),
+                        _ => {}
+                    }
+                    return 0;
+                }
                 if (*state).ui.modal_active() {
                     match wparam as u16 {
                         VK_ESCAPE => close_add_dialog_window(state),
@@ -2331,6 +2544,9 @@ unsafe extern "system" fn window_proc(
                     return 0;
                 }
                 match wparam as u16 {
+                    VK_F if GetKeyState(VK_CONTROL as i32) < 0 => {
+                        open_search_window(state);
+                    }
                     VK_ESCAPE => {
                         if (*state).ui.pointer_active() { cancel_pointer_window(state); }
                         else { hide_window(hwnd); }
@@ -2383,7 +2599,9 @@ unsafe extern "system" fn window_proc(
                 };
                 TrackMouseEvent(&mut tracking);
                 let (x, y) = point_from_lparam(lparam);
-                if (*state).ui.settings_active() {
+                if (*state).ui.search_active() {
+                    if (*state).ui.search_mouse_move(x, y, dialog_client_rect(hwnd)) { invalidate_window(hwnd); }
+                } else if (*state).ui.settings_active() {
                     if (*state).ui.settings_mouse_move(x,y,dialog_client_rect(hwnd)) { invalidate_window(hwnd); }
                 } else if (*state).ui.category_dialog_active() {
                     let client = dialog_client_rect(hwnd);
@@ -2406,7 +2624,9 @@ unsafe extern "system" fn window_proc(
         }
         WM_MOUSELEAVE => {
             if !state.is_null() {
-                if (*state).ui.mouse_leave() {
+                if (*state).ui.search_active() {
+                    if (*state).ui.search_mouse_leave() { invalidate_window(hwnd); }
+                } else if (*state).ui.mouse_leave() {
                     if (*state).ui.modal_active() { invalidate_window(hwnd); }
                     else { invalidate_sidebar(state); }
                 }
@@ -2417,6 +2637,22 @@ unsafe extern "system" fn window_proc(
         WM_LBUTTONDOWN => {
             if !state.is_null() {
                 let (x, y) = point_from_lparam(lparam);
+                if (*state).ui.search_active() {
+                    let client = dialog_client_rect(hwnd);
+                    match (*state).ui.search_click(x, y, client) {
+                        ui::SearchAction::Open(item_id) => {
+                            close_search_window(state);
+                            open_item(hwnd, &(*state).app_data, &item_id);
+                        }
+                        ui::SearchAction::Close => close_search_window(state),
+                        ui::SearchAction::None => {
+                            if let Some(controls) = (*state).search_controls.as_ref() {
+                                SetFocus(controls.edit);
+                            }
+                        }
+                    }
+                    return 0;
+                }
                 if (*state).ui.settings_active() {
                     SetFocus(hwnd);
                     if let Some(action) = (*state).ui.settings_click(x,y,dialog_client_rect(hwnd)) {
@@ -2519,6 +2755,12 @@ unsafe extern "system" fn window_proc(
         }
         WM_MOUSEWHEEL => {
             if !state.is_null() {
+                if (*state).ui.search_active() {
+                    if (*state).ui.search_scroll(wheel_delta_from_wparam(wparam), dialog_client_rect(hwnd)) {
+                        invalidate_window(hwnd);
+                    }
+                    return 0;
+                }
                 if (*state).ui.settings_active() {
                     if (*state).ui.settings_wheel(wheel_delta_from_wparam(wparam),dialog_client_rect(hwnd)) {
                         invalidate_window(hwnd);
@@ -2579,7 +2821,9 @@ unsafe extern "system" fn window_proc(
             0
         }
         WM_CLOSE => {
-            if !state.is_null() && (*state).ui.settings_active() {
+            if !state.is_null() && (*state).ui.search_active() {
+                close_search_window(state);
+            } else if !state.is_null() && (*state).ui.settings_active() {
                 close_settings_window(state);
             } else if !state.is_null() && (*state).ui.category_dialog_active() {
                 close_category_dialog_window(state);
@@ -2600,6 +2844,7 @@ unsafe extern "system" fn window_proc(
                 KillTimer(hwnd, HOVER_TIMER_ID);
                 drop((*state).dialog_controls.take());
                 drop((*state).category_controls.take());
+                drop((*state).search_controls.take());
                 if (*state).tray_added {
                     remove_tray_icon(hwnd);
                     (*state).tray_added = false;
@@ -2787,6 +3032,7 @@ fn run() -> Result<(), String> {
             hover_timer_running: false,
             dialog_controls: None,
             category_controls: None,
+            search_controls: None,
         };
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, &mut state as *mut AppState as isize);
         DragAcceptFiles(hwnd, 1);

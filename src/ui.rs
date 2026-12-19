@@ -47,7 +47,9 @@ mod group_transition;
 mod icon_layer;
 mod name_labels;
 mod bitmap;
+mod search;
 pub use settings_panel::SettingsAction;
+pub use search::{SearchAction, SearchLayout};
 
 #[cfg(test)]
 const SIDEBAR_WIDTH: i32 = 112;
@@ -594,6 +596,7 @@ pub struct LauncherUi {
     add_dialog: Option<AddDialogState>,
     category_dialog: Option<CategoryDialogState>,
     settings_panel: Option<settings_panel::SettingsPanel>,
+    search: Option<search::SearchState>,
 }
 
 impl LauncherUi {
@@ -662,6 +665,7 @@ impl LauncherUi {
             add_dialog: None,
             category_dialog: None,
             settings_panel: None,
+            search: None,
         }
     }
 
@@ -697,12 +701,14 @@ impl LauncherUi {
         self.reset_hover();
         self.hide_sidebar();
         self.missing_paths.clear();
+        self.search = None;
     }
 
     pub fn release_resources(&mut self) {
         self.cancel_group_transition();
         self.cancel_pointer();
         self.card_motions.clear();
+        self.search = None;
         if !self.background_image.is_null() {
             unsafe { GdipDisposeImage(self.background_image) };
             self.background_image = null_mut();
@@ -780,7 +786,9 @@ impl LauncherUi {
                 dirty.bottom - dirty.top, CombineModeReplace);
         }
         let saved_clip = push_text_clip(dirty);
-        if self.settings_panel.is_some() {
+        if self.search.is_some() {
+            self.paint_search(graphics, client, app_data);
+        } else if self.settings_panel.is_some() {
             self.paint_settings_panel(graphics, client);
         } else if self.category_dialog.is_some() {
             self.paint_category_dialog(graphics, client);
@@ -2142,6 +2150,7 @@ impl LauncherUi {
 
     pub fn modal_active(&self) -> bool {
         self.add_dialog.is_some() || self.category_dialog.is_some() || self.settings_panel.is_some()
+            || self.search.is_some()
     }
 
     pub fn category_dialog_active(&self) -> bool { self.category_dialog.is_some() }
