@@ -177,6 +177,11 @@ pub fn create_panel_edit(panel: HWND) -> Result<HWND, String> {
         let instance = GetModuleHandleW(null_mut());
         let class_name = ui::wide("EDIT");
         let empty = ui::wide("");
+        // The panel is a layered window (UpdateLayeredWindow), which cannot
+        // host visible child controls, so the input is an owned popup. A
+        // top-level window treats hMenu as a real menu handle, so passing a
+        // control id there fails with ERROR_INVALID_MENU_HANDLE; notifications
+        // are matched by the control HWND instead.
         let edit = CreateWindowExW(
             WS_EX_TOOLWINDOW,
             class_name.as_ptr(),
@@ -187,7 +192,7 @@ pub fn create_panel_edit(panel: HWND) -> Result<HWND, String> {
             100,
             30,
             panel,
-            PANEL_EDIT_ID as *mut c_void,
+            null_mut(),
             instance,
             null_mut(),
         );
@@ -812,7 +817,8 @@ unsafe extern "system" fn panel_proc(
             if !module.is_null() {
                 let id = (wparam & 0xFFFF) as usize;
                 let notification = ((wparam >> 16) & 0xFFFF) as u16;
-                if notification == EN_CHANGE && id == PANEL_EDIT_ID {
+                let from_edit = lparam as HWND == (*module).panel_edit || id == PANEL_EDIT_ID;
+                if notification == EN_CHANGE && from_edit {
                     on_edit_changed(&mut *module);
                 }
             }
