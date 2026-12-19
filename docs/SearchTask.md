@@ -100,7 +100,7 @@ impl SearchModule {
     "dim": 35
   },
   "wallpaper": {
-    "image": "search/wallpapers/default.jpg",
+    "image": null,
     "fit": "cover"
   },
   "icon": {
@@ -140,11 +140,10 @@ impl SearchModule {
   - `save_search_settings(&SearchSettings) -> Result<(), String>`：`normalize()` 后原子写 + 轮换备份；失败时调用方回滚内存草稿（与 `AppData::apply_settings` 相同语义）。
   - `import_search_wallpaper(source) -> Result<String, String>`：复用 `background_extension` 规则（PNG/JPG/BMP/WebP，≤16 MB，非空），复制到 `search_wallpapers_dir`，返回 `search/wallpapers/<唯一文件名>`。
   - `import_search_icon(source) -> Result<String, String>`：复用 `import_icon` 规则（SVG/PNG/JPG/BMP/GIF/ICO/WebP，≤4 MB，SVG 先 `validate_file`），复制到 `search_icons_dir`，返回 `search/icons/<唯一文件名>`。
-  - `seed_default_wallpaper()`：首次启动（`search_wallpapers_dir` 下没有默认壁纸且配置未指向其它壁纸）时，把内嵌的默认壁纸写到 `search/wallpapers/default.jpg`。
 
 ### 3.4 默认资源
 
-- **默认壁纸**：复制 `wind-search/image/search-bg.jpg`（495 KB）到 `wind_desktop_rs/assets/search/default-wallpaper.jpg`，在 `store.rs` 用 `include_bytes!` 内嵌，随 exe 分发，不依赖旧目录。首次运行释放到 `assets/search/wallpapers/default.jpg`；用户清除壁纸后，面板退化为按主题生成的柔和渐变底（不自动回填默认图）。
+- **默认壁纸**：不随 exe 内嵌或释放默认壁纸。默认配置 `wallpaper.image = null`，面板使用按主题生成的柔和渐变底；用户可在设置页选择壁纸，清除后回到渐变底。
 - **默认引擎**：内嵌 `wind-search/search-engine.json` 的 24 个引擎作为 `SearchSettings::default()`（见 5.3），`icon: null`；首次显示用首字母占位块，不内嵌旧 `.ico`（避免无谓增大 exe），需要时由设置页按 `icon.source` 自动抓取。
 
 ### 3.5 旧版数据迁移（一次性、显式）
@@ -418,13 +417,12 @@ impl SearchModule {
 | 文件 | 改动 |
 | --- | --- |
 | `src/main.rs` | `mod search;`；托盘菜单项与常量；`AppState.search`；`run()` 初始化；`save_settings_window` 主题同步；`WM_DESTROY` 调用 `shutdown` |
-| `src/storage.rs` | `StoragePaths` 新字段与目录创建；`pub(crate)` 化通用读写/备份/唯一文件名；搜索配置读写、壁纸/图标导入、默认壁纸释放；备份标签参数；单测 |
+| `src/storage.rs` | `StoragePaths` 新字段与目录创建；`pub(crate)` 化通用读写/备份/唯一文件名；搜索配置读写、壁纸/图标导入；备份标签参数；单测 |
 | `src/web_icons.rs` | `fetch_website_icon_into` 抽取；`WebIconSource::key/from_key`；单测 |
 | `src/svg_icons.rs` | 无改动（复用 `render_bitmap_file` / `validate_file`） |
 | `src/ui.rs` | 将文本/圆角/线条等绘制原语提升为 `pub(crate)` 供 `search::render`、`search::settings::paint` 复用；不改启动器绘制行为 |
 | `src/ui/icon_layer.rs` | 把圆角 SDF alpha 遮罩抽成可复用函数（或复制同一实现到 `search/render.rs`，以最小侵入为准） |
 | `Cargo.toml` | `windows-sys` features 增加 `Win32_System_DataExchange` |
-| `assets/search/default-wallpaper.jpg` | 新增（复制自 `wind-search/image/search-bg.jpg`） |
 | `README.md` | 功能列表补充：`Ctrl+\`` 搜索面板、托盘「搜索面板设置…」 |
 | `docs/task.md` | 第 7 节记录本轮规划与后续状态 |
 
@@ -435,7 +433,7 @@ impl SearchModule {
 **单元/回归测试（按模块）**
 
 - `search::model`：默认 24 个引擎且 URL 均含 `%s`；`normalize` 裁剪与非法值回退；未知字段 `extra` 保留；`SearchHotkey` 合法/非法组合与标签（`Ctrl + \``、`Alt + Shift + K`、`F12` 拒绝）；`WebIconSource::key/from_key` 往返。
-- `search::store`：`search.json` 原子写 + 备份轮换；损坏时从备份恢复；备份也损坏时返回可读错误且不阻塞（`SearchLoad.error`）；旧版 `search-engine.json` 导入解析与同名 `.ico/.png` 复制；壁纸/图标导入扩展名、大小上限与相对路径；默认壁纸释放。
+- `search::store`：`search.json` 原子写 + 备份轮换；损坏时从备份恢复；备份也损坏时返回可读错误且不阻塞（`SearchLoad.error`）；旧版 `search-engine.json` 导入解析与同名 `.ico/.png` 复制；壁纸/图标导入扩展名、大小上限与相对路径。
 - `search::engine`：百分号编码与 Python `quote` 一致（中文、空格、`/`、emoji）；`%s` 多处替换；`@` 解析各分支（邮箱、末尾 `@`、有效/无效别名、仅 `@xxx`）；多选提交返回全部 URL。
 - `search::panel`：过滤防抖（标记待过滤 → 执行后可见列表正确、大小写不敏感、`@` 空尾显示全部）；网格四向导航环绕与滚动入视口；`Ctrl+点击` 多选切换与过滤时清空；隐藏重置；禁用引擎不出现；96/144/192 DPI 与多种面板尺寸下命中矩形与布局。
 - `search::render`：离屏 GDI+ 像素校验——圆角 0 与 16 的角部 alpha（角点透明、中心不透明、边缘过渡值介于 0–255）；投影外扩区；深/浅主题输入条与文字色；图标圆角 SDF 抗锯齿；预览绘制与面板绘制使用同一布局（同输入同矩形）。
@@ -465,7 +463,6 @@ impl SearchModule {
 - **M1 骨架与存储**
   - [x] `StoragePaths` 扩展与 `storage.rs` 通用能力 `pub(crate)` 化（`search.json`、`assets/search`、备份标签）
   - [x] `search/model.rs`、`search/store.rs`、`search/engine.rs` 与单测
-  - [x] 复制默认壁纸到 `assets/search/default-wallpaper.jpg` 并实现首次释放
   - [x] `main.rs` 接入 `mod search;` 与 `SearchModule`
 - **M2 面板逻辑与渲染**
   - [x] `search/panel.rs` 状态机与布局 + 单测
@@ -495,7 +492,7 @@ impl SearchModule {
 | 面板窗口形态 | 分层窗口（`UpdateLayeredWindow`）+ 拥有者弹出式原生 EDIT | 兼顾像素级圆角/阴影与原生 IME；风险是 EDIT 与面板的焦点/层级在个别输入法下异常，回退方案为窗口内自绘输入 + IMM32 |
 | 面板布局 | 与旧版 `search.py` 一致：壁纸铺满圆角面板，无边框搜索框（上 20 / 左 50），1 px 分割线，单列引擎列表（行高 70、图标 40、名称 20 px、悬停/多选半透明遮罩、右侧细滚动条） | 原生 EDIT 用壁纸裁剪生成的图案画刷作背景，视觉上透明；`↑↓` 线性切换引擎，`←→` 留给输入框光标 |
 | 热键默认值 | `Ctrl + \``（`modifiers=2, key=0xC0`） | `VK_OEM_3` 在常见中文键盘布局可用；`SearchHotkey` 独立校验，不影响启动器 `Alt+Q` |
-| 默认资源 | 内嵌默认壁纸与 24 个旧版引擎 `.ico` 图标（释放到 `assets/search/icons/{id}.ico`），旧配置中 `icon: null` 自动补齐 | exe 体积增加约 0.3 MB；图标缺失时仍显示首字母占位块 |
+| 默认资源 | 不内嵌默认壁纸（面板默认渐变底）；内嵌 24 个旧版引擎 `.ico` 图标（释放到 `assets/search/icons/{id}.ico`），旧配置中 `icon: null` 自动补齐 | 图标缺失时仍显示首字母占位块 |
 | 主题 | 面板与设置窗口跟随启动器 `theme.mode` | 搜索设置窗口内不提供主题切换；舞台恒深色属于设计选择 |
 | 引擎标识 | 稳定 `id` + 显式 `icon` 路径 | 改名不丢图标；旧版按名称找图标的约定只在导入时使用 |
 | 图标抓取时机 | 仅设置页手动触发（单个/补全缺失），不在启动时联网 | 避免后台静默请求与离线等待 |
@@ -515,7 +512,7 @@ impl SearchModule {
 
 ## 14. 实现记录（2026-12-19）
 
-- **新增文件**：`src/search/{mod,model,store,engine,hotkey,clipboard,panel,window,render,icons}.rs`、`src/search/settings/{mod,model,layout,paint,actions}.rs`、`assets/search/default-wallpaper.jpg`；`src/background_image/mod.rs` 仍为占位。
+- **新增文件**：`src/search/{mod,model,store,engine,hotkey,clipboard,panel,window,render,icons}.rs`、`src/search/settings/{mod,model,layout,paint,actions}.rs`；`src/background_image/mod.rs` 仍为占位。
 - **改动文件**：`src/main.rs`（`mod search;`、托盘 `ID_TRAY_SEARCH_SETTINGS = 1005`、`AppState.search`、主题同步、退出清理，`bring_to_foreground`/`pick_file` 提升为 `pub(crate)`）、`src/storage.rs`（搜索路径、`pub(crate)` 通用读写/备份/唯一文件名、`import_icon_into`、备份标签）、`src/web_icons.rs`（`fetch_website_icon_into`、`WebIconSource::key/from_key`）、`src/ui.rs` 与 `src/ui/bitmap.rs`（绘制原语与 DIB 位图 `pub(crate)` 化）、`Cargo.toml`（`Win32_System_DataExchange`、`Win32_System_Memory`）。
 - **与规划的差异**：
   - 面板键盘导航：`↑/↓` 线性切换（`←/→` 保留给原生 EDIT 光标），见 4.4 / 4.5。
