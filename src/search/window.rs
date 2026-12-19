@@ -4,11 +4,11 @@ use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection,
-    CreateFontW, CreatePatternBrush, CreateSolidBrush, DeleteDC, DeleteObject, GetMonitorInfoW,
-    MonitorFromPoint, MonitorFromWindow, SelectObject, SetBkColor, SetBkMode, SetBrushOrgEx,
-    SetTextColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, AC_SRC_ALPHA, AC_SRC_OVER,
-    DIB_RGB_COLORS, MONITORINFO, MONITOR_DEFAULTTONEAREST, SRCCOPY,
+    ClientToScreen, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePatternBrush,
+    CreateSolidBrush, DeleteDC, DeleteObject, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow,
+    SetBkColor, SetBkMode, SetBrushOrgEx, SetTextColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+    BLENDFUNCTION, AC_SRC_ALPHA, AC_SRC_OVER, DIB_RGB_COLORS, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST,
 };
 use windows_sys::Win32::Graphics::GdiPlus::{
     GdipCreateBitmapFromScan0, GdipDeleteGraphics, GdipDisposeImage, GdipGetImageGraphicsContext,
@@ -447,16 +447,13 @@ fn rebuild_edit_pattern(panel: &mut PanelWindow, layout: &PanelLayout) {
     if window_w <= 0 || window_h <= 0 || panel.bg_pixels.len() < expected {
         return;
     }
-    let x0 = (panel.pad + layout.edit.left).clamp(0, (window_w - width).max(0));
-    let y0 = (panel.pad + layout.edit.top).clamp(0, (window_h - height).max(0));
+    // `layout.edit` already includes the shadow pad, so it is directly the
+    // crop origin inside the window-sized `bg_pixels` buffer.
+    let x0 = layout.edit.left.clamp(0, (window_w - width).max(0));
+    let y0 = layout.edit.top.clamp(0, (window_h - height).max(0));
     unsafe {
-        let screen_dc = CreateCompatibleDC(null_mut());
-        if screen_dc.is_null() {
-            return;
-        }
-        let dib_dc = CreateCompatibleDC(screen_dc);
-        if dib_dc.is_null() {
-            DeleteDC(screen_dc);
+        let dc = CreateCompatibleDC(null_mut());
+        if dc.is_null() {
             return;
         }
         let mut info: BITMAPINFO = zeroed();
@@ -467,13 +464,11 @@ fn rebuild_edit_pattern(panel: &mut PanelWindow, layout: &PanelLayout) {
         info.bmiHeader.biBitCount = 32;
         info.bmiHeader.biCompression = BI_RGB;
         let mut bits: *mut c_void = null_mut();
-        let dib = CreateDIBSection(dib_dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        let dib = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
         if dib.is_null() || bits.is_null() {
-            DeleteDC(dib_dc);
-            DeleteDC(screen_dc);
+            DeleteDC(dc);
             return;
         }
-        let previous_dib = SelectObject(dib_dc, dib);
         let dst = bits as *mut u8;
         let src = panel.bg_pixels.as_ptr();
         let src_stride = window_w as usize * 4;
@@ -486,29 +481,17 @@ fn rebuild_edit_pattern(panel: &mut PanelWindow, layout: &PanelLayout) {
                 row_bytes,
             );
         }
-        let ddb = CreateCompatibleBitmap(screen_dc, width, height);
-        let blt_dc = CreateCompatibleDC(screen_dc);
-        let mut brush: *mut c_void = null_mut();
-        if !ddb.is_null() && !blt_dc.is_null() {
-            let previous_blt = SelectObject(blt_dc, ddb);
-            BitBlt(blt_dc, 0, 0, width, height, dib_dc, 0, 0, SRCCOPY);
-            SelectObject(blt_dc, previous_blt);
-            brush = CreatePatternBrush(ddb);
-        }
-        if !blt_dc.is_null() {
-            DeleteDC(blt_dc);
-        }
-        SelectObject(dib_dc, previous_dib);
-        DeleteObject(dib);
-        DeleteDC(dib_dc);
-        DeleteDC(screen_dc);
+        // A pattern brush must be built from a colour bitmap. CreateCompatibleBitmap
+        // on a memory DC yields a 1-bpp monochrome bitmap (the edit turned black),
+        // so hand the 32-bpp DIB section straight to CreatePatternBrush.
+        let brush = CreatePatternBrush(dib);
+        DeleteDC(dc);
         if brush.is_null() {
-            if !ddb.is_null() {
-                DeleteObject(ddb);
-            }
+            DeleteObject(dib);
+            crate::logging::error("search", "无法创建搜索框背景图案画刷");
         } else {
             panel.edit_pattern_brush = brush;
-            panel.edit_pattern_bitmap = ddb;
+            panel.edit_pattern_bitmap = dib;
         }
     }
 }

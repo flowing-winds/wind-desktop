@@ -537,3 +537,13 @@ impl SearchModule {
   - 默认资源：内嵌旧版 24 个 `.ico` 图标到 `assets/search/icons/{id}.ico`，`load_search_settings` 释放并给 `icon: null` 的默认引擎自动补路径；`default_engines()` 直接带图标。
   - 配置迁移：`schemaVersion` 1→2，旧默认值 `dim=35→0`、`cornerRadius=16→10`，默认面板恢复旧版无压暗、10 px 圆角。
 - **待验证**：推送后等 CI 结果；实机按 `Ctrl+\`` 检查壁纸、搜索框透明背景、分割线、24 个引擎图标与列表滚动，并查看日志中 `show ...` / `UpdateLayeredWindow 失败` 行。
+
+## 16. 搜索框黑色修复（2026-12-19 下午）
+
+- **问题**：新版面板弹出后原生搜索输入框背景是纯黑色，没有透出壁纸。
+- **根因**：`window.rs` 的 `rebuild_edit_pattern` 用 `CreateCompatibleBitmap(CreateCompatibleDC(NULL), ...)` 生成 DDB。内存 DC 默认选中 1bpp 单色位图，`CreateCompatibleBitmap` 随之返回 1bpp 单色位图，BitBlt 后的 DDB 全黑，`CreatePatternBrush` 把它作为 EDIT 背景画刷就涂成了黑色。
+- **修复**：
+  - 不再走 DDB + BitBlt，直接把裁剪好的 32bpp `CreateDIBSection` 位图交给 `CreatePatternBrush`（已用脚本验证可直接正确上色；`WM_CTLCOLOREDIT` + `SetBkMode(TRANSPARENT)` 下背景能正常绘制）。
+  - 修正裁剪偏移：`layout.edit` 已包含阴影边距 `pad`，去掉重复加的 `panel.pad`。
+  - 图案画刷创建失败时写入 ERROR 日志并回退白色实心画刷。
+- **说明**：旧版 `search.py` 用 `Qt.WA_TranslucentBackground` + `background-color: rgba(0,0,0,0)` 实现真透明；Rust 版面板是 `UpdateLayeredWindow` 分层窗口，无法承载透明子控件，因此 EDIT 仍用「壁纸裁剪图案画刷」模拟透明，视觉上与壁纸无缝衔接。
