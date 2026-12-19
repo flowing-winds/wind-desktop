@@ -717,9 +717,18 @@ mod tests {
         assert_eq!(pixels.len(), (window_w * window_h * 4) as usize);
         let alpha = |x: i32, y: i32| pixels[((y * window_w + x) * 4 + 3) as usize];
 
-        // The rounded canvas corner is transparent; the body is opaque.
-        assert_eq!(alpha(pad, pad), 0, "rounded corner must be cut away");
-        assert_eq!(alpha(pad + width - 1, pad + height - 1), 0);
+        // The canvas mask itself cuts the rounded corners away; the window
+        // buffer then composites the drop shadow behind them.
+        let canvas = render_wallpaper_canvas(width, height, 1.0, &settings, &assets, false);
+        let canvas_alpha = |x: i32, y: i32| canvas[((y * width + x) * 4 + 3) as usize];
+        assert_eq!(canvas_alpha(0, 0), 0, "rounded corner must be cut away");
+        assert_eq!(canvas_alpha(width - 1, height - 1), 0);
+        assert_eq!(canvas_alpha(width / 2, height / 2), 255);
+
+        // In the window buffer the transparent corner only shows the soft
+        // shadow behind it, while the body stays opaque.
+        let corner = alpha(pad, pad);
+        assert!(corner < 80, "corner should be mostly transparent, saw {corner}");
         assert_eq!(alpha(pad + width / 2, pad + height / 2), 255);
         // Below the panel the drop shadow is translucent and fades outwards.
         let near_shadow = alpha(pad + width / 2, pad + height + 6);
