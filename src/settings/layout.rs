@@ -2315,10 +2315,13 @@ mod tests {
         assert!(appearance.hits.iter().any(|(target, _)| *target == Target::Toggle(ToggleId::ThemeDark)));
         assert!(appearance.hits.iter().any(|(target, _)| *target == Target::Button(ButtonId::PickBackground)));
         assert!(appearance.hits.iter().any(|(target, _)| *target == Target::Slider(SliderId::SidebarWidth)));
-        let (state, layout) =
+        let (mut state, layout) =
             state_route(Section::Desktop, 2, 1.0, WINDOW_LOGICAL_W, WINDOW_LOGICAL_H);
+        let model = build_page(&state, &layout);
+        assert!(model.hits.iter().any(|(target, _)| *target == Target::Segment(SegmentId::RadiusScope, 0)));
+        // The reset card sits below the fold on the icon page.
+        state.scroll = model.max_scroll;
         let icons = build_page(&state, &layout);
-        assert!(icons.hits.iter().any(|(target, _)| *target == Target::Segment(SegmentId::RadiusScope, 0)));
         assert!(icons.hits.iter().any(|(target, _)| *target == Target::Button(ButtonId::ResetDesktopIcons)));
     }
 

@@ -170,7 +170,7 @@ pub fn sync_edits(app: *mut AppState) {
     if app.is_null() {
         return;
     }
-    let Some(state) = (unsafe { (*app).settings_state.as_mut() }) else {
+    let Some(state) = unsafe { (*app).settings_state.as_mut() } else {
         return;
     };
     let layout = layout::compute(state.client_w, state.client_h, state.scale);
@@ -239,7 +239,7 @@ pub fn on_click(app: *mut AppState, x: i32, y: i32, _wparam: usize) {
         return;
     }
     let target = {
-        let Some(state) = (unsafe { (*app).settings_state.as_mut() }) else {
+        let Some(state) = unsafe { (*app).settings_state.as_mut() } else {
             return;
         };
         let layout = layout::compute(state.client_w, state.client_h, state.scale);
@@ -265,7 +265,7 @@ pub fn on_click(app: *mut AppState, x: i32, y: i32, _wparam: usize) {
         };
         if let Some(target) = target {
             Some(target)
-        } else if let Some((field, _, visible)) = page
+        } else if let Some((field, _, _)) = page
             .fields
             .iter()
             .find(|(_, rect, visible)| *visible && rect_contains(*rect, x, y))
@@ -281,7 +281,7 @@ pub fn on_click(app: *mut AppState, x: i32, y: i32, _wparam: usize) {
         }
     };
     let Some(target) = target else {
-        if let Some(state) = (unsafe { (*app).settings_state.as_mut() }) {
+        if let Some(state) = unsafe { (*app).settings_state.as_mut() } {
             state.focus = None;
             state.capturing = None;
         }
@@ -297,7 +297,7 @@ fn apply_target(app: *mut AppState, target: Target, click_x: i32, _click_y: i32)
     }
     if let Target::DeleteWallpaper(index) = target {
         let paths = unsafe { (*app).app_data.paths.clone() };
-        let Some(state) = (unsafe { (*app).settings_state.as_mut() }) else {
+        let Some(state) = unsafe { (*app).settings_state.as_mut() } else {
             return;
         };
         state.capturing = None;
@@ -345,7 +345,7 @@ fn apply_target(app: *mut AppState, target: Target, click_x: i32, _click_y: i32)
                 return;
             }
             other => {
-                if let Some(state) = (unsafe { (*app).settings_state.as_mut() }) {
+                if let Some(state) = unsafe { (*app).settings_state.as_mut() } {
                     state.focus = Some(target);
                     state.capturing = None;
                     if !state.hwnd.is_null() {
@@ -362,7 +362,7 @@ fn apply_target(app: *mut AppState, target: Target, click_x: i32, _click_y: i32)
     let mut layout_changed = false;
     let mut capture_track: Option<RECT> = None;
     {
-        let Some(state) = (unsafe { (*app).settings_state.as_mut() }) else {
+        let Some(state) = unsafe { (*app).settings_state.as_mut() } else {
             return;
         };
         state.focus = Some(target);
@@ -485,7 +485,7 @@ fn apply_target(app: *mut AppState, target: Target, click_x: i32, _click_y: i32)
         }
     }
     if layout_changed {
-        if let Some(state) = (unsafe { (*app).settings_state.as_mut() }) {
+        if let Some(state) = unsafe { (*app).settings_state.as_mut() } {
             clamp_scroll(state);
         }
     }
@@ -497,7 +497,7 @@ pub fn on_mouse_move(app: *mut AppState, x: i32, y: i32) {
     if app.is_null() {
         return;
     }
-    let Some(state) = (unsafe { (*app).settings_state.as_mut() }) else {
+    let Some(state) = unsafe { (*app).settings_state.as_mut() } else {
         return;
     };
     if let Some((target, track)) = state.drag {
@@ -537,7 +537,7 @@ pub fn on_mouse_move(app: *mut AppState, x: i32, y: i32) {
 
 pub fn on_mouse_up(app: *mut AppState) {
     if !app.is_null() {
-        if let Some(state) = (unsafe { (*app).settings_state.as_mut() }) {
+        if let Some(state) = unsafe { (*app).settings_state.as_mut() } {
             state.drag = None;
         }
     }
@@ -556,7 +556,7 @@ pub fn on_wheel(app: *mut AppState, delta: i32) {
         return;
     }
     let changed = {
-        let Some(state) = (unsafe { (*app).settings_state.as_mut() }) else {
+        let Some(state) = unsafe { (*app).settings_state.as_mut() } else {
             return;
         };
         let layout = layout::compute(state.client_w, state.client_h, state.scale);
@@ -583,7 +583,7 @@ pub fn on_key(app: *mut AppState, vk: u16) {
     }
     let mut handled = false;
     let close = {
-        let Some(state) = (unsafe { (*app).settings_state.as_mut() }) else {
+        let Some(state) = unsafe { (*app).settings_state.as_mut() } else {
             return;
         };
         if let Some(capture) = state.capturing {
@@ -639,7 +639,7 @@ pub fn on_edit_changed(app: *mut AppState, field: FieldId) {
     if app.is_null() {
         return;
     }
-    let Some(state) = (unsafe { (*app).settings_state.as_mut() }) else {
+    let Some(state) = unsafe { (*app).settings_state.as_mut() } else {
         return;
     };
     if state.syncing {
@@ -698,7 +698,7 @@ pub fn on_icon_fetched(app: *mut AppState) {
     if app.is_null() {
         return;
     }
-    let Some(state) = (unsafe { (*app).settings_state.as_mut() }) else {
+    let Some(state) = unsafe { (*app).settings_state.as_mut() } else {
         return;
     };
     let hwnd = state.hwnd;

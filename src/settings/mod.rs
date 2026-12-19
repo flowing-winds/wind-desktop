@@ -310,10 +310,6 @@ pub fn navigate(app: *mut AppState, route: Route) {
     }
 }
 
-pub fn is_open(app: *mut AppState) -> bool {
-    !app.is_null() && unsafe { !(*app).settings_hwnd.is_null() }
-}
-
 unsafe fn paint_window(hwnd: HWND, app: *mut AppState) {
     let mut paint_struct: PAINTSTRUCT = zeroed();
     let hdc = BeginPaint(hwnd, &mut paint_struct);
