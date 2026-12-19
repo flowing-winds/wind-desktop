@@ -852,7 +852,7 @@ mod tests {
         );
         state.page = page;
         state.wallpapers = vec![
-            "search/wallpapers/default.jpg".into(),
+            "search/wallpapers/sample.jpg".into(),
             "search/wallpapers/other.png".into(),
         ];
         state.wallpaper_dims = Some((1096, 728));

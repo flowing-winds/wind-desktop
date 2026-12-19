@@ -10,7 +10,6 @@ pub type ExtraFields = Map<String, Value>;
 pub const MAX_ENGINES: usize = 64;
 pub const MAX_NAME_CHARS: usize = 40;
 pub const MAX_ALIAS_CHARS: usize = 24;
-pub const DEFAULT_WALLPAPER_REF: &str = "search/wallpapers/default.jpg";
 
 const fn default_schema_version() -> u32 {
     2
@@ -203,7 +202,7 @@ pub struct WallpaperSettings {
 impl Default for WallpaperSettings {
     fn default() -> Self {
         Self {
-            image: Some(DEFAULT_WALLPAPER_REF.to_string()),
+            image: None,
             fit: "cover".to_string(),
             extra: ExtraFields::new(),
         }
@@ -433,7 +432,7 @@ mod tests {
         assert!(engines.iter().all(|engine| ids.insert(engine.id.clone())));
         let settings = SearchSettings::default();
         assert_eq!(settings.hotkey.label(), "Ctrl + `");
-        assert_eq!(settings.wallpaper.image.as_deref(), Some(DEFAULT_WALLPAPER_REF));
+        assert!(settings.wallpaper.image.is_none());
         assert_eq!(settings.icon.source(), WebIconSource::FaviconsPage);
     }
 

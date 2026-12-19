@@ -5,14 +5,8 @@ use std::ptr::null_mut;
 
 use serde::Deserialize;
 
-use crate::search::model::{
-    unique_engine_id, SearchEngine, SearchSettings, DEFAULT_WALLPAPER_REF, MAX_ENGINES,
-};
+use crate::search::model::{unique_engine_id, SearchEngine, SearchSettings, MAX_ENGINES};
 use crate::storage::{self, StoragePaths};
-
-const DEFAULT_WALLPAPER_BYTES: &[u8] =
-    include_bytes!("../../assets/search/default-wallpaper.jpg");
-const DEFAULT_WALLPAPER_FILE: &str = "default.jpg";
 
 /// Icons shipped with the legacy PyQt search panel, keyed by engine id and
 /// seeded into `assets/search/icons/{id}.ico` so the default engines look the
@@ -54,9 +48,6 @@ pub struct SearchLoad {
 /// falls back to the last backup, then to defaults, and reports the problem so
 /// the settings window can show it.
 pub fn load_search_settings(paths: &StoragePaths) -> SearchLoad {
-    if let Err(error) = seed_default_wallpaper(paths) {
-        crate::logging::warn("search", &format!("无法释放默认壁纸：{error}"));
-    }
     if let Err(error) = seed_default_icons(paths) {
         crate::logging::warn("search", &format!("无法释放默认图标：{error}"));
     }
@@ -143,13 +134,8 @@ pub fn seed_default_icons(paths: &StoragePaths) -> Result<bool, String> {
 
 fn repair_wallpaper_reference(settings: &mut SearchSettings, paths: &StoragePaths) {
     if let Some(reference) = settings.wallpaper.image.as_deref() {
-        if resolve_asset(paths, reference).is_file() {
-            return;
-        }
-        // A missing wallpaper falls back to the bundled default when present.
-        if resolve_asset(paths, DEFAULT_WALLPAPER_REF).is_file() {
-            settings.wallpaper.image = Some(DEFAULT_WALLPAPER_REF.to_string());
-        } else {
+        if !resolve_asset(paths, reference).is_file() {
+            // A missing wallpaper degrades to the theme gradient.
             settings.wallpaper.image = None;
         }
     }
@@ -232,18 +218,6 @@ pub fn save_search_settings(
         "search",
         settings,
     )
-}
-
-pub fn seed_default_wallpaper(paths: &StoragePaths) -> Result<bool, String> {
-    fs::create_dir_all(&paths.search_wallpapers_dir)
-        .map_err(|error| format!("创建壁纸目录失败：{error}"))?;
-    let target = paths.search_wallpapers_dir.join(DEFAULT_WALLPAPER_FILE);
-    if target.is_file() {
-        return Ok(false);
-    }
-    fs::write(&target, DEFAULT_WALLPAPER_BYTES)
-        .map_err(|error| format!("写入默认壁纸失败：{error}"))?;
-    Ok(true)
 }
 
 /// Copies a user selected wallpaper into `assets/search/wallpapers` and returns
@@ -400,7 +374,7 @@ mod tests {
         assert!(loaded.error.is_none());
         assert_eq!(loaded.settings.engines.len(), 24);
         assert!(paths.search_file.is_file());
-        assert!(paths.search_wallpapers_dir.join(DEFAULT_WALLPAPER_FILE).is_file());
+        assert!(loaded.settings.wallpaper.image.is_none());
 
         let mut first = loaded.settings.clone();
         first.panel.corner_radius = 20;

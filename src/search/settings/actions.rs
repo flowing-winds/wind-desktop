@@ -15,8 +15,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::search::hotkey;
 use crate::search::model::{
-    unique_engine_id, SearchEngine, SearchHotkey, SearchSettings, DEFAULT_WALLPAPER_REF,
-    MAX_ALIAS_CHARS, MAX_ENGINES, MAX_NAME_CHARS,
+    unique_engine_id, SearchEngine, SearchHotkey, SearchSettings, MAX_ALIAS_CHARS, MAX_ENGINES,
+    MAX_NAME_CHARS,
 };
 use crate::search::settings::layout::{
     self, ButtonId, SliderId, Target, FIT_KEYS, SIZE_MODE_KEYS,
@@ -841,9 +841,6 @@ fn handle_button(module: &mut SearchModule, id: ButtonId) {
                 let extra = state.draft.extra.clone();
                 let mut fresh = SearchSettings::default();
                 fresh.extra = extra;
-                if !store::resolve_asset(paths, DEFAULT_WALLPAPER_REF).is_file() {
-                    fresh.wallpaper.image = None;
-                }
                 state.draft = fresh;
                 state.selected_engine = Some(0);
                 state.scroll = 0;
