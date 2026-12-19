@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::RECT;
@@ -14,7 +15,8 @@ use crate::search::settings::layout::{
     self, ButtonId, Layout, Target, Widget, WidgetKind, FIT_OPTIONS, ICON_SOURCE_LABELS,
     NAV_LABELS, PAGE_COUNT, PAGE_HINTS, PAGE_TITLES,
 };
-use crate::search::settings::model::{SettingsState, Thumb};
+use crate::search::icons::EngineIcons;
+use crate::search::settings::model::{PreviewCache, SettingsState, Thumb};
 use crate::ui;
 use crate::web_icons::WebIconSource;
 
@@ -29,7 +31,6 @@ struct SettingsPalette {
     accent_solid: u32,
     on_accent: u32,
     stage: u32,
-    stage_dot: u32,
     danger: u32,
 }
 
@@ -46,8 +47,7 @@ impl SettingsPalette {
                 accent_wash: 0xFF22_2B42,
                 accent_solid: 0xFF81_8CF8,
                 on_accent: 0xFF0F_141E,
-                stage: 0xFF09_0D16,
-                stage_dot: 0xFF16_1E2E,
+                stage: 0xFF19_2130,
                 danger: 0xFFF8_7171,
             }
         } else {
@@ -61,8 +61,7 @@ impl SettingsPalette {
                 accent_wash: 0xFFEE_F1FF,
                 accent_solid: 0xFF63_66F1,
                 on_accent: 0xFFFF_FFFF,
-                stage: 0xFF0D_1220,
-                stage_dot: 0xFF1B_2436,
+                stage: 0xFFEC_EFF6,
                 danger: 0xFFDC_2626,
             }
         }
@@ -226,7 +225,8 @@ fn ensure_thumb(state: &mut SettingsState, reference: &str) {
 
 fn draw_icon_or_placeholder(
     graphics: *mut GpGraphics,
-    state: &mut SettingsState,
+    icons: &mut EngineIcons,
+    assets_dir: &Path,
     face: &[u16],
     reference: Option<&str>,
     name: &str,
@@ -234,11 +234,7 @@ fn draw_icon_or_placeholder(
     radius: i32,
 ) {
     let size = (rect.right - rect.left).min(rect.bottom - rect.top).max(1);
-    let drawn = reference.and_then(|value| {
-        state
-            .icons
-            .get(&state.assets_dir, value, size, radius)
-    });
+    let drawn = reference.and_then(|value| icons.get(assets_dir, value, size, radius));
     if let Some(icon) = drawn {
         unsafe {
             GdipDrawImageRectI(graphics, (*icon).image(), rect.left, rect.top, size, size);
@@ -275,11 +271,14 @@ fn paint_engine_row(
     rect: RECT,
     hovered: bool,
 ) {
-    let Some(engine) = state.draft.engines.get(index) else {
+    // Split the borrow so the row can reuse cached icons without cloning the
+    // name/icon strings on every repaint.
+    let SettingsState { draft, icons, assets_dir, .. } = state;
+    let Some(engine) = draft.engines.get(index) else {
         return;
     };
-    let engine_name = engine.name.clone();
-    let engine_icon = engine.icon.clone();
+    let engine_name = engine.name.as_str();
+    let engine_icon = engine.icon.as_deref();
     let aliases = render::alias_line(engine);
     if selected {
         ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, px(scale, 8), palette.accent_wash);
@@ -294,11 +293,11 @@ fn paint_engine_row(
     let top = rect.top + ((rect.bottom - rect.top) - size) / 2;
     let tile = RECT { left: rect.left + px(scale, 12), top, right: rect.left + px(scale, 12) + size, bottom: top + size };
     draw_icon_or_placeholder(
-        graphics, state, face, engine_icon.as_deref(), &engine_name, tile, px(scale, 6),
+        graphics, icons, assets_dir.as_path(), face, engine_icon, engine_name, tile, px(scale, 6),
     );
     let name_color = if enabled { palette.ink } else { palette.muted };
     text(
-        graphics, face, px(scale, 13), selected, &engine_name,
+        graphics, face, px(scale, 13), selected, engine_name,
         RECT { left: tile.right + px(scale, 10), top: rect.top, right: rect.right - px(scale, 168), bottom: rect.bottom },
         name_color, StringAlignmentNear, StringAlignmentCenter, true,
     );
@@ -328,8 +327,10 @@ fn paint_widget(
     let scale = layout.scale;
     let rect = widget.rect;
     let control = widget.control;
+    // Derive from this widget's own column so right-hand columns (engine
+    // editor) label correctly instead of snapping back to the left column.
     let label_rect = RECT {
-        left: layout.form.left + px(scale, 4),
+        left: rect.left + px(scale, 4),
         top: rect.top,
         right: control.left - px(scale, 10),
         bottom: rect.bottom,
@@ -442,17 +443,21 @@ fn paint_widget(
             paint_engine_row(graphics, state, palette, face, scale, *index, *selected, *enabled, rect, is_hover);
         }
         WidgetKind::IconPicker { icon, busy } => {
-            let label_left = layout.form.left + px(scale, 4);
-            let preview_name = state.selected_engine().map(|engine| engine.name.clone()).unwrap_or_default();
             let (tile, buttons) = layout::icon_picker_rects(control, scale);
+            let selected = state.selected_engine;
+            let SettingsState { draft, icons, assets_dir, .. } = state;
+            let preview_name = selected
+                .and_then(|index| draft.engines.get(index))
+                .map(|engine| engine.name.as_str())
+                .unwrap_or("");
             // Label sits to the left of the preview tile.
             text(
                 graphics, face, px(scale, 13), false, "图标",
-                RECT { left: label_left, top: rect.top, right: tile.left - px(scale, 8), bottom: rect.bottom },
+                RECT { left: rect.left + px(scale, 4), top: rect.top, right: tile.left - px(scale, 8), bottom: rect.bottom },
                 palette.ink, StringAlignmentNear, StringAlignmentCenter, true,
             );
             draw_icon_or_placeholder(
-                graphics, state, face, icon.as_deref(), &preview_name, tile, px(scale, 8),
+                graphics, icons, assets_dir.as_path(), face, icon.as_deref(), preview_name, tile, px(scale, 8),
             );
             let labels = [
                 if *busy { "获取中…" } else { "自动获取" },
@@ -487,16 +492,19 @@ fn paint_widget(
                 if let Some(thumb) = state.thumbs.get(&item.reference) {
                     let target_w = (inner.right - inner.left).max(1);
                     let target_h = (inner.bottom - inner.top).max(1);
-                    let scale_factor = (target_w as f32 / thumb.width.max(1) as f32)
-                        .max(target_h as f32 / thumb.height.max(1) as f32);
-                    let crop_w = ((target_w as f32 / scale_factor).round() as i32).clamp(1, thumb.width.max(1));
-                    let crop_h = ((target_h as f32 / scale_factor).round() as i32).clamp(1, thumb.height.max(1));
-                    let crop_x = (thumb.width - crop_w) / 2;
-                    let crop_y = (thumb.height - crop_h) / 2;
+                    // Contain, never crop: keep the wallpaper's aspect ratio.
+                    let factor = (target_w as f32 / thumb.width.max(1) as f32)
+                        .min(target_h as f32 / thumb.height.max(1) as f32);
+                    let draw_w = ((thumb.width.max(1) as f32 * factor).round() as i32)
+                        .clamp(1, target_w);
+                    let draw_h = ((thumb.height.max(1) as f32 * factor).round() as i32)
+                        .clamp(1, target_h);
+                    let draw_x = inner.left + (target_w - draw_w) / 2;
+                    let draw_y = inner.top + (target_h - draw_h) / 2;
                     unsafe {
                         GdipDrawImageRectRectI(
-                            graphics, thumb.image(), inner.left, inner.top, target_w, target_h,
-                            crop_x, crop_y, crop_w, crop_h, 2, null(), 0, null_mut(),
+                            graphics, thumb.image(), draw_x, draw_y, draw_w, draw_h,
+                            0, 0, thumb.width, thumb.height, 2, null(), 0, null_mut(),
                         );
                     }
                 } else {
@@ -517,16 +525,16 @@ fn paint_widget(
                 RECT { left: rect.left + px(scale, 4), top: rect.top, right: rect.right, bottom: rect.top + px(scale, 24) },
                 palette.muted, StringAlignmentNear, StringAlignmentCenter, true,
             );
-            let icon_size = ((state.draft.icon.size.max(12) as f32) * scale).round().clamp(12.0, px(scale, 46) as f32) as i32;
-            let icon_radius = ((state.draft.icon.radius.max(0) as f32) * scale).round() as i32;
-            let samples: Vec<(Option<String>, String)> = state
-                .draft
+            let SettingsState { draft, icons, assets_dir, .. } = state;
+            let samples: Vec<(Option<&str>, &str)> = draft
                 .engines
                 .iter()
                 .filter(|engine| engine.enabled)
                 .take(6)
-                .map(|engine| (engine.icon.clone(), engine.name.clone()))
+                .map(|engine| (engine.icon.as_deref(), engine.name.as_str()))
                 .collect();
+            let icon_size = ((draft.icon.size.max(12) as f32) * scale).round().clamp(12.0, px(scale, 46) as f32) as i32;
+            let icon_radius = ((draft.icon.radius.max(0) as f32) * scale).round() as i32;
             let slot_w = ((control.right - control.left) / 6).max(1);
             for (slot, (icon, name)) in samples.iter().enumerate() {
                 let center_x = control.left + slot_w * slot as i32 + slot_w / 2;
@@ -535,11 +543,20 @@ fn paint_widget(
                 let top = center_y - icon_size / 2;
                 let tile = RECT { left, top, right: left + icon_size, bottom: top + icon_size };
                 draw_icon_or_placeholder(
-                    graphics, state, face, icon.as_deref(), name, tile, icon_radius,
+                    graphics, icons, assets_dir.as_path(), face, *icon, name, tile, icon_radius,
                 );
             }
         }
     }
+}
+
+fn paint_card(graphics: *mut GpGraphics, palette: &SettingsPalette, rect: RECT, scale: f32) {
+    let radius = px(scale, 14);
+    ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, radius, palette.surface);
+    ui::stroke_round_rect(
+        graphics, rect.left, rect.top, rect.right, rect.bottom, radius,
+        palette.line, 1.0,
+    );
 }
 
 /// Paints the whole settings window into `graphics` (a GDI+ context on the
@@ -606,18 +623,30 @@ pub fn paint_settings(graphics: *mut GpGraphics, state: &mut SettingsState) {
         palette.muted, StringAlignmentNear, StringAlignmentCenter, true,
     );
 
-    // Scrollable form
+    // Content cards. The engine page gets one card per column; the other
+    // no-preview pages use a centered column so labels stay close to controls.
+    if state.page == 1 {
+        paint_card(graphics, &palette, layout.form, scale);
+        paint_card(graphics, &palette, layout.engine_editor, scale);
+    } else if state.page == 0 {
+        paint_card(graphics, &palette, layout.form, scale);
+    } else {
+        paint_card(graphics, &palette, layout.simple_form, scale);
+    }
+
+    // Scrollable form. Clip to the whole content area: the engine page's
+    // editor lives in a second column to the right of the scrolling list.
     let mut saved: u32 = 0;
     unsafe {
         GdipSaveGraphics(graphics, &mut saved);
         GdipSetClipRectI(
-            graphics, layout.form.left, layout.form.top,
-            (layout.form.right - layout.form.left).max(1),
-            (layout.form.bottom - layout.form.top).max(1),
+            graphics, layout.content.left, layout.content.top,
+            (layout.content.right - layout.content.left).max(1),
+            (layout.content.bottom - layout.content.top).max(1),
             CombineModeIntersect,
         );
     }
-    let saved_clip = ui::push_text_clip(layout.form);
+    let saved_clip = ui::push_text_clip(layout.content);
     for widget in &page.widgets {
         paint_widget(graphics, state, &palette, &face, &mono, &layout, widget);
     }
@@ -625,118 +654,145 @@ pub fn paint_settings(graphics: *mut GpGraphics, state: &mut SettingsState) {
     unsafe { GdipRestoreGraphics(graphics, saved); }
 
     if page.max_scroll > 0 {
-        let view_height = (layout.form.bottom - layout.form.top).max(1);
+        let scroll_body = if state.page == 0 || state.page == 1 {
+            layout.form
+        } else {
+            layout.simple_form
+        };
+        let view_height = (scroll_body.bottom - scroll_body.top).max(1);
         let thumb_height = ((view_height * view_height) / (view_height + page.max_scroll))
             .max(px(scale, 24))
             .min(view_height);
         let progress = (state.scroll.clamp(0, page.max_scroll) as f32) / (page.max_scroll as f32);
-        let top = layout.form.top + ((view_height - thumb_height) as f32 * progress).round() as i32;
-        let x_right = layout.form.right - px(scale, 2);
+        let top = scroll_body.top + ((view_height - thumb_height) as f32 * progress).round() as i32;
+        let x_right = scroll_body.right - px(scale, 2);
         let x_left = x_right - px(scale, 4);
         ui::fill_round_rect(graphics, x_left, top, x_right, top + thumb_height, px(scale, 2), palette.line);
     }
 
-    // Preview stage (always dark)
-    let stage_radius = px(scale, 16);
-    ui::fill_round_rect(
-        graphics, layout.stage.left, layout.stage.top, layout.stage.right, layout.stage.bottom,
-        stage_radius, palette.stage,
-    );
-    let step = px(scale, 22).max(8);
-    let dot = px(scale, 2).max(2);
-    let mut dot_y = layout.stage.top + px(scale, 14);
-    while dot_y < layout.stage.bottom - px(scale, 10) {
-        let mut dot_x = layout.stage.left + px(scale, 14);
-        while dot_x < layout.stage.right - px(scale, 10) {
-            ui::fill_round_rect(graphics, dot_x, dot_y, dot_x + dot, dot_y + dot, dot / 2, palette.stage_dot);
-            dot_x += step;
-        }
-        dot_y += step;
-    }
+    // Preview stage: only the wallpaper page needs it. The stage uses a soft
+    // neutral card (no dark backdrop / dot grid / black shadow).
+    if state.page == 0 {
+        let stage_radius = px(scale, 16);
+        ui::fill_round_rect(
+            graphics, layout.stage.left, layout.stage.top, layout.stage.right, layout.stage.bottom,
+            stage_radius, palette.stage,
+        );
+        ui::stroke_round_rect(
+            graphics, layout.stage.left, layout.stage.top, layout.stage.right, layout.stage.bottom,
+            stage_radius, palette.line, 1.0,
+        );
 
-    let (preview, preview_scale, _logical_w, _logical_h) =
-        layout::preview_rect(&layout, &state.draft, state.wallpaper_dims);
-    let preview_w = (preview.right - preview.left).max(1);
-    let preview_h = (preview.bottom - preview.top).max(1);
-    let preview_radius = ((state.draft.panel.corner_radius.max(0) as f32) * preview_scale).round() as i32;
-    ui::fill_round_rect(
-        graphics, preview.left, preview.top + px(scale, 6), preview.right, preview.bottom + px(scale, 6),
-        preview_radius, ui::argb(0, 0, 0, 96),
-    );
-    let dark = state.dark;
-    let canvas = render::render_wallpaper_canvas(
-        preview_w, preview_h, preview_scale, &state.draft, &state.assets_dir, dark,
-    );
-    render::draw_pixel_image(
-        graphics, &canvas, preview_w, preview_h, preview.left, preview.top, preview_w, preview_h,
-    );
-    let panel_layout: PanelLayout =
-        panel::layout_at(preview.left, preview.top, preview_w, preview_h, preview_scale, &state.draft);
-    let visible: Vec<usize> = state
-        .draft
-        .engines
-        .iter()
-        .enumerate()
-        .filter(|(_, engine)| engine.enabled)
-        .map(|(index, _)| index)
-        .collect();
-    let selected: Vec<usize> = if visible.len() > 2 { vec![2] } else { Vec::new() };
-    {
-        let SettingsState { draft, assets_dir, icons, .. } = state;
-        let mut data = PanelPaintData {
+        let (preview, preview_scale, _logical_w, _logical_h) =
+            layout::preview_rect(&layout, &state.draft, state.wallpaper_dims);
+        let preview_w = (preview.right - preview.left).max(1);
+        let preview_h = (preview.bottom - preview.top).max(1);
+        let preview_radius = ((state.draft.panel.corner_radius.max(0) as f32) * preview_scale).round() as i32;
+        let dark = state.dark;
+        let key = format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            preview_w,
+            preview_h,
+            preview_scale.to_bits(),
             dark,
-            engines: draft.engines.as_slice(),
-            icons,
-            assets_dir: assets_dir.as_path(),
-            query: "",
-            visible: &visible,
-            current: 0,
-            selected: &selected,
-            hover: None,
-            scroll: 0,
-            draw_input_text: true,
-        };
-        render::paint_panel(graphics, &panel_layout, &mut data);
-    }
+            state.draft.wallpaper.image.as_deref().unwrap_or(""),
+            state.draft.wallpaper.fit,
+            state.draft.panel.dim,
+            state.draft.panel.corner_radius,
+            state.draft.panel.size_mode,
+            state.draft.panel.width,
+            state.draft.panel.height,
+        );
+        if state
+            .preview_cache
+            .as_ref()
+            .map_or(true, |cache| cache.key != key)
+        {
+            // Decoding and scaling the wallpaper every hover is expensive.
+            // Rebuild only when one of the key inputs actually changed.
+            let canvas = render::render_wallpaper_canvas(
+                preview_w, preview_h, preview_scale, &state.draft, &state.assets_dir, dark,
+            );
+            state.preview_cache = Some(PreviewCache { key, pixels: canvas });
+        }
+        if let Some(cache) = state.preview_cache.as_ref() {
+            render::draw_pixel_image(
+                graphics, &cache.pixels, preview_w, preview_h,
+                preview.left, preview.top, preview_w, preview_h,
+            );
+        }
+        ui::stroke_round_rect(
+            graphics, preview.left, preview.top, preview.right, preview.bottom,
+            preview_radius, palette.line, 1.0,
+        );
+        let panel_layout: PanelLayout =
+            panel::layout_at(preview.left, preview.top, preview_w, preview_h, preview_scale, &state.draft);
+        let visible: Vec<usize> = state
+            .draft
+            .engines
+            .iter()
+            .enumerate()
+            .filter(|(_, engine)| engine.enabled)
+            .map(|(index, _)| index)
+            .collect();
+        let selected: Vec<usize> = if visible.len() > 2 { vec![2] } else { Vec::new() };
+        {
+            let SettingsState { draft, assets_dir, icons, .. } = state;
+            let mut data = PanelPaintData {
+                dark,
+                engines: draft.engines.as_slice(),
+                icons,
+                assets_dir: assets_dir.as_path(),
+                query: "",
+                visible: &visible,
+                current: 0,
+                selected: &selected,
+                hover: None,
+                scroll: 0,
+                draw_input_text: true,
+            };
+            render::paint_panel(graphics, &panel_layout, &mut data);
+        }
 
-    // Spec strip
-    let draft = &state.draft;
-    let size_text = if draft.panel.size_mode == "fixed" {
-        format!("{}×{}", draft.panel.width, draft.panel.height)
-    } else {
-        "跟随壁纸".to_string()
-    };
-    let fit_index = layout::FIT_KEYS
-        .iter()
-        .position(|key| *key == draft.wallpaper.fit)
-        .unwrap_or(0);
-    let source_index = WebIconSource::ALL
-        .iter()
-        .position(|source| *source == draft.icon.source())
-        .unwrap_or(0);
-    let spec_mid = layout.spec.top + (layout.spec.bottom - layout.spec.top) / 2;
-    let line1 = format!(
-        "{}  ·  圆角 {} px  ·  压暗 {}%",
-        size_text, draft.panel.corner_radius, draft.panel.dim
-    );
-    let line2 = format!(
-        "图标 {} / {} px  ·  {}  ·  {}  ·  {} 个启用引擎",
-        draft.icon.size,
-        draft.icon.radius,
-        FIT_OPTIONS[fit_index],
-        ICON_SOURCE_LABELS[source_index],
-        visible.len()
-    );
-    text(
-        graphics, &face, px(scale, 11), false, &line1,
-        RECT { left: layout.spec.left + px(scale, 4), top: layout.spec.top, right: layout.spec.right, bottom: spec_mid },
-        palette.muted, StringAlignmentNear, StringAlignmentCenter, true,
-    );
-    text(
-        graphics, &face, px(scale, 11), false, &line2,
-        RECT { left: layout.spec.left + px(scale, 4), top: spec_mid, right: layout.spec.right, bottom: layout.spec.bottom },
-        palette.muted, StringAlignmentNear, StringAlignmentCenter, true,
-    );
+        // Spec strip
+        let draft = &state.draft;
+        let size_text = if draft.panel.size_mode == "fixed" {
+            format!("{}×{}", draft.panel.width, draft.panel.height)
+        } else {
+            "跟随壁纸".to_string()
+        };
+        let fit_index = layout::FIT_KEYS
+            .iter()
+            .position(|key| *key == draft.wallpaper.fit)
+            .unwrap_or(0);
+        let source_index = WebIconSource::ALL
+            .iter()
+            .position(|source| *source == draft.icon.source())
+            .unwrap_or(0);
+        let spec_mid = layout.spec.top + (layout.spec.bottom - layout.spec.top) / 2;
+        let line1 = format!(
+            "{}  ·  圆角 {} px  ·  压暗 {}%",
+            size_text, draft.panel.corner_radius, draft.panel.dim
+        );
+        let line2 = format!(
+            "图标 {} / {} px  ·  {}  ·  {}  ·  {} 个启用引擎",
+            draft.icon.size,
+            draft.icon.radius,
+            FIT_OPTIONS[fit_index],
+            ICON_SOURCE_LABELS[source_index],
+            visible.len()
+        );
+        text(
+            graphics, &face, px(scale, 11), false, &line1,
+            RECT { left: layout.spec.left + px(scale, 4), top: layout.spec.top, right: layout.spec.right, bottom: spec_mid },
+            palette.muted, StringAlignmentNear, StringAlignmentCenter, true,
+        );
+        text(
+            graphics, &face, px(scale, 11), false, &line2,
+            RECT { left: layout.spec.left + px(scale, 4), top: spec_mid, right: layout.spec.right, bottom: layout.spec.bottom },
+            palette.muted, StringAlignmentNear, StringAlignmentCenter, true,
+        );
+    }
 
     // Footer
     ui::draw_line(graphics, 0, layout.footer_top, layout.client_w, layout.footer_top, palette.line, 1.0);

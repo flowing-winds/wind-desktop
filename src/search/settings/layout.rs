@@ -86,7 +86,14 @@ pub struct Layout {
     pub nav: [RECT; PAGE_COUNT],
     pub title: RECT,
     pub hint: RECT,
+    /// Full body area to the right of the navigation column.
+    pub content: RECT,
+    /// Left column (wallpaper presets, or the engine list).
     pub form: RECT,
+    /// Centered column used by pages that have no preview stage.
+    pub simple_form: RECT,
+    /// Right column of the engine page: editor for the selected engine.
+    pub engine_editor: RECT,
     pub stage: RECT,
     pub spec: RECT,
     pub footer_top: i32,
@@ -125,7 +132,12 @@ pub fn compute(client_w: i32, client_h: i32, scale: f32) -> Layout {
     let form_right = form_left + form_w;
     let title = RECT { left: form_left, top: p(22), right: client_w - margin, bottom: p(56) };
     let hint = RECT { left: form_left, top: p(58), right: client_w - margin, bottom: p(80) };
-    let form = RECT { left: form_left, top: p(92), right: form_right, bottom: footer_top - p(12) };
+    let content = RECT { left: form_left, top: p(92), right: client_w - margin, bottom: footer_top - p(12) };
+    let form = RECT { left: content.left, top: content.top, right: form_right, bottom: content.bottom };
+    let engine_editor = RECT { left: form_right + gap, top: content.top, right: content.right, bottom: content.bottom };
+    let simple_w = (content.right - content.left).min(p(760));
+    let simple_left = content.left + ((content.right - content.left) - simple_w) / 2;
+    let simple_form = RECT { left: simple_left, top: content.top, right: simple_left + simple_w, bottom: content.bottom };
 
     let stage_left = form_right + gap;
     let stage_right = client_w - margin;
@@ -170,7 +182,10 @@ pub fn compute(client_w: i32, client_h: i32, scale: f32) -> Layout {
         nav,
         title,
         hint,
+        content,
         form,
+        simple_form,
+        engine_editor,
         stage,
         spec,
         footer_top,
@@ -264,6 +279,7 @@ struct Builder {
     form_left: i32,
     form_right: i32,
     y: i32,
+    start_y: i32,
     row_h: i32,
     widgets: Vec<Widget>,
     hits: Vec<(Target, RECT)>,
@@ -271,6 +287,28 @@ struct Builder {
 }
 
 impl Builder {
+    fn new(layout: &Layout, body: RECT, scroll: i32) -> Builder {
+        let y = body.top - scroll + px(layout.scale, 8);
+        Builder {
+            scale: layout.scale,
+            form: body,
+            form_left: body.left,
+            form_right: body.right - px(layout.scale, 12),
+            y,
+            start_y: y,
+            row_h: layout.row_h,
+            widgets: Vec::new(),
+            hits: Vec::new(),
+            fields: Vec::new(),
+        }
+    }
+
+    fn max_scroll(&self) -> i32 {
+        let content_height = self.y - self.start_y;
+        let view_height = (self.form.bottom - self.form.top).max(1);
+        (content_height - view_height).max(0)
+    }
+
     fn px(&self, value: i32) -> i32 {
         px(self.scale, value)
     }
@@ -530,22 +568,23 @@ impl Builder {
 }
 
 pub fn build_page(state: &SettingsState, layout: &Layout) -> PageModel {
-    let mut builder = Builder {
-        scale: layout.scale,
-        form: layout.form,
-        form_left: layout.form.left,
-        form_right: layout.form.right - layout.px(12),
-        y: layout.form.top - state.scroll + layout.px(8),
-        row_h: layout.row_h,
-        widgets: Vec::new(),
-        hits: Vec::new(),
-        fields: Vec::new(),
+    // Only the wallpaper page keeps a preview stage; other pages use the full
+    // width. The engine page additionally splits into a list and an editor.
+    let body = match state.page {
+        0 | 1 => layout.form,
+        _ => layout.simple_form,
+    };
+    let mut main = Builder::new(layout, body, state.scroll);
+    let mut side = if state.page == 1 {
+        Some(Builder::new(layout, layout.engine_editor, 0))
+    } else {
+        None
     };
     let draft = &state.draft;
     match state.page {
         0 => {
-            builder.subheading("画布");
-            builder.buttons_row(&[
+            main.subheading("画布");
+            main.buttons_row(&[
                 (Target::Button(ButtonId::PickWallpaper), "更换图片"),
                 (Target::Button(ButtonId::ClearWallpaper), "清除壁纸"),
             ]);
@@ -559,10 +598,10 @@ pub fn build_page(state: &SettingsState, layout: &Layout) -> PageModel {
                 ),
                 None => "当前未设置壁纸，面板使用内置渐变底。".to_string(),
             };
-            builder.note(&current);
-            builder.subheading("壁纸库");
+            main.note(&current);
+            main.subheading("壁纸库");
             if state.wallpapers.is_empty() {
-                builder.note("壁纸目录里还没有图片，点击“更换图片”添加。");
+                main.note("壁纸目录里还没有图片，点击“更换图片”添加。");
             } else {
                 let items: Vec<WallpaperItem> = state
                     .wallpapers
@@ -573,19 +612,19 @@ pub fn build_page(state: &SettingsState, layout: &Layout) -> PageModel {
                         selected: draft.wallpaper.image.as_deref() == Some(reference.as_str()),
                     })
                     .collect();
-                builder.wallpaper_grid(items);
+                main.wallpaper_grid(items);
             }
             let fit_index = FIT_KEYS
                 .iter()
                 .position(|key| *key == draft.wallpaper.fit)
                 .unwrap_or(0);
-            builder.segment_row(
+            main.segment_row(
                 "适应方式",
                 SegmentId::Fit,
                 &FIT_OPTIONS,
                 fit_index,
             );
-            builder.slider_row(
+            main.slider_row(
                 "面板圆角",
                 Target::Slider(SliderId::CornerRadius),
                 draft.panel.corner_radius,
@@ -593,7 +632,7 @@ pub fn build_page(state: &SettingsState, layout: &Layout) -> PageModel {
                 48,
                 format!("{} px", draft.panel.corner_radius),
             );
-            builder.slider_row(
+            main.slider_row(
                 "壁纸压暗",
                 Target::Slider(SliderId::Dim),
                 draft.panel.dim,
@@ -602,57 +641,62 @@ pub fn build_page(state: &SettingsState, layout: &Layout) -> PageModel {
                 format!("{}%", draft.panel.dim),
             );
             let size_index = if draft.panel.size_mode == "fixed" { 1 } else { 0 };
-            builder.segment_row(
+            main.segment_row(
                 "面板尺寸",
                 SegmentId::SizeMode,
                 &SIZE_MODE_OPTIONS,
                 size_index,
             );
             if draft.panel.size_mode == "fixed" {
-                builder.field_row("面板宽度", FieldId::PanelWidth);
-                builder.field_row("面板高度", FieldId::PanelHeight);
-                builder.note("单位为逻辑像素，保存后按系统缩放生效。");
+                main.field_row("面板宽度", FieldId::PanelWidth);
+                main.field_row("面板高度", FieldId::PanelHeight);
+                main.note("单位为逻辑像素，保存后按系统缩放生效。");
             }
         }
         1 => {
-            builder.subheading("引擎列表");
+            // Left column: the full engine list plus list-level actions.
+            main.subheading("引擎列表");
             for (index, engine) in draft.engines.iter().enumerate() {
-                builder.engine_row(
+                main.engine_row(
                     index,
                     state.selected_engine == Some(index),
                     engine.enabled,
                 );
             }
-            builder.buttons_row(&[
+            main.buttons_row(&[
                 (Target::Button(ButtonId::NewEngine), "添加引擎"),
                 (Target::Button(ButtonId::ResetEngines), "恢复默认"),
                 (Target::Button(ButtonId::ImportLegacy), "导入旧版…"),
             ]);
-            if let Some(engine) = state.selected_engine() {
-                builder.subheading("编辑所选引擎");
-                builder.field_row("名称", FieldId::EngineName);
-                builder.field_row("搜索 URL", FieldId::EngineUrl);
-                builder.field_row("别名", FieldId::EngineFilters);
-                builder.icon_picker_row(
-                    engine.icon.as_deref(),
-                    state.fetch_busy.is_some(),
-                );
-                let toggle_label = if engine.enabled { "停用" } else { "启用" };
-                builder.buttons_row(&[
-                    (Target::Button(ButtonId::ToggleEngineEnabled), toggle_label),
-                    (Target::Button(ButtonId::MoveEngineUp), "上移"),
-                    (Target::Button(ButtonId::MoveEngineDown), "下移"),
-                    (Target::Button(ButtonId::DeleteEngine), "删除"),
-                ]);
-                builder.note("搜索 URL 里的 %s 会被替换为关键词；别名用空格分隔。");
-            } else {
-                builder.note("选择一个引擎进行编辑，或点击“添加引擎”。");
+            main.note("面板里输入 @别名 可筛选引擎；Ctrl+点击可多选。");
+
+            // Right column: editor for the selected engine, always visible.
+            if let Some(editor) = side.as_mut() {
+                editor.subheading("编辑所选引擎");
+                if let Some(engine) = state.selected_engine() {
+                    editor.field_row("名称", FieldId::EngineName);
+                    editor.field_row("搜索 URL", FieldId::EngineUrl);
+                    editor.field_row("别名", FieldId::EngineFilters);
+                    editor.icon_picker_row(
+                        engine.icon.as_deref(),
+                        state.fetch_busy.is_some(),
+                    );
+                    let toggle_label = if engine.enabled { "停用" } else { "启用" };
+                    editor.buttons_row(&[
+                        (Target::Button(ButtonId::ToggleEngineEnabled), toggle_label),
+                        (Target::Button(ButtonId::MoveEngineUp), "上移"),
+                        (Target::Button(ButtonId::MoveEngineDown), "下移"),
+                        (Target::Button(ButtonId::DeleteEngine), "删除"),
+                    ]);
+                    editor.note("搜索 URL 里的 %s 会被替换为关键词；别名用空格分隔。");
+                } else {
+                    editor.note("从左侧选择一个引擎进行编辑，或点击“添加引擎”。");
+                }
             }
-            builder.note("在面板里输入 @别名 可以筛选引擎，Ctrl+点击可多选。");
         }
         2 => {
-            builder.subheading("图标外观");
-            builder.slider_row(
+            main.subheading("图标外观");
+            main.slider_row(
                 "图标大小",
                 Target::Slider(SliderId::IconSize),
                 draft.icon.size,
@@ -660,7 +704,7 @@ pub fn build_page(state: &SettingsState, layout: &Layout) -> PageModel {
                 64,
                 format!("{} px", draft.icon.size),
             );
-            builder.slider_row(
+            main.slider_row(
                 "图标圆角",
                 Target::Slider(SliderId::IconRadius),
                 draft.icon.radius,
@@ -668,79 +712,85 @@ pub fn build_page(state: &SettingsState, layout: &Layout) -> PageModel {
                 32,
                 format!("{} px", draft.icon.radius),
             );
-            builder.subheading("预览");
+            main.subheading("预览");
             let sample_rect = RECT {
-                left: builder.form_left,
-                top: builder.y + builder.px(26),
-                right: builder.form_right,
-                bottom: builder.y + builder.px(92),
+                left: main.form_left,
+                top: main.y + main.px(26),
+                right: main.form_right,
+                bottom: main.y + main.px(92),
             };
             let rect = RECT {
-                left: builder.form_left,
-                top: builder.y,
-                right: builder.form_right,
-                bottom: builder.y + builder.px(96),
+                left: main.form_left,
+                top: main.y,
+                right: main.form_right,
+                bottom: main.y + main.px(96),
             };
-            builder.widgets.push(Widget {
+            main.widgets.push(Widget {
                 rect,
                 control: sample_rect,
                 label: "前 6 个启用的引擎".to_string(),
                 kind: WidgetKind::IconSamples,
             });
-            builder.y += builder.px(98);
-            builder.subheading("图标来源");
+            main.y += main.px(98);
+            main.subheading("图标来源");
             let source_index = WebIconSource::ALL
                 .iter()
                 .position(|source| *source == draft.icon.source())
                 .unwrap_or(0);
-            builder.segment_row(
+            main.segment_row(
                 "获取来源",
                 SegmentId::IconSource,
                 &ICON_SOURCE_LABELS,
                 source_index,
             );
-            builder.note(draft.icon.source().hint());
-            builder.buttons_row(&[(Target::Button(ButtonId::FillMissingIcons), "补全缺失图标")]);
-            builder.note("在引擎编辑页点击“自动获取”可单独抓取当前引擎的图标。");
+            main.note(draft.icon.source().hint());
+            main.buttons_row(&[(Target::Button(ButtonId::FillMissingIcons), "补全缺失图标")]);
+            main.note("在引擎编辑页点击“自动获取”可单独抓取当前引擎的图标。");
         }
         3 => {
-            builder.subheading("唤出");
+            main.subheading("唤出");
             let hotkey_label = if state.capturing {
                 "请按组合键…".to_string()
             } else {
                 draft.hotkey.label()
             };
-            builder.button_row(
+            main.button_row(
                 "唤出快捷键",
                 Target::Button(ButtonId::CaptureHotkey),
                 &hotkey_label,
             );
-            builder.note("点击按钮后按下新的组合键，Esc 取消捕获；需要包含 Ctrl 或 Alt。");
-            builder.toggle_row(
+            main.note("点击按钮后按下新的组合键，Esc 取消捕获；需要包含 Ctrl 或 Alt。");
+            main.toggle_row(
                 "唤出时自动复制选中文本",
                 Target::Toggle(ToggleId::AutoCopy),
                 draft.auto_copy_selection,
             );
-            builder.note("开启后会向前台窗口发送一次 Ctrl+C 并带入选中文本，在终端或游戏中可关闭。");
+            main.note("开启后会向前台窗口发送一次 Ctrl+C 并带入选中文本，在终端或游戏中可关闭。");
         }
         _ => {
-            builder.subheading("存储位置");
-            builder.note(&format!("配置文件：{}", state.search_file_text));
-            builder.note(&format!("资源目录：{}", state.assets_dir_text));
-            builder.note("配置改动在点击“保存设置”后写入，自动保留最近 3 份备份。");
-            builder.buttons_row(&[(Target::Button(ButtonId::OpenDataDir), "打开数据目录")]);
-            builder.subheading("重置");
-            builder.note("恢复默认会重置壁纸、引擎、图标与快捷键，保存设置后生效。");
-            builder.buttons_row(&[(Target::Button(ButtonId::ResetAll), "恢复默认设置")]);
+            main.subheading("存储位置");
+            main.note(&format!("配置文件：{}", state.search_file_text));
+            main.note(&format!("资源目录：{}", state.assets_dir_text));
+            main.note("配置改动在点击“保存设置”后写入，自动保留最近 3 份备份。");
+            main.buttons_row(&[(Target::Button(ButtonId::OpenDataDir), "打开数据目录")]);
+            main.subheading("重置");
+            main.note("恢复默认会重置壁纸、引擎、图标与快捷键，保存设置后生效。");
+            main.buttons_row(&[(Target::Button(ButtonId::ResetAll), "恢复默认设置")]);
         }
     }
-    let content_height = builder.y - (layout.form.top - state.scroll + layout.px(8));
-    let view_height = (layout.form.bottom - layout.form.top).max(1);
-    let max_scroll = (content_height - view_height).max(0);
+    let max_scroll = main.max_scroll();
+    let mut widgets = main.widgets;
+    let mut hits = main.hits;
+    let mut fields = main.fields;
+    if let Some(editor) = side {
+        widgets.extend(editor.widgets);
+        hits.extend(editor.hits);
+        fields.extend(editor.fields);
+    }
     PageModel {
-        widgets: builder.widgets,
-        hits: builder.hits,
-        fields: builder.fields,
+        widgets,
+        hits,
+        fields,
         max_scroll,
     }
 }
@@ -819,6 +869,8 @@ mod tests {
             assert!(layout.nav.iter().all(|rect| rect.left >= 0 && rect.right <= width));
             assert!(layout.nav.windows(2).all(|pair| pair[0].bottom <= pair[1].top));
             assert!(layout.form.right < layout.stage.left);
+            assert!(layout.content.left <= layout.form.left && layout.form.right < layout.engine_editor.left);
+            assert!(layout.engine_editor.right <= width && layout.engine_editor.bottom < layout.footer_top);
             assert!(layout.stage.right <= width && layout.stage.bottom < layout.spec.top);
             assert!(layout.spec.bottom < layout.footer_top);
             assert!(layout.cancel.right <= layout.save.left && layout.save.right <= width);
@@ -844,14 +896,14 @@ mod tests {
                 let model = build_page(&state, &layout);
                 assert!(!model.widgets.is_empty(), "page {page} renders widgets");
                 for (target, rect) in &model.hits {
-                    assert!(rect.left >= layout.form.left && rect.right <= layout.form.right, "{target:?} inside form horizontally");
-                    assert!(rect.top >= layout.form.top && rect.bottom <= layout.form.bottom, "{target:?} clipped to form vertically");
+                    assert!(rect.left >= layout.content.left && rect.right <= layout.content.right, "{target:?} inside body horizontally");
+                    assert!(rect.top >= layout.content.top && rect.bottom <= layout.content.bottom, "{target:?} clipped to body vertically");
                     assert!(rect.right > rect.left && rect.bottom > rect.top);
                 }
                 for (_, rect, visible) in &model.fields {
                     if *visible {
-                        assert!(rect.left >= layout.form.left && rect.right <= layout.form.right);
-                        assert!(rect.top >= layout.form.top && rect.bottom <= layout.form.bottom);
+                        assert!(rect.left >= layout.content.left && rect.right <= layout.content.right);
+                        assert!(rect.top >= layout.content.top && rect.bottom <= layout.content.bottom);
                     }
                 }
                 assert!(model.max_scroll >= 0);
@@ -866,25 +918,22 @@ mod tests {
         let first = build_page(&state, &layout);
         let row_count = state.draft.engines.len();
         assert!(first.hits.iter().any(|(target, _)| *target == Target::EngineRow(0)));
-        // The editor sits below the default 24-engine list, so it becomes
-        // reachable once the form is scrolled to the bottom.
+        // The list overflows and scrolls independently; the editor column on
+        // the right is always visible without scrolling.
         assert!(first.max_scroll > 0, "24 engines overflow the viewport ({row_count})");
+        assert!(first.hits.iter().any(|(target, _)| *target == Target::Button(ButtonId::FetchIcon)));
+        for field in [FieldId::EngineName, FieldId::EngineUrl, FieldId::EngineFilters] {
+            assert!(first
+                .fields
+                .iter()
+                .any(|(id, rect, visible)| *id == field && *visible && rect.left >= layout.engine_editor.left));
+        }
         state.scroll = first.max_scroll;
         let model = build_page(&state, &layout);
         assert!(model
             .hits
             .iter()
             .any(|(target, _)| *target == Target::Button(ButtonId::NewEngine)));
-        assert!(model
-            .hits
-            .iter()
-            .any(|(target, _)| *target == Target::Button(ButtonId::FetchIcon)));
-        for field in [FieldId::EngineName, FieldId::EngineUrl, FieldId::EngineFilters] {
-            assert!(model
-                .fields
-                .iter()
-                .any(|(id, _, visible)| *id == field && *visible));
-        }
     }
 
     #[test]

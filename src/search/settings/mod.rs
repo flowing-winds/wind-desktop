@@ -273,10 +273,26 @@ unsafe fn paint_window(hwnd: HWND, module: *mut SearchModule) {
     let height = (client.bottom - client.top).max(1);
     if !module.is_null() {
         if let Some(state) = (*module).settings_state.as_mut() {
+            // The DC is cheap to create; the full-size bitmap is not. Keep one
+            // bitmap across paints and only recreate it when the client size
+            // actually changes (WM_SIZE / DPI change).
+            if state.buffer_bitmap.is_null()
+                || state.buffer_w != width
+                || state.buffer_h != height
+            {
+                if !state.buffer_bitmap.is_null() {
+                    DeleteObject(state.buffer_bitmap);
+                    state.buffer_bitmap = null_mut();
+                }
+                state.buffer_bitmap = CreateCompatibleBitmap(hdc, width, height);
+                state.buffer_w = width;
+                state.buffer_h = height;
+            }
             let memory_dc = CreateCompatibleDC(hdc);
-            let bitmap = CreateCompatibleBitmap(hdc, width, height);
-            if !memory_dc.is_null() && !bitmap.is_null() {
-                let previous = SelectObject(memory_dc, bitmap);
+            if !memory_dc.is_null() && !state.buffer_bitmap.is_null() {
+                // Select our bitmap in, then restore the DC's default bitmap
+                // before deleting the DC so the cached one stays deselected.
+                let previous = SelectObject(memory_dc, state.buffer_bitmap);
                 let mut graphics: *mut GpGraphics = null_mut();
                 if GdipCreateFromHDC(memory_dc, &mut graphics) == 0 && !graphics.is_null() {
                     GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
@@ -289,7 +305,8 @@ unsafe fn paint_window(hwnd: HWND, module: *mut SearchModule) {
                 }
                 BitBlt(hdc, 0, 0, width, height, memory_dc, 0, 0, SRCCOPY);
                 SelectObject(memory_dc, previous);
-                DeleteObject(bitmap);
+            }
+            if !memory_dc.is_null() {
                 DeleteDC(memory_dc);
             }
         }

@@ -88,6 +88,13 @@ impl Drop for Thumb {
     }
 }
 
+/// Cached wallpaper canvas for the preview stage. Rebuilding it decodes the
+/// wallpaper from disk on every paint, so keep it until an input changes.
+pub struct PreviewCache {
+    pub key: String,
+    pub pixels: Vec<u8>,
+}
+
 pub struct SettingsState {
     pub hwnd: HWND,
     pub draft: SearchSettings,
@@ -127,6 +134,12 @@ pub struct SettingsState {
     /// freed when both Arc owners go away instead of leaking in the queue.
     pub fetch_queue: Arc<Mutex<VecDeque<FetchResult>>>,
     pub icons: EngineIcons,
+    /// Reused double-buffer bitmap. Recreating a full-size bitmap on every
+    /// WM_PAINT was a major cost of hover/scroll repaints.
+    pub buffer_bitmap: *mut c_void,
+    pub buffer_w: i32,
+    pub buffer_h: i32,
+    pub preview_cache: Option<PreviewCache>,
 }
 
 impl SettingsState {
@@ -176,6 +189,10 @@ impl SettingsState {
             fetch_busy: None,
             fetch_queue: Arc::new(Mutex::new(VecDeque::new())),
             icons: EngineIcons::default(),
+            buffer_bitmap: null_mut(),
+            buffer_w: 0,
+            buffer_h: 0,
+            preview_cache: None,
         }
     }
 
@@ -210,6 +227,10 @@ impl Drop for SettingsState {
             if !self.edit_font.is_null() {
                 windows_sys::Win32::Graphics::Gdi::DeleteObject(self.edit_font);
                 self.edit_font = null_mut();
+            }
+            if !self.buffer_bitmap.is_null() {
+                windows_sys::Win32::Graphics::Gdi::DeleteObject(self.buffer_bitmap);
+                self.buffer_bitmap = null_mut();
             }
         }
     }
