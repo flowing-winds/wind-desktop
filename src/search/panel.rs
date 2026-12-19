@@ -3,10 +3,25 @@ use windows_sys::Win32::Foundation::RECT;
 use crate::search::engine::{self, FilterTail};
 use crate::search::model::{SearchEngine, SearchSettings};
 
-pub const SHADOW_PAD_LOGICAL: i32 = 22;
-
 pub fn px(scale: f32, value: i32) -> i32 {
     (value as f32 * scale).round() as i32
+}
+
+/// Whether the panel paints a drop shadow. Blur zero or an opaque-zero shadow
+/// is treated the same as switching it off, including the window margin.
+pub fn shadow_enabled(settings: &SearchSettings) -> bool {
+    settings.panel.shadow && settings.panel.shadow_opacity > 0 && settings.panel.shadow_blur > 0
+}
+
+/// Window margin (in physical pixels) needed to paint the whole shadow.
+/// Without a shadow the layered window matches the panel content exactly.
+pub fn shadow_padding(scale: f32, settings: &SearchSettings) -> i32 {
+    if !shadow_enabled(settings) {
+        return 0;
+    }
+    let blur = (settings.panel.shadow_blur.max(1) as f32 * scale).max(1.0);
+    let offset = px(scale, settings.panel.shadow_y.max(0));
+    (blur * 2.6 + offset as f32).ceil().max(1.0) as i32
 }
 
 pub fn point_in_rect(x: i32, y: i32, rect: RECT) -> bool {
@@ -304,7 +319,9 @@ pub fn layout_at(
 }
 
 /// Resolves the panel content size in physical pixels (without the shadow
-/// margin) for the monitor work area and DPI.
+/// margin) for the monitor work area and DPI. A fixed width/height is already
+/// expressed in physical pixels: applying DPI scaling here would turn the
+/// configured 1080×607 panel into 1350×759 at 125% scaling.
 pub fn content_size(
     settings: &SearchSettings,
     wallpaper: Option<(u32, u32)>,
@@ -316,8 +333,8 @@ pub fn content_size(
     let work_h = (work.bottom - work.top).max(1) as f32;
     let (base_w, base_h) = if settings.panel.size_mode == "fixed" {
         (
-            px(scale, settings.panel.width).max(1) as f32,
-            px(scale, settings.panel.height).max(1) as f32,
+            settings.panel.width.max(1) as f32,
+            settings.panel.height.max(1) as f32,
         )
     } else if let Some((w, h)) = wallpaper {
         (w.max(1) as f32, h.max(1) as f32)
@@ -517,6 +534,30 @@ mod tests {
         fixed.panel.height = 500;
         let (w, h, scale) = content_size(&fixed, Some((1096, 728)), work, 144);
         assert_eq!(scale, 1.5);
-        assert_eq!((w, h), (1200, 750));
+        assert_eq!((w, h), (800, 500), "fixed size is in physical pixels");
+
+        fixed.panel.width = 1080;
+        fixed.panel.height = 607;
+        let (w, h, _) = content_size(&fixed, None, work, 120);
+        assert_eq!((w, h), (1080, 607), "125% DPI must not enlarge the panel");
+    }
+
+    #[test]
+    fn shadow_padding_follows_configuration() {
+        let mut settings = SearchSettings::default();
+        let pad = shadow_padding(1.0, &settings);
+        assert!(pad >= 22, "default shadow needs room to fade, saw {pad}");
+
+        settings.panel.shadow = false;
+        assert_eq!(shadow_padding(1.5, &settings), 0);
+        settings.panel.shadow = true;
+        settings.panel.shadow_opacity = 0;
+        assert_eq!(shadow_padding(1.0, &settings), 0);
+        settings.panel.shadow_opacity = 50;
+        settings.panel.shadow_blur = 0;
+        assert_eq!(shadow_padding(1.0, &settings), 0);
+        settings.panel.shadow_blur = 4;
+        settings.panel.shadow_y = 0;
+        assert_eq!(shadow_padding(2.0, &settings), 21);
     }
 }

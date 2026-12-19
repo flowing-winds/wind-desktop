@@ -37,7 +37,7 @@ wind_desktop_rs/src/
 │   ├── clipboard.rs           # 唤出时抓取前台选中文本（SendInput Ctrl+C + 剪贴板序列号轮询）
 │   ├── panel.rs               # 面板状态机（纯逻辑，可单测）：过滤、网格导航、多选、滚动、命中矩形
 │   ├── window.rs              # 面板窗口：注册类、分层窗口、输入 EDIT 覆盖层、显示/隐藏/焦点
-│   ├── render.rs              # 面板 GDI+ 绘制：圆角壁纸/阴影/压暗、输入条、引擎网格、图标圆角、滚动条
+│   ├── render.rs              # 面板 GDI+ 绘制：圆角壁纸/阴影/压暗、输入条、引擎网格、图标圆角（不绘制滚动条）
 │   ├── icons.rs               # 引擎图标加载与缓存、首字母占位块、后台抓取
 │   └── settings/              # 搜索面板设置窗口（托盘进入）
 │       ├── mod.rs             # SettingsWindow：独立顶层窗口类、消息处理、子 EDIT 控件
@@ -126,7 +126,7 @@ impl SearchModule {
 
 - `hotkey.modifiers` 沿用 `models::HotkeySettings` 的位定义：`1=Alt`、`2=Ctrl`、`4=Shift`。默认 `Ctrl + \`` = `modifiers 2`、`key 0xC0`（`VK_OEM_3`）。
 - `SearchHotkey::valid`：`modifiers & !7 == 0` 且必须含 Ctrl 或 Alt；`key` 允许 `0-9`、`A-Z`、`F1–F11` 以及 `` ` ``(0xC0)、`-`(0xBD)、`=`(0xBB)、`[`(0xDB)、`]`(0xDD)、`;`(0xBA)、`'`(0xDE)、`,`(0xBC)、`.`(0xBE)、`/`(0xBF)。**不放宽**启动器 `HotkeySettings::valid`，搜索热键用独立类型。`label()` 把 0xC0 显示为 `` ` ``。
-- `panel.sizeMode`：`wallpaper`（默认，面板尺寸跟随壁纸原始宽高比，按工作区等比收缩）或 `fixed`（使用 `width × height` 逻辑像素 × DPI 缩放）。`cornerRadius` 0–48，`dim` 0–80，`width` 480–1600，`height` 320–1200。
+- `panel.sizeMode`：`wallpaper`（默认，面板尺寸跟随壁纸原始宽高比，按工作区等比收缩）或 `fixed`（使用 `width × height` **实际像素**，不再按 DPI 放大）。`cornerRadius` 0–48，`dim` 0–80，`width` 480–1600，`height` 320–1200。`shadow` 控制柔和阴影开关，`shadowOpacity` 0–100，`shadowBlur` 0–32 px，`shadowY` 0–40 px；关闭阴影时分层窗口尺寸等于面板内容尺寸。
 - `wallpaper.fit`：`cover`（默认，等比铺满裁切）/ `contain`（等比完整显示）/ `stretch`（拉伸铺满）。
 - `icon.size` 24–64 px，`icon.radius` 0–32 px，`icon.source` 为 `faviconsPage | twentyIcons | google`（对应 `WebIconSource`，给该枚举补 `key()` / `from_key()`）。
 - `engines[].filters` 保留旧版空格分隔字符串语义（名称 + filters 一起做小写子串匹配）；`id` 首次生成后不变，用于选中态与图标归属，改名不丢图标；`enabled=false` 的引擎在设置里可见、面板里隐藏；上限 64 个。
@@ -391,7 +391,7 @@ impl SearchModule {
 
 | 页面 | 内容 |
 | --- | --- |
-| 壁纸 | 当前壁纸文件名 + 「更换」（文件框选图 → 立即 `import_search_wallpaper` 复制进资源目录并写入草稿）+「清除」；壁纸库缩略图网格（`search_wallpapers_dir` 中全部图片，点击切换；当前项强调描边）；适应方式分段 `填充/适应/拉伸`；面板圆角滑块 0–48 px；压暗滑块 0–80%；面板尺寸分段 `跟随壁纸/固定`，固定时显示宽高输入（480–1600 × 320–1200） |
+| 壁纸 | 当前壁纸文件名 + 「更换」（文件框选图 → 立即 `import_search_wallpaper` 复制进资源目录并写入草稿）+「清除」；壁纸库缩略图网格（`search_wallpapers_dir` 中全部图片，点击切换；当前项强调描边）；适应方式分段 `填充/适应/拉伸`；面板圆角滑块 0–48 px；压暗滑块 0–80%；面板阴影开关 + 浓度/模糊/下移滑块；面板尺寸分段 `跟随壁纸/固定`，固定时显示宽高输入（480–1600 × 320–1200，实际像素） |
 | 搜索引擎 | 左侧/上方引擎列表（图标 + 名称 + 别名 + 启用开关；选中高亮；「上移」「下移」调整顺序；「添加搜索引擎」；「恢复默认引擎」；「导入旧版配置…」）；选中项的编辑区：名称、搜索 URL、别名（空格分隔）、图标预览块 + 「自动获取图标」「选择文件」「清除」；删除按钮（带确认）。新建引擎先入草稿并选中，保存时统一校验 |
 | 图标 | 图标大小滑块 24–64 px；图标圆角滑块 0–32 px；一行示例块（用前 6 个启用引擎的真实图标/占位块实时预览大小与圆角）；图标获取来源分段 `Favicons.page / Twenty Icons / Google`，下方显示对应 `WebIconSource::hint()` 说明；「补全缺失图标」按钮（对启用且无图标的引擎排队抓取） |
 | 快捷键 | 唤出快捷键捕获按钮（点击后显示「请按组合键…」，捕获下一个合法组合，`Esc` 取消捕获，单独修饰键忽略；非法组合就地提示）；「唤出时自动复制选中文本」开关与说明（会向前台窗口发送一次 Ctrl+C，终端/游戏中可关闭）；当前生效值等宽显示 |
@@ -563,3 +563,11 @@ impl SearchModule {
 - 导航改为三级路由：`设置 / 分区（桌面设置、搜索面板设置）/ 页面`；搜索页面内容与交互保持不变，桌面页面按同一卡片视觉风格新增。
 - 托盘菜单移除单独的「搜索面板设置…」，统一为「设置…」；启动器右侧边栏设置已删除，侧栏设置按钮打开统一设置窗口。
 - 设置窗口标题栏新增最小化/最大化/还原按钮，保存时同时校验并保存 `settings.json` 与 `search.json`。
+
+## 19. 搜索面板细节修复（2026-12-19 晚）
+
+- **去掉右侧滚动条**：`render::paint_panel` 删除右侧 8 px 细滚动条的自绘代码；滚轮与 `↑/↓` 仍可滚动引擎列表，只是不再显示滚动条。
+- **阴影可配置**：`PanelSettings` 新增 `shadow`（开关）、`shadowOpacity`（0–100%）、`shadowBlur`（0–32 px）、`shadowY`（0–40 px），默认 36% / 9 px / 6 px 保持原视觉效果；`panel::shadow_enabled/shadow_padding` 统一决定分层窗口外边距，`render::build_window_background` 按配置生成阴影；关闭阴影或浓度为 0 时外边距为 0。设置中心「搜索面板设置 → 壁纸与外观」新增开关与三个滑块，开关关闭时滑块隐藏，页面恢复默认同步重置。
+- **固定尺寸按实际像素**：`panel::content_size` 在 `fixed` 模式不再乘 `px(scale, …)`；125% 缩放下配置 1080×607 现在得到 1080×607 的内容区域（原为 1350×759），仅在超出工作区时等比缩小；设置提示文案同步更正。
+- **字体与居中**：面板绘制与原生 EDIT 统一使用微软雅黑（`render::PANEL_FONT_FACE = "Microsoft YaHei"`）；引擎名称的绘制矩形改为与图标相同的垂直区间，文字中心与图标中心严格重合。
+- **验证**：新增/更新 4 组单测（阴影开关与外边距、阴影像素透明度、固定尺寸不随 DPI 放大、阴影控件出现条件）；本机无 Rust 工具链，按项目约定推送后由 GitHub Actions 验证。

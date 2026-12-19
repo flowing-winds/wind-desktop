@@ -160,6 +160,14 @@ pub struct PanelSettings {
     pub height: i32,
     pub corner_radius: i32,
     pub dim: i32,
+    /// Soft drop shadow painted around the rounded panel.
+    pub shadow: bool,
+    /// Shadow strength in percent (0 keeps the panel shadowless).
+    pub shadow_opacity: i32,
+    /// Blur radius in logical pixels.
+    pub shadow_blur: i32,
+    /// Vertical drop in logical pixels.
+    pub shadow_y: i32,
     #[serde(flatten)]
     pub extra: ExtraFields,
 }
@@ -172,6 +180,10 @@ impl Default for PanelSettings {
             height: 728,
             corner_radius: 10,
             dim: 0,
+            shadow: true,
+            shadow_opacity: 36,
+            shadow_blur: 9,
+            shadow_y: 6,
             extra: ExtraFields::new(),
         }
     }
@@ -186,6 +198,9 @@ impl PanelSettings {
         self.height = self.height.clamp(320, 1200);
         self.corner_radius = self.corner_radius.clamp(0, 48);
         self.dim = self.dim.clamp(0, 80);
+        self.shadow_opacity = self.shadow_opacity.clamp(0, 100);
+        self.shadow_blur = self.shadow_blur.clamp(0, 32);
+        self.shadow_y = self.shadow_y.clamp(0, 40);
     }
 }
 
@@ -456,7 +471,7 @@ mod tests {
     fn normalize_clamps_values_and_preserves_unknown_fields() {
         let json = r##"{
             "futureField": 42,
-            "panel": { "sizeMode": "weird", "width": 10, "height": 99999, "cornerRadius": 200, "dim": -5, "future": true },
+            "panel": { "sizeMode": "weird", "width": 10, "height": 99999, "cornerRadius": 200, "dim": -5, "shadow": true, "shadowOpacity": 500, "shadowBlur": -9, "shadowY": 99, "future": true },
             "wallpaper": { "image": "  search\\wallpapers\\a.jpg ", "fit": "zoom" },
             "icon": { "size": 5, "radius": 99, "source": "nope" },
             "hotkey": { "modifiers": 0, "key": 0 },
@@ -474,6 +489,10 @@ mod tests {
         assert_eq!(settings.panel.height, 1200);
         assert_eq!(settings.panel.corner_radius, 48);
         assert_eq!(settings.panel.dim, 0);
+        assert!(settings.panel.shadow);
+        assert_eq!(settings.panel.shadow_opacity, 100);
+        assert_eq!(settings.panel.shadow_blur, 0);
+        assert_eq!(settings.panel.shadow_y, 40);
         assert_eq!(settings.wallpaper.image.as_deref(), Some("search/wallpapers/a.jpg"));
         assert_eq!(settings.wallpaper.fit, "cover");
         assert_eq!(settings.icon.size, 24);

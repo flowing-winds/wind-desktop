@@ -226,6 +226,7 @@ pub enum ToggleId {
     ClockShow,
     ClockShadow,
     ShowNames,
+    PanelShadow,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -240,6 +241,9 @@ pub enum SegmentId {
 pub enum SliderId {
     CornerRadius,
     Dim,
+    PanelShadowOpacity,
+    PanelShadowBlur,
+    PanelShadowY,
     IconSize,
     IconRadius,
     SidebarWidth,
@@ -1238,6 +1242,42 @@ fn build_wallpaper(state: &SettingsState, layout: &Layout) -> PageModel {
         80,
         format!("{}%", draft.panel.dim),
     );
+    b.between_row(
+        "面板阴影",
+        "关闭后窗口尺寸与面板内容完全一致。",
+        BetweenControl::Toggle {
+            target: Target::Toggle(ToggleId::PanelShadow),
+            on: draft.panel.shadow,
+        },
+        44,
+        54,
+    );
+    if draft.panel.shadow {
+        b.slider_row(
+            "阴影浓度",
+            Target::Slider(SliderId::PanelShadowOpacity),
+            draft.panel.shadow_opacity,
+            0,
+            100,
+            format!("{}%", draft.panel.shadow_opacity),
+        );
+        b.slider_row(
+            "阴影模糊",
+            Target::Slider(SliderId::PanelShadowBlur),
+            draft.panel.shadow_blur,
+            0,
+            32,
+            format!("{} px", draft.panel.shadow_blur),
+        );
+        b.slider_row(
+            "阴影下移",
+            Target::Slider(SliderId::PanelShadowY),
+            draft.panel.shadow_y,
+            0,
+            40,
+            format!("{} px", draft.panel.shadow_y),
+        );
+    }
     b.card_end(card);
 
     let card = b.card_begin(Some(Glyph::Scan), "面板尺寸");
@@ -1245,7 +1285,7 @@ fn build_wallpaper(state: &SettingsState, layout: &Layout) -> PageModel {
     b.segment_row("尺寸模式", SegmentId::SizeMode, &SIZE_MODE_OPTIONS, size_index, 196);
     if draft.panel.size_mode == "fixed" {
         b.dimension_fields();
-        b.hint("单位为逻辑像素，保存后按系统缩放生效。");
+        b.hint("单位为实际像素；按此尺寸显示，超出屏幕时自动等比缩小。");
     }
     b.card_end(card);
 
@@ -2322,6 +2362,43 @@ mod tests {
         let model = build_page(&state, &layout);
         assert!(model.fields.iter().any(|(id, _, _)| *id == FieldId::PanelWidth));
         assert!(model.fields.iter().any(|(id, _, _)| *id == FieldId::PanelHeight));
+    }
+
+    #[test]
+    fn shadow_controls_appear_only_when_the_shadow_is_enabled() {
+        let scale = 1.0;
+        let (mut state, layout) = state(0, scale, WINDOW_LOGICAL_W, WINDOW_LOGICAL_H);
+        // Widgets are kept even when they scroll out of the viewport.
+        let has_slider = |page: &PageModel, id: SliderId| {
+            page.widgets.iter().any(|widget| {
+                matches!(
+                    &widget.kind,
+                    WidgetKind::Slider { target: Target::Slider(slider), .. } if *slider == id
+                )
+            })
+        };
+        let has_toggle = |page: &PageModel| {
+            page.widgets.iter().any(|widget| {
+                matches!(
+                    &widget.kind,
+                    WidgetKind::Between {
+                        control: BetweenControl::Toggle {
+                            target: Target::Toggle(ToggleId::PanelShadow),
+                            ..
+                        },
+                        ..
+                    }
+                )
+            })
+        };
+        let page = build_page(&state, &layout);
+        assert!(has_toggle(&page));
+        for id in [SliderId::PanelShadowOpacity, SliderId::PanelShadowBlur, SliderId::PanelShadowY] {
+            assert!(has_slider(&page, id));
+        }
+        state.draft.panel.shadow = false;
+        let page = build_page(&state, &layout);
+        assert!(!has_slider(&page, SliderId::PanelShadowBlur));
     }
 
     #[test]

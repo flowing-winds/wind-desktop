@@ -276,7 +276,7 @@ pub fn show_panel(module: &mut SearchModule) {
     let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
     let dims = module.wallpaper_dimensions();
     let (content_w, content_h, scale) = panel::content_size(&module.settings, dims, work, dpi);
-    let pad = panel::px(scale, panel::SHADOW_PAD_LOGICAL);
+    let pad = panel::shadow_padding(scale, &module.settings);
     let win_w = content_w + pad * 2;
     let win_h = content_h + pad * 2;
     let left = work.left + ((work.right - work.left) - win_w) / 2;
@@ -390,7 +390,7 @@ fn update_edit_style(module: &mut SearchModule, scale: f32) {
     let font_px = panel::px(scale, 27).max(12);
     if panel.edit_font_px != font_px || panel.edit_font.is_null() {
         unsafe {
-            let face = ui::wide("Microsoft YaHei");
+            let face = ui::wide(render::PANEL_FONT_FACE);
             let font = CreateFontW(
                 -font_px, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr(),
             );
@@ -895,7 +895,7 @@ fn on_dpi_changed(module: &mut SearchModule) {
     let work = work_rect_of_window(hwnd);
     let dims = module.wallpaper_dimensions();
     let (content_w, content_h, scale) = panel::content_size(&module.settings, dims, work, dpi);
-    let pad = panel::px(scale, panel::SHADOW_PAD_LOGICAL);
+    let pad = panel::shadow_padding(scale, &module.settings);
     module.panel.content_w = content_w;
     module.panel.content_h = content_h;
     module.panel.scale = scale;
@@ -1064,12 +1064,35 @@ pub fn apply_saved_settings(module: &mut SearchModule) {
     if !module.panel.visible {
         return;
     }
-    let scale = module.panel.scale;
-    update_edit_style(module, scale);
+    // Size and shadow may have changed in the settings window: recompute the
+    // layered window's geometry before rebuilding its background.
+    let hwnd = module.panel_hwnd;
+    let dpi = module.panel.dpi.max(96);
+    let work = work_rect_of_window(hwnd);
+    let dims = module.wallpaper_dimensions();
+    let (content_w, content_h, scale) = panel::content_size(&module.settings, dims, work, dpi);
+    let pad = panel::shadow_padding(scale, &module.settings);
     {
         let SearchModule { settings, panel, .. } = module;
+        panel.content_w = content_w;
+        panel.content_h = content_h;
+        panel.scale = scale;
+        panel.pad = pad;
+        panel.edit_rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
         panel.state.reset(&settings.engines);
     }
+    update_edit_style(module, scale);
     rebuild_panel_background(module);
+    let win_w = content_w + pad * 2;
+    let win_h = content_h + pad * 2;
+    let mut rect: RECT = unsafe { zeroed() };
+    unsafe {
+        GetWindowRect(hwnd, &mut rect);
+    }
+    let left = rect.left + ((rect.right - rect.left) - win_w) / 2;
+    let top = rect.top + ((rect.bottom - rect.top) - win_h) / 2;
+    unsafe {
+        SetWindowPos(hwnd, HWND_TOPMOST, left, top, win_w, win_h, SWP_NOACTIVATE);
+    }
     repaint_panel(module);
 }

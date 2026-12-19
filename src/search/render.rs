@@ -12,11 +12,13 @@ use windows_sys::Win32::Graphics::GdiPlus::{
 
 use crate::search::icons::{apply_rounded_mask, EngineIcons};
 use crate::search::model::{SearchEngine, SearchSettings};
-use crate::search::panel::{px, PanelLayout};
+use crate::search::panel::{px, shadow_enabled, PanelLayout};
 use crate::ui;
 
 const PIXEL_FORMAT_PARGB: i32 = 0x000E_200B;
 pub const PLACEHOLDER_TEXT: &str = "搜索，或输入 @ 选择引擎…";
+/// 微软雅黑, used by both the painted rows and the native EDIT overlay.
+pub const PANEL_FONT_FACE: &str = "Microsoft YaHei";
 
 /// Colours used by the search panel and its native EDIT overlay. The legacy
 /// PyQt window drew black text straight over the wallpaper, so both themes
@@ -38,7 +40,7 @@ pub fn colorref(color: u32) -> u32 {
 }
 
 pub fn face_ui() -> Vec<u16> {
-    ui::wide("Microsoft YaHei")
+    ui::wide(PANEL_FONT_FACE)
 }
 
 pub struct PanelPaintData<'a> {
@@ -256,34 +258,24 @@ pub fn paint_panel(graphics: *mut GpGraphics, layout: &PanelLayout, data: &mut P
             let text_left = icon_left + layout.icon_px + px(scale, 10);
             let text_right = rect.right - px(scale, 50);
             if text_right > text_left + px(scale, 16) {
+                // Centre the label on the icon's own vertical band rather than
+                // the whole row, so the two share the same horizontal axis.
                 draw_text(
                     graphics, &face, px(scale, 20), false, &engine.name,
-                    RECT { left: text_left, top: rect.top, right: text_right, bottom: rect.bottom },
+                    RECT {
+                        left: text_left,
+                        top: icon_rect.top,
+                        right: text_right,
+                        bottom: icon_rect.bottom,
+                    },
                     palette.fg, StringAlignmentNear, StringAlignmentCenter, true,
                 );
             }
         }
     }
     unsafe { GdipRestoreGraphics(graphics, saved); }
-
-    // Thin scrollbar on the right edge.
-    let max_scroll = layout.max_scroll(data.visible.len());
-    if max_scroll > 0 {
-        let track_top = layout.grid.top;
-        let track_height = (layout.grid.bottom - layout.grid.top).max(1);
-        let content_height = track_height + max_scroll;
-        let thumb_height = ((track_height * track_height) / content_height)
-            .max(px(scale, 30))
-            .min(track_height);
-        let progress = (data.scroll.clamp(0, max_scroll) as f32) / (max_scroll as f32);
-        let thumb_top = track_top + ((track_height - thumb_height) as f32 * progress).round() as i32;
-        let x_right = layout.grid.right - px(scale, 2);
-        let x_left = x_right - px(scale, 8);
-        ui::fill_round_rect(
-            graphics, x_left, thumb_top, x_right, thumb_top + thumb_height, px(scale, 4),
-            0x4000_0000,
-        );
-    }
+    // No scrollbar is drawn: the panel keeps mouse-wheel / arrow-key scrolling
+    // but the engine rows stay free of any right-edge overlay.
 }
 
 /// Fills the canvas with the built-in diagonal gradient. Done in software so
@@ -456,9 +448,10 @@ pub fn build_window_background(
         .min(half_w)
         .min(half_h)
         .max(0.0);
-    let shadow_y = px(scale, 6) as f32;
-    let sigma = 9.0 * scale;
-    let spread = sigma * 2.6;
+    let shadow_on = shadow_enabled(settings);
+    let shadow_y = px(scale, settings.panel.shadow_y.max(0)) as f32;
+    let spread = ((settings.panel.shadow_blur.max(1) as f32 * scale).max(1.0) * 2.6).max(1.0);
+    let shadow_opacity = settings.panel.shadow_opacity.clamp(0, 100) as f32 / 100.0;
     let center_y = half_h + shadow_y;
 
     for y in 0..window_h {
@@ -472,7 +465,11 @@ pub fn build_window_background(
             let distance = (outside + inside - radius).max(0.0);
             let t = (distance / spread).clamp(0.0, 1.0);
             let falloff = (1.0 - t) * (1.0 - t);
-            let shadow_alpha = (0.36 * falloff * 255.0).round().clamp(0.0, 255.0) as u32;
+            let shadow_alpha = if shadow_on {
+                (shadow_opacity * falloff * 255.0).round().clamp(0.0, 255.0) as u32
+            } else {
+                0
+            };
             let out_index = ((y * window_w + x) * 4) as usize;
             let cx = x - pad;
             let cy = y - pad;
@@ -594,6 +591,39 @@ mod tests {
         let far_shadow = alpha(pad + width / 2, pad + height + pad - 2);
         assert!(near_shadow > 0 && near_shadow < 255, "near shadow alpha {near_shadow}");
         assert!(far_shadow < near_shadow, "shadow fades with distance");
+        stop_gdiplus(token);
+    }
+
+    #[test]
+    fn window_background_shadow_is_configurable() {
+        let token = start_gdiplus();
+        let mut settings = SearchSettings::default();
+        settings.wallpaper.image = None;
+        settings.panel.dim = 0;
+        let assets = std::env::temp_dir();
+        let (width, height, pad) = (400, 280, 30);
+        let alpha_at = |settings: &SearchSettings| {
+            let pixels = build_window_background(width, height, pad, 1.0, settings, &assets, false);
+            let x = pad + width / 2;
+            let y = pad + height + 6;
+            pixels[((y * (width + pad * 2) + x) * 4 + 3) as usize]
+        };
+        let normal = alpha_at(&settings);
+        assert!(normal > 0, "default shadow must be visible");
+
+        settings.panel.shadow = false;
+        assert_eq!(alpha_at(&settings), 0, "disabled shadow leaves no pixels");
+
+        settings.panel.shadow = true;
+        settings.panel.shadow_opacity = 10;
+        let faint = alpha_at(&settings);
+        assert!(faint > 0 && faint < normal, "opacity changes shadow strength");
+
+        settings.panel.shadow_opacity = 36;
+        settings.panel.shadow_y = 0;
+        settings.panel.shadow_blur = 4;
+        let tight = alpha_at(&settings);
+        assert!(tight < normal, "smaller blur shortens the shadow");
         stop_gdiplus(token);
     }
 

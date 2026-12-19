@@ -100,6 +100,15 @@ fn apply_slider(state: &mut SettingsState, id: SliderId, track: RECT, x: i32) {
         SliderId::Dim => {
             state.draft.panel.dim = (fraction * 80.0).round() as i32;
         }
+        SliderId::PanelShadowOpacity => {
+            state.draft.panel.shadow_opacity = (fraction * 100.0).round() as i32;
+        }
+        SliderId::PanelShadowBlur => {
+            state.draft.panel.shadow_blur = (fraction * 32.0).round() as i32;
+        }
+        SliderId::PanelShadowY => {
+            state.draft.panel.shadow_y = (fraction * 40.0).round() as i32;
+        }
         SliderId::IconSize => {
             state.draft.icon.size = 24 + (fraction * 40.0).round() as i32;
         }
@@ -416,6 +425,10 @@ fn apply_target(app: *mut AppState, target: Target, click_x: i32, click_y: i32) 
                     }
                     layout::ToggleId::ShowNames => {
                         state.desktop.theme.icon.show_name = !state.desktop.theme.icon.show_name;
+                    }
+                    layout::ToggleId::PanelShadow => {
+                        state.draft.panel.shadow = !state.draft.panel.shadow;
+                        layout_changed = true;
                     }
                 }
             }
@@ -1165,6 +1178,11 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
                             state.draft.wallpaper.fit = "cover".to_string();
                             state.draft.panel.corner_radius = 10;
                             state.draft.panel.dim = 0;
+                            let defaults = crate::search::model::PanelSettings::default();
+                            state.draft.panel.shadow = defaults.shadow;
+                            state.draft.panel.shadow_opacity = defaults.shadow_opacity;
+                            state.draft.panel.shadow_blur = defaults.shadow_blur;
+                            state.draft.panel.shadow_y = defaults.shadow_y;
                             state.draft.panel.size_mode = "wallpaper".to_string();
                             state.draft.panel.width = 1096;
                             state.draft.panel.height = 728;
