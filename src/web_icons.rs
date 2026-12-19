@@ -38,6 +38,23 @@ impl WebIconSource {
         }
     }
 
+    /// Stable key stored in `search.json` (`icon.source`).
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::FaviconsPage => "faviconsPage",
+            Self::TwentyIcons => "twentyIcons",
+            Self::Google => "google",
+        }
+    }
+
+    pub fn from_key(value: &str) -> Option<Self> {
+        match value.trim() {
+            "faviconsPage" => Some(Self::FaviconsPage),
+            "twentyIcons" => Some(Self::TwentyIcons),
+            "google" => Some(Self::Google),
+            _ => None,
+        }
+    }
 }
 
 #[link(name = "urlmon")]
@@ -63,6 +80,19 @@ pub fn fetch_website_icon(
     raw_url: &str,
     source: WebIconSource,
 ) -> Result<FetchedWebsiteIcon, String> {
+    fetch_website_icon_into(paths, &paths.icons_dir, "icons", raw_url, source)
+}
+
+/// Same fetch pipeline as [`fetch_website_icon`], but stores the downloaded
+/// file in `dest_dir` and reports the reference as `{relative_prefix}/{file}`.
+/// The search panel uses this to keep engine icons under `assets/search/icons`.
+pub fn fetch_website_icon_into(
+    _paths: &StoragePaths,
+    dest_dir: &Path,
+    relative_prefix: &str,
+    raw_url: &str,
+    source: WebIconSource,
+) -> Result<FetchedWebsiteIcon, String> {
     let url = normalize_site_url(raw_url)?;
     let host = url_host(&url).ok_or_else(|| "无法识别网站域名".to_string())?;
     let favicons_url = format!("{FAVICONS_PAGE_API}{host}");
@@ -81,9 +111,11 @@ pub fn fetch_website_icon(
         }
     };
 
+    fs::create_dir_all(dest_dir)
+        .map_err(|error| format!("创建图标目录失败: {error}"))?;
     let mut last_error = "未找到可用的网站图标".to_string();
     for candidate in candidates.into_iter().filter(|value| !value.is_empty()) {
-        match download_icon(paths, &candidate) {
+        match download_icon(dest_dir, relative_prefix, &candidate) {
             Ok(relative_path) => {
                 return Ok(FetchedWebsiteIcon {
                     relative_path,
@@ -116,9 +148,13 @@ pub fn normalize_site_url(raw_url: &str) -> Result<String, String> {
     Ok(normalized)
 }
 
-fn download_icon(paths: &StoragePaths, url: &str) -> Result<String, String> {
+fn download_icon(
+    dest_dir: &Path,
+    relative_prefix: &str,
+    url: &str,
+) -> Result<String, String> {
     let marker = unique_suffix();
-    let temp = paths.icons_dir.join(format!("web-{marker}.tmp"));
+    let temp = dest_dir.join(format!("web-{marker}.tmp"));
     download_file(url, &temp)?;
     let metadata = fs::metadata(&temp).map_err(|error| format!("读取图标文件失败: {error}"))?;
     if metadata.len() == 0 {
@@ -137,16 +173,16 @@ fn download_icon(paths: &StoragePaths, url: &str) -> Result<String, String> {
 
     if suffix == ".svg" {
         let final_name = format!("web-{marker}.png");
-        let destination = paths.icons_dir.join(&final_name);
+        let destination = dest_dir.join(&final_name);
         render_svg(&bytes, &destination)?;
         let _ = fs::remove_file(&temp);
-        return Ok(format!("icons/{final_name}"));
+        return Ok(format!("{relative_prefix}/{final_name}"));
     }
 
     let final_name = format!("web-{marker}{suffix}");
-    let destination = paths.icons_dir.join(&final_name);
+    let destination = dest_dir.join(&final_name);
     fs::rename(&temp, &destination).map_err(|error| format!("保存网站图标失败: {error}"))?;
-    Ok(format!("icons/{final_name}"))
+    Ok(format!("{relative_prefix}/{final_name}"))
 }
 
 fn render_svg(bytes: &[u8], destination: &Path) -> Result<(), String> {
@@ -273,6 +309,14 @@ mod tests {
     #[test]
     fn percent_encodes_query_values() {
         assert_eq!(percent_encode("https://example.com/a b"), "https%3A%2F%2Fexample.com%2Fa%20b");
+    }
+
+    #[test]
+    fn icon_source_keys_round_trip() {
+        for source in WebIconSource::ALL {
+            assert_eq!(WebIconSource::from_key(source.key()), Some(source));
+        }
+        assert_eq!(WebIconSource::from_key("unknown"), None);
     }
 
     #[test]

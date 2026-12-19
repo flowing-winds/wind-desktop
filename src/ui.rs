@@ -46,7 +46,7 @@ mod settings_panel;
 mod group_transition;
 mod icon_layer;
 mod name_labels;
-mod bitmap;
+pub(crate) mod bitmap;
 mod search;
 pub use settings_panel::SettingsAction;
 pub use search::{SearchAction, SearchLayout};
@@ -3178,7 +3178,7 @@ fn cover_source(source_w: u32, source_h: u32, target_w: i32, target_h: i32) -> (
         source_height as i32,
     )
 }
-fn fill_gradient(graphics: *mut GpGraphics, rect: RECT, color1: u32, color2: u32, mode: i32) {
+pub(crate) fn fill_gradient(graphics: *mut GpGraphics, rect: RECT, color1: u32, color2: u32, mode: i32) {
     let mut brush = null_mut();
     let gp_rect = GpRect { X: rect.left, Y: rect.top, Width: rect.right-rect.left, Height: rect.bottom-rect.top };
     if unsafe { GdipCreateLineBrushFromRectI(&gp_rect, color1, color2, mode, WrapModeClamp, &mut brush) } != 0 || brush.is_null() { return; }
@@ -3198,7 +3198,7 @@ fn fill_gradient_path(graphics: *mut GpGraphics, path: *mut GpPath, rect: RECT, 
     }
 }
 
-fn fill_rect(graphics: *mut GpGraphics, left: i32, top: i32, right: i32, bottom: i32, color: u32) {
+pub(crate) fn fill_rect(graphics: *mut GpGraphics, left: i32, top: i32, right: i32, bottom: i32, color: u32) {
     unsafe {
         let brush = solid_brush(color);
         if brush.is_null() { return; }
@@ -3243,7 +3243,7 @@ fn draw_shell_icon_opacity(graphics: *mut GpGraphics, icon: ShellIcon, tile: REC
     }
 }
 
-fn fill_round_rect(graphics: *mut GpGraphics, left: i32, top: i32, right: i32, bottom: i32, radius: i32, color: u32) {
+pub(crate) fn fill_round_rect(graphics: *mut GpGraphics, left: i32, top: i32, right: i32, bottom: i32, radius: i32, color: u32) {
     unsafe {
         let path = rounded_rect_path(left, top, right, bottom, radius);
         if path.is_null() { return; }
@@ -3256,7 +3256,7 @@ fn fill_round_rect(graphics: *mut GpGraphics, left: i32, top: i32, right: i32, b
     }
 }
 
-fn stroke_round_rect(graphics: *mut GpGraphics, left: i32, top: i32, right: i32, bottom: i32, radius: i32, color: u32, width: f32) {
+pub(crate) fn stroke_round_rect(graphics: *mut GpGraphics, left: i32, top: i32, right: i32, bottom: i32, radius: i32, color: u32, width: f32) {
     unsafe {
         let path = rounded_rect_path(left, top, right, bottom, radius);
         if path.is_null() { return; }
@@ -3269,7 +3269,7 @@ fn stroke_round_rect(graphics: *mut GpGraphics, left: i32, top: i32, right: i32,
     }
 }
 
-fn draw_line(graphics: *mut GpGraphics, x1: i32, y1: i32, x2: i32, y2: i32, color: u32, width: f32) {
+pub(crate) fn draw_line(graphics: *mut GpGraphics, x1: i32, y1: i32, x2: i32, y2: i32, color: u32, width: f32) {
     unsafe {
         let mut pen: *mut GpPen = null_mut();
         if GdipCreatePen1(color, width, UnitPixel, &mut pen) != 0 || pen.is_null() { return; }
@@ -3308,7 +3308,7 @@ fn solid_brush(color: u32) -> *mut GpSolidFill {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_text_cached(graphics: *mut GpGraphics, face_wide: &[u16], size: i32, bold: bool, text: &str,
+pub(crate) fn draw_text_cached(graphics: *mut GpGraphics, face_wide: &[u16], size: i32, bold: bool, text: &str,
     rect: RectF, color: u32, align: i32, line_align: i32, ellipsis: bool) {
     unsafe {
         draw_text_face(graphics, face_wide, size, bold, text, rect, color, align, line_align, ellipsis);
@@ -3324,7 +3324,7 @@ thread_local! {
 
 /// GDI text is clipped by hand because GDI+ clip state is not guaranteed to
 /// reach the device context. Nested regions intersect with the outer one.
-fn push_text_clip(clip: RECT) -> Option<RECT> {
+pub(crate) fn push_text_clip(clip: RECT) -> Option<RECT> {
     let saved = TEXT_CLIP.with(|cell| cell.get());
     let next = match saved {
         Some(current) => intersect_rect(current, clip)
@@ -3335,7 +3335,7 @@ fn push_text_clip(clip: RECT) -> Option<RECT> {
     saved
 }
 
-fn pop_text_clip(saved: Option<RECT>) {
+pub(crate) fn pop_text_clip(saved: Option<RECT>) {
     TEXT_CLIP.with(|cell| cell.set(saved));
 }
 
@@ -3402,7 +3402,7 @@ unsafe fn draw_text_face(graphics: *mut GpGraphics, face_wide: &[u16], size: i32
 /// GDI+ fallback for translucent text and for text drawn inside a world
 /// transform, where native GDI output cannot follow.
 #[allow(clippy::too_many_arguments)]
-unsafe fn draw_text_plus(graphics: *mut GpGraphics, face_wide: &[u16], size: i32, bold: bool, text: &str,
+pub(crate) unsafe fn draw_text_plus(graphics: *mut GpGraphics, face_wide: &[u16], size: i32, bold: bool, text: &str,
     rect: RectF, color: u32, align: i32, line_align: i32, ellipsis: bool) {
     GdipSetTextRenderingHint(graphics, TextRenderingHintAntiAliasGridFit);
     let mut family: *mut GpFontFamily = null_mut();
@@ -3682,7 +3682,7 @@ fn hsl_to_argb(hue: f32, saturation: f32, lightness: f32) -> u32 {
     argb(((r+m)*255.0).round() as u8, ((g+m)*255.0).round() as u8, ((b+m)*255.0).round() as u8, 255)
 }
 
-fn argb(red: u8, green: u8, blue: u8, alpha: u8) -> u32 {
+pub(crate) fn argb(red: u8, green: u8, blue: u8, alpha: u8) -> u32 {
     (alpha as u32) << 24 | (red as u32) << 16 | (green as u32) << 8 | blue as u32
 }
 
@@ -3697,7 +3697,7 @@ fn scale_px(value: i32, dpi: u32) -> i32 {
     (value as f64 * dpi as f64 / 96.0).round() as i32
 }
 
-fn wide(value: &str) -> Vec<u16> { value.encode_utf16().chain(std::iter::once(0)).collect() }
+pub(crate) fn wide(value: &str) -> Vec<u16> { value.encode_utf16().chain(std::iter::once(0)).collect() }
 
 fn next_selection(placements: &[Placement], from: GridPosition, direction: SelectionMove) -> Option<usize> {
     let distance = |column: u32| (column as i64 - from.column as i64).abs();

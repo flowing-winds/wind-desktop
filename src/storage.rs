@@ -39,6 +39,10 @@ pub struct StoragePaths {
     pub logs_dir: PathBuf,
     pub cache_dir: PathBuf,
     pub migration_marker: PathBuf,
+    pub search_file: PathBuf,
+    pub search_assets_dir: PathBuf,
+    pub search_wallpapers_dir: PathBuf,
+    pub search_icons_dir: PathBuf,
 }
 
 impl StoragePaths {
@@ -57,6 +61,7 @@ impl StoragePaths {
         let roaming_root = roaming_root.join("WindDesktop");
         let local_root = local_root.join("WindDesktop");
         let assets_dir = local_root.join("assets");
+        let search_assets_dir = assets_dir.join("search");
 
         Ok(Self {
             settings_file: roaming_root.join("settings.json"),
@@ -68,6 +73,10 @@ impl StoragePaths {
             logs_dir: local_root.join("logs"),
             cache_dir: local_root.join("cache"),
             migration_marker: local_root.join("migration-v1.done"),
+            search_file: roaming_root.join("search.json"),
+            search_wallpapers_dir: search_assets_dir.join("wallpapers"),
+            search_icons_dir: search_assets_dir.join("icons"),
+            search_assets_dir,
             assets_dir,
             roaming_root,
             local_root,
@@ -84,6 +93,9 @@ impl StoragePaths {
             &self.backups_dir,
             &self.logs_dir,
             &self.cache_dir,
+            &self.search_assets_dir,
+            &self.search_wallpapers_dir,
+            &self.search_icons_dir,
         ] {
             fs::create_dir_all(path).map_err(|error| {
                 format!("failed to create directory {}: {error}", path.display())
@@ -125,9 +137,9 @@ fn known_folder(id: &windows_sys::core::GUID) -> Result<PathBuf, String> {
 }
 
 #[derive(Debug)]
-struct Loaded<T> {
-    value: T,
-    from_backup: bool,
+pub(crate) struct Loaded<T> {
+    pub(crate) value: T,
+    pub(crate) from_backup: bool,
 }
 
 #[derive(Debug)]
@@ -290,11 +302,21 @@ impl AppData {
     }
 }
 
-const MAX_ICON_BYTES: u64 = 4 * 1024 * 1024;
+pub(crate) const MAX_ICON_BYTES: u64 = 4 * 1024 * 1024;
 /// Formats the icon loader can draw: SVG through resvg, the rest through GDI+.
-const ICON_EXTENSIONS: [&str; 8] = ["svg", "png", "jpg", "jpeg", "bmp", "gif", "ico", "webp"];
+pub(crate) const ICON_EXTENSIONS: [&str; 8] = ["svg", "png", "jpg", "jpeg", "bmp", "gif", "ico", "webp"];
 
 pub fn import_icon(source: &Path, paths: &StoragePaths) -> Result<String, String> {
+    import_icon_into(source, &paths.icons_dir, "icons")
+}
+
+/// Copies a validated icon into `dest_dir` and returns a reference relative to
+/// the assets directory (`{relative_prefix}/{file}`).
+pub(crate) fn import_icon_into(
+    source: &Path,
+    dest_dir: &Path,
+    relative_prefix: &str,
+) -> Result<String, String> {
     if !source.is_file() {
         return Err("请选择有效的图标文件".to_string());
     }
@@ -319,10 +341,12 @@ pub fn import_icon(source: &Path, paths: &StoragePaths) -> Result<String, String
         // Reject broken SVG now instead of silently falling back to a system icon later.
         crate::svg_icons::validate_file(source)?;
     }
+    fs::create_dir_all(dest_dir)
+        .map_err(|error| format!("创建图标目录失败 {}: {error}", dest_dir.display()))?;
     let file_name = source
         .file_name()
         .ok_or_else(|| "图标文件缺少文件名".to_string())?;
-    let destination = unique_destination(&paths.icons_dir, file_name);
+    let destination = unique_destination(dest_dir, file_name);
     fs::copy(source, &destination).map_err(|error| {
         format!(
             "复制图标到资源目录失败 {}: {error}",
@@ -333,13 +357,13 @@ pub fn import_icon(source: &Path, paths: &StoragePaths) -> Result<String, String
         .file_name()
         .and_then(|value| value.to_str())
         .ok_or_else(|| "图标文件名不是有效 Unicode".to_string())?;
-    Ok(format!("icons/{stored_name}"))
+    Ok(format!("{relative_prefix}/{stored_name}"))
 }
 
-const MAX_BACKGROUND_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_BACKGROUND_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_SETTINGS_EXPORT_BYTES: u64 = 128 * 1024 * 1024;
 
-fn background_extension(path: &Path) -> Result<String, String> {
+pub(crate) fn background_extension(path: &Path) -> Result<String, String> {
     let extension = path.extension().and_then(|v| v.to_str()).unwrap_or("").to_ascii_lowercase();
     if !matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "bmp" | "webp") {
         return Err("背景图片支持 PNG、JPG、BMP 和 WebP。".into());
@@ -558,7 +582,7 @@ fn migrate_asset_reference(
     Ok(format!("{relative_prefix}/{migrated_name}"))
 }
 
-fn unique_destination(directory: &Path, file_name: &std::ffi::OsStr) -> PathBuf {
+pub(crate) fn unique_destination(directory: &Path, file_name: &std::ffi::OsStr) -> PathBuf {
     let direct = directory.join(file_name);
     if !direct.exists() {
         return direct;
@@ -585,7 +609,7 @@ fn unique_destination(directory: &Path, file_name: &std::ffi::OsStr) -> PathBuf 
     directory.join(format!("{stem}-{}", std::process::id()))
 }
 
-fn load_json_with_backups<T: DeserializeOwned>(
+pub(crate) fn load_json_with_backups<T: DeserializeOwned>(
     path: &Path,
     backups_dir: &Path,
     prefix: &str,
@@ -612,7 +636,11 @@ fn load_json_with_backups<T: DeserializeOwned>(
                     }));
                 }
             }
-            let label = if prefix == "settings" { "设置文件" } else { "数据文件" };
+            let label = match prefix {
+                "settings" => "设置文件",
+                "search" => "搜索面板配置",
+                _ => "数据文件",
+            };
             let message = format!(
                 "{label}已损坏或无法读取，且没有可用备份：{}\n{primary_error}\n请修复该文件，或将其移走后重新启动。",
                 path.display()
@@ -630,7 +658,7 @@ fn read_json_file<T: DeserializeOwned>(path: &Path) -> Result<T, String> {
         .map_err(|error| format!("无法解析 {}：{error}", path.display()))
 }
 
-fn write_json_atomic<T: Serialize>(
+pub(crate) fn write_json_atomic<T: Serialize>(
     target: &Path,
     backups_dir: &Path,
     prefix: &str,

@@ -7,6 +7,7 @@ mod categories;
 mod logging;
 mod models;
 mod motion;
+mod search;
 mod shell_icons;
 mod storage;
 mod svg_icons;
@@ -184,6 +185,7 @@ const ID_TRAY_TOGGLE: usize = 1001;
 const ID_TRAY_EXIT: usize = 1002;
 const ID_SETTINGS: usize = 1003;
 const ID_TRAY_RESTART: usize = 1004;
+const ID_TRAY_SEARCH_SETTINGS: usize = 1005;
 // Passed to the replacement process started from the tray menu. The new
 // instance waits for this process to exit before claiming the single-instance
 // mutex, so the hand-off never falls back to waking the dying instance.
@@ -273,6 +275,7 @@ struct AppState {
     dialog_controls: Option<AddDialogControls>,
     category_controls: Option<CategoryDialogControls>,
     search_controls: Option<SearchControls>,
+    search: Box<search::SearchModule>,
 }
 
 struct BackBuffer {
@@ -771,7 +774,7 @@ unsafe fn sync_pointer_hover(hwnd: HWND) {
 /// Activate the window before doing synchronous painting. A global hotkey is
 /// delivered to this window, so try the documented foreground API first; only
 /// attach input queues as a fallback if Windows rejects that request.
-unsafe fn bring_to_foreground(hwnd: HWND) {
+pub(crate) unsafe fn bring_to_foreground(hwnd: HWND) {
     // Do this on every show. Immediately after SW_HIDE, Windows can briefly
     // report the hidden launcher as the foreground window; a conditional call
     // would then skip activation on every other wake-up.
@@ -949,6 +952,7 @@ unsafe fn show_tray_menu(state: *mut AppState) {
 
     AppendMenuW(menu, MF_STRING, ID_TRAY_TOGGLE, toggle_label.as_ptr());
     AppendMenuW(menu, MF_STRING, ID_SETTINGS, wide("设置").as_ptr());
+    AppendMenuW(menu, MF_STRING, ID_TRAY_SEARCH_SETTINGS, wide("搜索面板设置…").as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     AppendMenuW(menu, MF_STRING, ID_TRAY_RESTART, wide("重启").as_ptr());
     AppendMenuW(menu, MF_STRING, ID_TRAY_EXIT, exit_label.as_ptr());
@@ -969,6 +973,7 @@ unsafe fn show_tray_menu(state: *mut AppState) {
     match command as usize {
         ID_TRAY_TOGGLE => toggle_window(hwnd),
         ID_SETTINGS => open_settings_window(state),
+        ID_TRAY_SEARCH_SETTINGS => (*state).search.open_settings(),
         ID_TRAY_RESTART => request_restart(state),
         ID_TRAY_EXIT => {
             DestroyWindow(hwnd);
@@ -1710,7 +1715,7 @@ unsafe fn apply_dialog_path(state: *mut AppState, path: &str) {
     invalidate_window((*state).hwnd);
 }
 
-unsafe fn pick_file(hwnd: HWND, title: &str, filter: &str) -> Option<String> {
+pub(crate) unsafe fn pick_file(hwnd: HWND, title: &str, filter: &str) -> Option<String> {
     let mut file_buffer = vec![0u16; 32768];
     let mut filter_buffer: Vec<u16> = filter.encode_utf16().collect();
     filter_buffer.push(0);
@@ -2049,6 +2054,7 @@ unsafe fn save_settings_window(state: *mut AppState) {
         (*state).hotkey_registered = true;
     }
     (*state).ui.apply_theme(&(*state).app_data.settings.theme);
+    (*state).search.sync_theme((*state).app_data.settings.theme.mode == "dark");
     logging::info("settings", "settings saved");
     close_settings_window(state);
 }
@@ -2853,6 +2859,7 @@ unsafe extern "system" fn window_proc(
                     UnregisterHotKey(hwnd, (*state).hotkey_id);
                     (*state).hotkey_registered = false;
                 }
+                (*state).search.shutdown();
             }
             PostQuitMessage(0);
             logging::info("app", "shutting down");
@@ -3014,6 +3021,7 @@ fn run() -> Result<(), String> {
         );
 
         let launcher_ui = ui::LauncherUi::new(&app_data, GetDpiForWindow(hwnd).max(96));
+        let search = search::SearchModule::new(&app_data.paths, app_data.settings.theme.mode == "dark");
 
         let taskbar_message_name = wide(TASKBAR_CREATED_MESSAGE);
         let mut state = AppState {
@@ -3033,6 +3041,7 @@ fn run() -> Result<(), String> {
             dialog_controls: None,
             category_controls: None,
             search_controls: None,
+            search,
         };
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, &mut state as *mut AppState as isize);
         DragAcceptFiles(hwnd, 1);

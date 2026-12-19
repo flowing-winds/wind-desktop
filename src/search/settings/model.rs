@@ -1,0 +1,208 @@
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::path::PathBuf;
+use std::ptr::null_mut;
+
+use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Graphics::GdiPlus::{GdipDisposeImage, GpImage};
+
+use crate::search::icons::EngineIcons;
+use crate::search::model::{SearchEngine, SearchSettings};
+use crate::search::settings::layout::Target;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum FieldId {
+    EngineName,
+    EngineUrl,
+    EngineFilters,
+    PanelWidth,
+    PanelHeight,
+}
+
+impl FieldId {
+    pub const ALL: [FieldId; 5] = [
+        FieldId::EngineName,
+        FieldId::EngineUrl,
+        FieldId::EngineFilters,
+        FieldId::PanelWidth,
+        FieldId::PanelHeight,
+    ];
+
+    pub fn index(self) -> usize {
+        match self {
+            FieldId::EngineName => 0,
+            FieldId::EngineUrl => 1,
+            FieldId::EngineFilters => 2,
+            FieldId::PanelWidth => 3,
+            FieldId::PanelHeight => 4,
+        }
+    }
+
+    pub fn control_id(self) -> usize {
+        3201 + self.index()
+    }
+
+    pub fn from_control_id(id: usize) -> Option<Self> {
+        if (3201..=3205).contains(&id) {
+            Some(Self::ALL[id - 3201])
+        } else {
+            None
+        }
+    }
+
+    pub fn placeholder(self) -> &'static str {
+        match self {
+            FieldId::EngineName => "例如 Google",
+            FieldId::EngineUrl => "https://example.com/search?q=%s",
+            FieldId::EngineFilters => "例如 gg 搜索",
+            FieldId::PanelWidth => "480 – 1600",
+            FieldId::PanelHeight => "320 – 1200",
+        }
+    }
+}
+
+pub struct Thumb {
+    image: *mut GpImage,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl Thumb {
+    pub fn new(image: *mut GpImage, width: i32, height: i32) -> Self {
+        Self { image, width, height }
+    }
+
+    pub fn image(&self) -> *mut GpImage {
+        self.image
+    }
+}
+
+impl Drop for Thumb {
+    fn drop(&mut self) {
+        if !self.image.is_null() {
+            unsafe { GdipDisposeImage(self.image) };
+            self.image = null_mut();
+        }
+    }
+}
+
+pub struct SettingsState {
+    pub hwnd: HWND,
+    pub draft: SearchSettings,
+    pub page: usize,
+    pub scroll: i32,
+    pub hover: Option<Target>,
+    pub focus: Option<Target>,
+    /// Active slider drag: target plus the track rectangle in client coordinates.
+    pub drag: Option<(Target, windows_sys::Win32::Foundation::RECT)>,
+    pub selected_engine: Option<usize>,
+    pub capturing: bool,
+    pub message: String,
+    pub message_error: bool,
+    pub syncing: bool,
+    pub edits_dirty: bool,
+    pub dark: bool,
+    pub scale: f32,
+    pub client_w: i32,
+    pub client_h: i32,
+    pub edits: [HWND; 5],
+    pub edit_font: *mut c_void,
+    pub edit_font_px: i32,
+    pub edit_brush: *mut c_void,
+    pub edit_bg: u32,
+    pub edit_fg: u32,
+    pub thumbs: HashMap<String, Thumb>,
+    pub wallpapers: Vec<String>,
+    pub wallpaper_dims: Option<(u32, u32)>,
+    pub assets_dir: PathBuf,
+    pub search_file_text: String,
+    pub assets_dir_text: String,
+    pub fetch_generation: u64,
+    pub fetch_busy: Option<String>,
+    pub icons: EngineIcons,
+}
+
+impl SettingsState {
+    pub fn new(
+        hwnd: HWND,
+        draft: SearchSettings,
+        dark: bool,
+        scale: f32,
+        client_w: i32,
+        client_h: i32,
+        assets_dir: PathBuf,
+        search_file_text: String,
+        assets_dir_text: String,
+    ) -> Self {
+        let selected_engine = (!draft.engines.is_empty()).then_some(0);
+        Self {
+            hwnd,
+            draft,
+            page: 0,
+            scroll: 0,
+            hover: None,
+            focus: None,
+            drag: None,
+            selected_engine,
+            capturing: false,
+            message: String::new(),
+            message_error: false,
+            syncing: false,
+            edits_dirty: true,
+            dark,
+            scale,
+            client_w,
+            client_h,
+            edits: [null_mut(); 5],
+            edit_font: null_mut(),
+            edit_font_px: 0,
+            edit_brush: null_mut(),
+            edit_bg: 0,
+            edit_fg: 0,
+            thumbs: HashMap::new(),
+            wallpapers: Vec::new(),
+            wallpaper_dims: None,
+            assets_dir,
+            search_file_text,
+            assets_dir_text,
+            fetch_generation: 0,
+            fetch_busy: None,
+            icons: EngineIcons::default(),
+        }
+    }
+
+    pub fn set_message(&mut self, text: impl Into<String>, error: bool) {
+        self.message = text.into();
+        self.message_error = error;
+    }
+
+    pub fn clear_message(&mut self) {
+        self.message.clear();
+        self.message_error = false;
+    }
+
+    pub fn selected_engine(&self) -> Option<&SearchEngine> {
+        self.selected_engine
+            .and_then(|index| self.draft.engines.get(index))
+    }
+
+    pub fn selected_engine_mut(&mut self) -> Option<&mut SearchEngine> {
+        self.selected_engine
+            .and_then(|index| self.draft.engines.get_mut(index))
+    }
+}
+
+impl Drop for SettingsState {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.edit_brush.is_null() {
+                windows_sys::Win32::Graphics::Gdi::DeleteObject(self.edit_brush);
+                self.edit_brush = null_mut();
+            }
+            if !self.edit_font.is_null() {
+                windows_sys::Win32::Graphics::Gdi::DeleteObject(self.edit_font);
+                self.edit_font = null_mut();
+            }
+        }
+    }
+}

@@ -9,17 +9,17 @@ use windows_sys::Win32::Graphics::GdiPlus::{GdipGetDC, GdipReleaseDC, GpGraphics
 
 /// Top-down BGRA storage shared with GDI+ only while capturing a page. Native
 /// AlphaBlend can then composite sparse areas without GDI+ color matrices.
-pub(super) struct Bitmap {
-    pub(super) hdc: HDC,
+pub(crate) struct Bitmap {
+    pub(crate) hdc: HDC,
     bitmap: HGDIOBJ,
     previous: HGDIOBJ,
-    pub(super) width: i32,
-    pub(super) height: i32,
-    pub(super) bits: *mut u8,
+    pub(crate) width: i32,
+    pub(crate) height: i32,
+    pub(crate) bits: *mut u8,
 }
 
 impl Bitmap {
-    pub(super) fn new(width: i32, height: i32) -> Option<Self> {
+    pub(crate) fn new(width: i32, height: i32) -> Option<Self> {
         if width <= 0 || height <= 0 { return None; }
         let bytes = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
         width.checked_mul(4)?;
@@ -56,13 +56,13 @@ impl Drop for Bitmap {
     }
 }
 
-pub(super) struct GraphicsDc {
+pub(crate) struct GraphicsDc {
     graphics: *mut GpGraphics,
-    pub(super) hdc: HDC,
+    pub(crate) hdc: HDC,
 }
 
 impl GraphicsDc {
-    pub(super) fn new(graphics: *mut GpGraphics) -> Option<Self> {
+    pub(crate) fn new(graphics: *mut GpGraphics) -> Option<Self> {
         let mut hdc = null_mut();
         if unsafe { GdipGetDC(graphics, &mut hdc) } != 0 || hdc.is_null() { return None; }
         Some(Self { graphics, hdc })
