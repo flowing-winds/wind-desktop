@@ -3,10 +3,11 @@ use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::GdiPlus::{
-    CombineModeIntersect, GdipCreateBitmapFromFile, GdipDisposeImage, GdipDrawImageRectI,
-    GdipDrawImageRectRectI, GdipGetImageHeight, GdipGetImageWidth, GdipRestoreGraphics,
-    GdipSaveGraphics, GdipSetClipRectI, GpBitmap, GpGraphics, GpImage, RectF,
-    StringAlignmentCenter, StringAlignmentFar, StringAlignmentNear,
+    CombineModeIntersect, GdipCreateBitmapFromFile, GdipCreateBitmapFromScan0, GdipDeletePath,
+    GdipDisposeImage, GdipDrawImageRectI, GdipDrawImageRectRectI, GdipGetImageHeight,
+    GdipGetImageWidth, GdipRestoreGraphics, GdipSaveGraphics, GdipSetClipPath, GdipSetClipRectI,
+    GpBitmap, GpGraphics, GpImage, RectF, StringAlignmentCenter, StringAlignmentFar,
+    StringAlignmentNear,
 };
 
 use crate::search::icons::EngineIcons;
@@ -16,8 +17,11 @@ use crate::settings::layout::{
     self, BetweenControl, ButtonId, ButtonStyle, Glyph, Layout, PillTone, Section, Target, Widget,
     WidgetKind, DESKTOP_NAV_LABELS, NAV_LABELS,
 };
-use crate::settings::model::{PreviewCache, SettingsState, Thumb};
+use crate::settings::model::{BrandIcon, PreviewCache, SettingsState, Thumb};
 use crate::ui;
+
+const PIXEL_FORMAT_PARGB: i32 = 0x000E_200B;
+const APP_ICON_SVG: &[u8] = include_bytes!("../../assets/app-icon.svg");
 
 struct SettingsPalette {
     paper: u32,
@@ -684,6 +688,7 @@ fn paint_engine_row(
     enabled: bool,
     rect: RECT,
     hovered: bool,
+    dragging: bool,
 ) {
     let SettingsState { draft, icons, assets_dir, .. } = state;
     let Some(engine) = draft.engines.get(index) else {
@@ -693,7 +698,13 @@ fn paint_engine_row(
     let engine_icon = engine.icon.as_deref();
     let alias = engine.alias_tokens().first().copied().unwrap_or("—").to_string();
     let radius = px(scale, 10);
-    if selected {
+    if dragging {
+        ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, radius, palette.accent_wash);
+        ui::stroke_round_rect(
+            graphics, rect.left, rect.top, rect.right, rect.bottom, radius,
+            palette.accent, (1.5 * scale).max(1.0),
+        );
+    } else if selected {
         ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, radius, palette.accent_wash);
     } else if hovered {
         ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, radius, palette.hover_bg);
@@ -1456,6 +1467,11 @@ fn paint_widget(
         WidgetKind::IconPicker { icon, busy } => {
             paint_icon_picker(graphics, state, palette, face, scale, rect, icon.as_deref(), *busy);
         }
+        WidgetKind::BackgroundPreview { reference } => {
+            paint_background_preview(
+                graphics, state, palette, face, scale, rect, reference.as_deref(),
+            );
+        }
         WidgetKind::WallpaperGrid { items } => {
             paint_wallpaper_grid(graphics, state, palette, face, scale, rect, items);
         }
@@ -1472,8 +1488,15 @@ fn paint_widget(
             paint_data_row(graphics, palette, face, scale, rect, *glyph, title, desc, pill, *divider);
         }
         WidgetKind::EngineRow { index, selected, enabled } => {
-            let is_hover = hover == Some(Target::EngineRow(*index));
-            paint_engine_row(graphics, state, palette, face, scale, *index, *selected, *enabled, rect, is_hover);
+            let dragging = state
+                .engine_drag
+                .as_ref()
+                .is_some_and(|drag| drag.active && drag.index == *index);
+            let is_hover = hover == Some(Target::EngineRow(*index)) && !dragging;
+            paint_engine_row(
+                graphics, state, palette, face, scale, *index, *selected, *enabled, rect,
+                is_hover, dragging,
+            );
         }
         WidgetKind::EditorHeader { icon, name, enabled } => {
             paint_editor_header(
@@ -1511,22 +1534,150 @@ fn paint_widget(
     }
 }
 
-fn paint_sidebar(graphics: *mut GpGraphics, state: &SettingsState, palette: &SettingsPalette, face: &[u16], layout: &Layout) {
+fn ensure_brand_icon(state: &mut SettingsState) {
+    if state.brand_icon.is_some() {
+        return;
+    }
+    // Render the same vector source as the tray/exe icon once, at high
+    // resolution, then let GDI+ downscale it to the brand tile size.
+    let Ok(bitmap) = crate::svg_icons::render_bitmap(APP_ICON_SVG, 192) else {
+        return;
+    };
+    let mut image: *mut GpBitmap = null_mut();
+    let stride = (bitmap.width * 4) as i32;
+    if unsafe {
+        GdipCreateBitmapFromScan0(
+            bitmap.width as i32,
+            bitmap.height as i32,
+            stride,
+            PIXEL_FORMAT_PARGB,
+            bitmap.pixels.as_ptr(),
+            &mut image,
+        )
+    } != 0
+        || image.is_null()
+    {
+        return;
+    }
+    state.brand_icon = Some(BrandIcon::new(image as *mut GpImage, bitmap.pixels));
+}
+
+fn paint_background_preview(
+    graphics: *mut GpGraphics,
+    state: &mut SettingsState,
+    palette: &SettingsPalette,
+    face: &[u16],
+    scale: f32,
+    rect: RECT,
+    reference: Option<&str>,
+) {
+    let radius = px(scale, 12);
+    ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, radius, palette.stage);
+    let mut drawn = false;
+    if let Some(reference) = reference {
+        ensure_thumb(state, reference);
+        if let Some(thumb) = state.thumbs.get(reference) {
+            let target_w = (rect.right - rect.left).max(1);
+            let target_h = (rect.bottom - rect.top).max(1);
+            // Cover-crop the image to fill the preview without distortion.
+            let factor = (target_w as f32 / thumb.width.max(1) as f32)
+                .max(target_h as f32 / thumb.height.max(1) as f32);
+            let draw_w = ((thumb.width.max(1) as f32 * factor).round() as i32).max(target_w);
+            let draw_h = ((thumb.height.max(1) as f32 * factor).round() as i32).max(target_h);
+            let draw_x = rect.left + (target_w - draw_w) / 2;
+            let draw_y = rect.top + (target_h - draw_h) / 2;
+            let mut saved = 0u32;
+            unsafe {
+                GdipSaveGraphics(graphics, &mut saved);
+                let path = ui::rounded_rect_path(rect.left, rect.top, rect.right, rect.bottom, radius);
+                if !path.is_null() {
+                    GdipSetClipPath(graphics, path, CombineModeIntersect);
+                    GdipDrawImageRectRectI(
+                        graphics,
+                        thumb.image(),
+                        draw_x,
+                        draw_y,
+                        draw_w,
+                        draw_h,
+                        0,
+                        0,
+                        thumb.width,
+                        thumb.height,
+                        2,
+                        null(),
+                        0,
+                        null_mut(),
+                    );
+                    GdipDeletePath(path);
+                }
+                GdipRestoreGraphics(graphics, saved);
+            }
+            drawn = true;
+        }
+    }
+    if !drawn {
+        let size = px(scale, 24);
+        let cx = (rect.left + rect.right) / 2;
+        let cy = (rect.top + rect.bottom) / 2 - px(scale, 8);
+        draw_glyph(
+            graphics,
+            Glyph::Image,
+            RECT { left: cx - size / 2, top: cy - size / 2, right: cx + size / 2, bottom: cy + size / 2 },
+            palette.muted,
+            scale,
+        );
+        let message = if reference.is_some() { "背景图片无法预览" } else { "未设置背景图片" };
+        text(
+            graphics,
+            face,
+            px(scale, 11).max(9),
+            false,
+            message,
+            RECT {
+                left: rect.left + px(scale, 12),
+                top: cy + size / 2 + px(scale, 6),
+                right: rect.right - px(scale, 12),
+                bottom: cy + size / 2 + px(scale, 28),
+            },
+            palette.muted,
+            StringAlignmentCenter,
+            StringAlignmentCenter,
+            true,
+        );
+    }
+    ui::stroke_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, radius, palette.line, 1.0);
+}
+
+fn paint_sidebar(graphics: *mut GpGraphics, state: &mut SettingsState, palette: &SettingsPalette, face: &[u16], layout: &Layout) {
     let scale = layout.scale;
     ui::fill_rect(graphics, 0, 0, layout.sidebar_w, layout.client_h, palette.sidebar);
     ui::draw_line(graphics, layout.sidebar_w - 1, 0, layout.sidebar_w - 1, layout.client_h, palette.line, 1.0);
 
-    // Brand
+    // Brand: same application icon as the tray/exe, rendered from the vector source.
     let logo = layout.brand_logo;
-    ui::fill_round_rect(graphics, logo.left, logo.top, logo.right, logo.bottom, px(scale, 12), palette.accent_solid);
-    let wind = px(scale, 22);
-    let lcx = (logo.left + logo.right) / 2;
-    let lcy = (logo.top + logo.bottom) / 2;
-    draw_glyph(
-        graphics, Glyph::Wind,
-        RECT { left: lcx - wind / 2, top: lcy - wind / 2, right: lcx + wind / 2, bottom: lcy + wind / 2 },
-        0xFFFF_FFFF, scale,
-    );
+    ensure_brand_icon(state);
+    if let Some(icon) = state.brand_icon.as_ref() {
+        unsafe {
+            GdipDrawImageRectI(
+                graphics,
+                icon.image(),
+                logo.left,
+                logo.top,
+                (logo.right - logo.left).max(1),
+                (logo.bottom - logo.top).max(1),
+            );
+        }
+    } else {
+        ui::fill_round_rect(graphics, logo.left, logo.top, logo.right, logo.bottom, px(scale, 12), palette.accent_solid);
+        let wind = px(scale, 22);
+        let lcx = (logo.left + logo.right) / 2;
+        let lcy = (logo.top + logo.bottom) / 2;
+        draw_glyph(
+            graphics, Glyph::Wind,
+            RECT { left: lcx - wind / 2, top: lcy - wind / 2, right: lcx + wind / 2, bottom: lcy + wind / 2 },
+            0xFFFF_FFFF, scale,
+        );
+    }
     text(
         graphics, face, px(scale, 15), true, "Wind Desktop", layout.brand_name,
         palette.ink, StringAlignmentNear, StringAlignmentCenter, true,
@@ -1588,6 +1739,7 @@ fn paint_sidebar(graphics: *mut GpGraphics, state: &SettingsState, palette: &Set
                 (Section::Desktop, 0) => Glyph::Sliders,
                 (Section::Desktop, 1) => Glyph::Clock,
                 (Section::Desktop, 2) => Glyph::Shapes,
+                (Section::Desktop, 3) => Glyph::Keyboard,
                 (Section::Desktop, _) => Glyph::Database,
                 (Section::Search, 0) => Glyph::Image,
                 (Section::Search, 1) => Glyph::Search,
@@ -1618,32 +1770,6 @@ fn paint_sidebar(graphics: *mut GpGraphics, state: &SettingsState, palette: &Set
                 fill_circle(graphics, rect.right - px(scale, 12), cy, px(scale, 3).max(2), palette.accent);
             }
         }
-    }
-
-    // Bottom tip card
-    let tip = layout.side_tip;
-    ui::fill_round_rect(graphics, tip.left, tip.top, tip.right, tip.bottom, px(scale, 12), palette.surface);
-    ui::stroke_round_rect(graphics, tip.left, tip.top, tip.right, tip.bottom, px(scale, 12), palette.line, 1.0);
-    text(
-        graphics, face, px(scale, 10).max(8), false, "快速唤出搜索面板",
-        RECT { left: tip.left + px(scale, 12), top: tip.top + px(scale, 9), right: tip.right - px(scale, 8), bottom: tip.top + px(scale, 25) },
-        palette.secondary, StringAlignmentNear, StringAlignmentCenter, true,
-    );
-    let tokens: Vec<String> = state.draft.hotkey.label().split(" + ").map(|token| token.to_string()).collect();
-    let key_h = px(scale, 22);
-    let font = px(scale, 10).max(8);
-    let mut kx = layout.side_keys.left;
-    let key_cy = (layout.side_keys.top + layout.side_keys.bottom) / 2;
-    for token in &tokens {
-        let kw = (estimate_text_width(token, font) + px(scale, 12)).max(px(scale, 24));
-        let kbd = RECT { left: kx, top: key_cy - key_h / 2, right: kx + kw, bottom: key_cy + key_h / 2 };
-        ui::fill_round_rect(graphics, kbd.left, kbd.top, kbd.right, kbd.bottom, px(scale, 5), palette.field_bg);
-        ui::stroke_round_rect(graphics, kbd.left, kbd.top, kbd.right, kbd.bottom, px(scale, 5), palette.line, 1.0);
-        text(
-            graphics, face, font, false, token, kbd,
-            palette.secondary, StringAlignmentCenter, StringAlignmentCenter, false,
-        );
-        kx += kw + px(scale, 5);
     }
 
     // Version row

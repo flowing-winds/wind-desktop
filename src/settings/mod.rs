@@ -300,6 +300,7 @@ pub fn navigate(app: *mut AppState, route: Route) {
             state.hover = None;
             state.focus = None;
             state.capturing = None;
+            state.engine_drag = None;
             state.edits_dirty = true;
             state.clear_message();
         }

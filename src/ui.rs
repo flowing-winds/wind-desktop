@@ -3270,7 +3270,7 @@ pub(crate) fn draw_line(graphics: *mut GpGraphics, x1: i32, y1: i32, x2: i32, y2
     }
 }
 
-fn rounded_rect_path(left: i32, top: i32, right: i32, bottom: i32, radius: i32) -> *mut GpPath {
+pub(crate) fn rounded_rect_path(left: i32, top: i32, right: i32, bottom: i32, radius: i32) -> *mut GpPath {
     unsafe {
         let width = (right - left).max(1);
         let height = (bottom - top).max(1);

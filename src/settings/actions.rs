@@ -24,7 +24,7 @@ use crate::search::store;
 use crate::settings::layout::{
     self, ButtonId, Section, SliderId, Target, FIT_KEYS, SIZE_MODE_KEYS,
 };
-use crate::settings::model::{CaptureTarget, FieldId, SettingsState};
+use crate::settings::model::{CaptureTarget, EngineDrag, FieldId, SettingsState};
 use crate::settings::{close_window, FetchResult, WM_APP_ICON_FETCHED};
 use crate::storage::{self, StoragePaths};
 use crate::ui;
@@ -284,6 +284,7 @@ pub fn on_click(app: *mut AppState, x: i32, y: i32, _wparam: usize) {
         if let Some(state) = unsafe { (*app).settings_state.as_mut() } {
             state.focus = None;
             state.capturing = None;
+            state.engine_drag = None;
         }
         invalidate(app);
         return;
@@ -291,7 +292,7 @@ pub fn on_click(app: *mut AppState, x: i32, y: i32, _wparam: usize) {
     apply_target(app, target, x, y);
 }
 
-fn apply_target(app: *mut AppState, target: Target, click_x: i32, _click_y: i32) {
+fn apply_target(app: *mut AppState, target: Target, click_x: i32, click_y: i32) {
     if app.is_null() {
         return;
     }
@@ -341,7 +342,7 @@ fn apply_target(app: *mut AppState, target: Target, click_x: i32, _click_y: i32)
                 return;
             }
             ButtonId::Save => {
-                save_and_close(app);
+                save_settings(app);
                 return;
             }
             other => {
@@ -360,13 +361,16 @@ fn apply_target(app: *mut AppState, target: Target, click_x: i32, _click_y: i32)
         }
     }
     let mut layout_changed = false;
-    let mut capture_track: Option<RECT> = None;
+    let mut capture_mouse = false;
     {
         let Some(state) = (unsafe { (*app).settings_state.as_mut() }) else {
             return;
         };
         state.focus = Some(target);
         state.capturing = None;
+        if !matches!(target, Target::EngineRow(_)) {
+            state.engine_drag = None;
+        }
         if !state.hwnd.is_null() {
             unsafe { SetFocus(state.hwnd) };
         }
@@ -448,7 +452,7 @@ fn apply_target(app: *mut AppState, target: Target, click_x: i32, _click_y: i32)
                 if let Some((_, track)) = page.hits.iter().find(|(hit, _)| *hit == target) {
                     state.drag = Some((target, *track));
                     apply_slider(state, id, *track, click_x);
-                    capture_track = Some(*track);
+                    capture_mouse = true;
                 }
             }
             Target::Button(_) => {}
@@ -459,6 +463,14 @@ fn apply_target(app: *mut AppState, target: Target, click_x: i32, _click_y: i32)
                     state.edits_dirty = true;
                     state.clear_message();
                     layout_changed = true;
+                    if state.engine_search.trim().is_empty() {
+                        state.engine_drag = Some(EngineDrag {
+                            index,
+                            start_y: click_y,
+                            active: false,
+                        });
+                        capture_mouse = true;
+                    }
                 }
             }
             Target::WallpaperThumb(index) => {
@@ -476,7 +488,7 @@ fn apply_target(app: *mut AppState, target: Target, click_x: i32, _click_y: i32)
             }
         }
     }
-    if capture_track.is_some() {
+    if capture_mouse {
         let hwnd = unsafe { (*app).settings_hwnd };
         if !hwnd.is_null() {
             unsafe {
@@ -497,41 +509,83 @@ pub fn on_mouse_move(app: *mut AppState, x: i32, y: i32) {
     if app.is_null() {
         return;
     }
-    let Some(state) = (unsafe { (*app).settings_state.as_mut() }) else {
-        return;
-    };
-    if let Some((target, track)) = state.drag {
-        if let Target::Slider(id) = target {
-            apply_slider(state, id, track, x);
+    let mut reordered = false;
+    let mut drag_changed = false;
+    {
+        let Some(state) = (unsafe { (*app).settings_state.as_mut() }) else {
+            return;
+        };
+        if let Some((target, track)) = state.drag {
+            if let Target::Slider(id) = target {
+                apply_slider(state, id, track, x);
+                invalidate(app);
+            }
+            return;
+        }
+        if let Some(mut engine_drag) = state.engine_drag {
+            let threshold = crate::search::panel::px(state.scale, 4).max(2);
+            if !engine_drag.active && (y - engine_drag.start_y).abs() >= threshold {
+                engine_drag.active = true;
+                state.engine_drag = Some(engine_drag);
+                state.hover = None;
+                drag_changed = true;
+            }
+            if engine_drag.active && state.engine_search.trim().is_empty() {
+                let layout = layout::compute(state.client_w, state.client_h, state.scale);
+                let list_view = layout.engine_list_view;
+                let row_h = layout.px(50) + layout.px(2);
+                let count = state.draft.engines.len();
+                if count > 1 && row_h > 0 && engine_drag.index < count {
+                    let clamped_y = y.clamp(list_view.top, (list_view.bottom - 1).max(list_view.top));
+                    let target_index =
+                        (((clamped_y - list_view.top + state.scroll) / row_h) as usize).min(count - 1);
+                    if target_index != engine_drag.index {
+                        let engine = state.draft.engines.remove(engine_drag.index);
+                        state.draft.engines.insert(target_index, engine);
+                        state.selected_engine = Some(target_index);
+                        engine_drag.index = target_index;
+                        state.engine_drag = Some(engine_drag);
+                        state.edits_dirty = true;
+                        state.clear_message();
+                        reordered = true;
+                        drag_changed = true;
+                    }
+                }
+            }
+            if drag_changed {
+                invalidate(app);
+            }
+            if reordered {
+                sync_edits(app);
+            }
+            return;
+        }
+        let layout = layout::compute(state.client_w, state.client_h, state.scale);
+        let page = layout::build_page(state, &layout);
+        let hover = if !state.route().is_data() && rect_contains(layout.reset_button, x, y) {
+            Some(Target::Button(ButtonId::ResetPage))
+        } else if rect_contains(layout.cancel, x, y) {
+            Some(Target::Button(ButtonId::Cancel))
+        } else if rect_contains(layout.save, x, y) {
+            Some(Target::Button(ButtonId::Save))
+        } else if let Some(index) = layout
+            .nav_sections
+            .iter()
+            .position(|rect| rect_contains(*rect, x, y))
+        {
+            Some(Target::Section(Section::ALL[index]))
+        } else if let Some(index) = layout.nav.iter().position(|rect| rect_contains(*rect, x, y)) {
+            layout::nav_route(index).map(Target::Page)
+        } else {
+            page.hits
+                .iter()
+                .find(|(_, rect)| rect_contains(*rect, x, y))
+                .map(|(target, _)| *target)
+        };
+        if state.hover != hover {
+            state.hover = hover;
             invalidate(app);
         }
-        return;
-    }
-    let layout = layout::compute(state.client_w, state.client_h, state.scale);
-    let page = layout::build_page(state, &layout);
-    let hover = if !state.route().is_data() && rect_contains(layout.reset_button, x, y) {
-        Some(Target::Button(ButtonId::ResetPage))
-    } else if rect_contains(layout.cancel, x, y) {
-        Some(Target::Button(ButtonId::Cancel))
-    } else if rect_contains(layout.save, x, y) {
-        Some(Target::Button(ButtonId::Save))
-    } else if let Some(index) = layout
-        .nav_sections
-        .iter()
-        .position(|rect| rect_contains(*rect, x, y))
-    {
-        Some(Target::Section(Section::ALL[index]))
-    } else if let Some(index) = layout.nav.iter().position(|rect| rect_contains(*rect, x, y)) {
-        layout::nav_route(index).map(Target::Page)
-    } else {
-        page.hits
-            .iter()
-            .find(|(_, rect)| rect_contains(*rect, x, y))
-            .map(|(target, _)| *target)
-    };
-    if state.hover != hover {
-        state.hover = hover;
-        invalidate(app);
     }
 }
 
@@ -539,6 +593,7 @@ pub fn on_mouse_up(app: *mut AppState) {
     if !app.is_null() {
         if let Some(state) = unsafe { (*app).settings_state.as_mut() } {
             state.drag = None;
+            state.engine_drag = None;
         }
     }
     unsafe {
@@ -870,22 +925,6 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
                 }
             }
         }
-        ButtonId::MoveEngineUp | ButtonId::MoveEngineDown => {
-            if let Some(index) = state.selected_engine {
-                let target = if id == ButtonId::MoveEngineUp {
-                    index.checked_sub(1)
-                } else if index + 1 < state.draft.engines.len() {
-                    Some(index + 1)
-                } else {
-                    None
-                };
-                if let Some(target) = target {
-                    state.draft.engines.swap(index, target);
-                    state.selected_engine = Some(target);
-                    state.clear_message();
-                }
-            }
-        }
         ButtonId::ToggleEngineEnabled => {
             if let Some(engine) = state.selected_engine_mut() {
                 engine.enabled = !engine.enabled;
@@ -1100,8 +1139,6 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
                             state.desktop.theme.mode = defaults.theme.mode;
                             state.desktop.theme.background_image = None;
                             state.desktop.theme.sidebar_width = defaults.theme.sidebar_width;
-                            let extra = state.desktop.hotkey.extra.clone();
-                            state.desktop.hotkey = HotkeySettings { extra, ..defaults.hotkey };
                             let dark = state.desktop.theme.mode == "dark";
                             set_dark_mode(state, dark);
                         }
@@ -1114,6 +1151,11 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
                             let defaults = IconSettings::default();
                             let extra = state.desktop.theme.icon.extra.clone();
                             state.desktop.theme.icon = IconSettings { extra, ..defaults };
+                        }
+                        3 => {
+                            let defaults = HotkeySettings::default();
+                            let extra = state.desktop.hotkey.extra.clone();
+                            state.desktop.hotkey = HotkeySettings { extra, ..defaults };
                         }
                         _ => {}
                     },
@@ -1394,7 +1436,7 @@ fn validate(draft: &mut SearchSettings, paths: &StoragePaths) -> Result<(), Stri
     Ok(())
 }
 
-pub fn save_and_close(app_ptr: *mut AppState) {
+pub fn save_settings(app_ptr: *mut AppState) {
     if app_ptr.is_null() {
         return;
     }
@@ -1501,9 +1543,18 @@ pub fn save_and_close(app_ptr: *mut AppState) {
         }
         if let Some(state) = (*app_ptr).settings_state.as_mut() {
             state.draft = search_draft;
+            state.saved = state.draft.clone();
             state.desktop = desktop_draft;
+            state.desktop_saved = state.desktop.clone();
+            state.edits_dirty = true;
+            state.capturing = None;
+            state.clear_message();
+            state.set_message("设置已保存。", false);
         }
-        close_window(app_ptr);
+        crate::logging::info("settings", "settings saved");
+        // Keep the settings window open; the user closes it manually.
+        sync_edits(app_ptr);
+        invalidate_hwnd(hwnd);
     }
 }
 

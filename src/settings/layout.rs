@@ -7,22 +7,23 @@ use crate::search::panel::px;
 use crate::settings::model::{CaptureTarget, FieldId, SettingsState};
 use crate::web_icons::WebIconSource;
 
-pub const DESKTOP_PAGE_COUNT: usize = 4;
+pub const DESKTOP_PAGE_COUNT: usize = 5;
 pub const PAGE_COUNT: usize = 5;
 pub const SECTION_COUNT: usize = 2;
 pub const NAV_ITEM_COUNT: usize = DESKTOP_PAGE_COUNT + PAGE_COUNT;
 /// Sidebar section labels.
 pub const NAV_SECTIONS: [&str; SECTION_COUNT] = ["桌面设置", "搜索面板设置"];
 /// Desktop page labels (indexed by desktop page id).
-pub const DESKTOP_NAV_LABELS: [&str; DESKTOP_PAGE_COUNT] = ["外观", "时钟", "图标", "数据管理"];
+pub const DESKTOP_NAV_LABELS: [&str; DESKTOP_PAGE_COUNT] = ["外观", "时钟", "图标", "快捷键", "数据管理"];
 /// Search page labels (indexed by search page id).
 pub const NAV_LABELS: [&str; PAGE_COUNT] = ["壁纸与外观", "搜索引擎", "图标样式", "快捷键", "数据管理"];
-pub const DESKTOP_PAGE_TITLES: [&str; DESKTOP_PAGE_COUNT] = ["外观", "时钟", "图标", "数据管理"];
+pub const DESKTOP_PAGE_TITLES: [&str; DESKTOP_PAGE_COUNT] = ["外观", "时钟", "图标", "快捷键", "数据管理"];
 pub const PAGE_TITLES: [&str; PAGE_COUNT] = ["壁纸与外观", "搜索引擎", "图标样式", "快捷键", "数据管理"];
 pub const DESKTOP_PAGE_HINTS: [&str; DESKTOP_PAGE_COUNT] = [
-    "调整桌面启动器的主题、背景、左侧栏宽度与全局快捷键。",
+    "调整桌面启动器的主题、背景与左侧栏宽度。",
     "设置桌面时钟的显示、大小、颜色和文字阴影。",
     "调整桌面图标的大小、圆角、透明度、间距和名称样式。",
+    "设置显示或隐藏桌面启动器的全局快捷键。",
     "管理桌面设置的导入、导出、诊断与重置。",
 ];
 pub const PAGE_HINTS: [&str; PAGE_COUNT] = [
@@ -261,8 +262,6 @@ pub enum ButtonId {
     NewEngine,
     ResetEngines,
     ImportLegacy,
-    MoveEngineUp,
-    MoveEngineDown,
     ToggleEngineEnabled,
     DeleteEngine,
     FetchIcon,
@@ -315,8 +314,6 @@ pub struct Layout {
     pub nav: [RECT; NAV_ITEM_COUNT],
     pub nav_sections: [RECT; SECTION_COUNT],
     pub nav_seps: [i32; 1],
-    pub side_tip: RECT,
-    pub side_keys: RECT,
     pub version: RECT,
     pub content: RECT,
     pub breadcrumb: RECT,
@@ -413,25 +410,12 @@ pub fn compute(client_w: i32, client_h: i32, scale: f32) -> Layout {
         }
     }
 
-    // Sidebar bottom tip and version
+    // Sidebar bottom version row
     let version = RECT {
         left: nav_left + p(12),
         top: client_h - p(32),
         right: nav_right - p(4),
         bottom: client_h - p(14),
-    };
-    let tip_h = p(64);
-    let side_tip = RECT {
-        left: nav_left,
-        top: version.top - p(12) - tip_h,
-        right: nav_right,
-        bottom: version.top - p(12),
-    };
-    let side_keys = RECT {
-        left: side_tip.left + p(12),
-        top: side_tip.top + p(32),
-        right: side_tip.right - p(10),
-        bottom: side_tip.bottom - p(10),
     };
 
     // Workspace header
@@ -555,8 +539,6 @@ pub fn compute(client_w: i32, client_h: i32, scale: f32) -> Layout {
         nav,
         nav_sections,
         nav_seps,
-        side_tip,
-        side_keys,
         version,
         content,
         breadcrumb,
@@ -668,6 +650,7 @@ pub enum WidgetKind {
     Segment { segment: SegmentId, options: &'static [&'static str], selected: usize },
     Field { id: FieldId, glyph: Option<Glyph> },
     IconPicker { icon: Option<String>, busy: bool },
+    BackgroundPreview { reference: Option<String> },
     WallpaperGrid { items: Vec<WallpaperItem> },
     IconShowcase,
     KeyStage { label: String, capturing: bool },
@@ -850,6 +833,7 @@ impl Builder {
         width: i32,
     ) -> RECT {
         let header = self.card_header_rect;
+        let width = self.px(width);
         let h = self.px(28);
         let center = (header.top + header.bottom) / 2;
         let rect = RECT { left: header.right - width, top: center - h / 2, right: header.right, bottom: center + h / 2 };
@@ -865,6 +849,7 @@ impl Builder {
 
     fn header_link(&mut self, label: &str, target: Target, width: i32, glyph: Option<Glyph>) -> RECT {
         let header = self.card_header_rect;
+        let width = self.px(width);
         let h = self.px(26);
         let center = (header.top + header.bottom) / 2;
         let rect = RECT { left: header.right - width, top: center - h / 2, right: header.right, bottom: center + h / 2 };
@@ -875,6 +860,7 @@ impl Builder {
 
     fn header_pill_right(&mut self, right: i32, text: &str, tone: PillTone, width: i32) -> RECT {
         let header = self.card_header_rect;
+        let width = self.px(width);
         let h = self.px(22);
         let center = (header.top + header.bottom) / 2;
         let rect = RECT { left: right - width, top: center - h / 2, right, bottom: center + h / 2 };
@@ -995,7 +981,7 @@ impl Builder {
         let control = if label.is_empty() {
             RECT { left: self.left, top: self.y, right: self.right, bottom: self.y + height }
         } else {
-            let w = width.min(self.right - self.left);
+            let w = self.px(width).min(self.right - self.left);
             RECT { left: self.right - w, top: self.y, right: self.right, bottom: self.y + height }
         };
         for (index, option) in segment_option_rects(control, self.scale, options.len()).into_iter().enumerate() {
@@ -1006,6 +992,8 @@ impl Builder {
     }
 
     fn between_row(&mut self, title: &str, desc: &str, control: BetweenControl, control_w: i32, height: i32) {
+        let control_w = self.px(control_w);
+        let height = self.px(height);
         let rect = RECT { left: self.left, top: self.y, right: self.right, bottom: self.y + height };
         let ctrl_h = match control {
             BetweenControl::Toggle { .. } => self.px(24),
@@ -1053,6 +1041,20 @@ impl Builder {
         }
         self.push(rect, rect, "", WidgetKind::ButtonRow { buttons });
         self.y += height;
+    }
+
+    fn background_preview(&mut self, reference: Option<&str>) {
+        let width = (self.right - self.left).max(1);
+        let height = ((width as f32) * 9.0 / 16.0).round() as i32;
+        let height = height.clamp(self.px(120), self.px(240));
+        let rect = RECT { left: self.left, top: self.y, right: self.right, bottom: self.y + height };
+        self.push(
+            rect,
+            rect,
+            "",
+            WidgetKind::BackgroundPreview { reference: reference.map(|value| value.to_string()) },
+        );
+        self.y += height + self.px(12);
     }
 
     fn icon_picker(&mut self, icon: Option<&str>, busy: bool) {
@@ -1188,6 +1190,17 @@ impl Builder {
     }
 }
 
+/// Page-level scrollbars live on the far right edge of the workspace rather
+/// than on the right edge of the centered content column.
+fn page_scroll_rect(layout: &Layout, body: RECT) -> RECT {
+    RECT {
+        left: layout.content.right - layout.px(12),
+        top: body.top,
+        right: layout.content.right,
+        bottom: body.bottom,
+    }
+}
+
 fn build_wallpaper(state: &SettingsState, layout: &Layout) -> PageModel {
     let draft = &state.draft;
     let mut b = Builder::new(layout, layout.wall_left, state.scroll);
@@ -1245,7 +1258,7 @@ fn build_wallpaper(state: &SettingsState, layout: &Layout) -> PageModel {
         scroll_start: 0,
         scroll_clip: None,
         clip: layout.wall_left,
-        scroll_rect: layout.wall_left,
+        scroll_rect: page_scroll_rect(layout, layout.wall_left),
     }
 }
 
@@ -1298,7 +1311,7 @@ fn build_icons(state: &SettingsState, layout: &Layout) -> PageModel {
         scroll_start: 0,
         scroll_clip: None,
         clip: layout.narrow,
-        scroll_rect: layout.narrow,
+        scroll_rect: page_scroll_rect(layout, layout.narrow),
     }
 }
 
@@ -1351,7 +1364,7 @@ fn build_keys(state: &SettingsState, layout: &Layout) -> PageModel {
         scroll_start: 0,
         scroll_clip: None,
         clip: layout.narrow,
-        scroll_rect: layout.narrow,
+        scroll_rect: page_scroll_rect(layout, layout.narrow),
     }
 }
 
@@ -1433,7 +1446,7 @@ fn build_data(state: &SettingsState, layout: &Layout) -> PageModel {
         scroll_start: 0,
         scroll_clip: None,
         clip: layout.narrow,
-        scroll_rect: layout.narrow,
+        scroll_rect: page_scroll_rect(layout, layout.narrow),
     }
 }
 
@@ -1587,31 +1600,13 @@ fn build_engines(state: &SettingsState, layout: &Layout) -> PageModel {
             SegmentId::IconSource,
             &ICON_SOURCE_LABELS,
             source_index,
-            layout.px(284),
+            284,
         );
         ed.hint(draft.icon.source().hint());
         ed.divider();
-        let count = draft.engines.len();
-        let selected = state.selected_engine.unwrap_or(0);
+        ed.hint("拖动左侧列表中的引擎可调整显示顺序。");
         ed.action_row(
-            &[
-                ButtonSpec {
-                    target: Target::Button(ButtonId::MoveEngineUp),
-                    label: "上移".to_string(),
-                    style: ButtonStyle::Secondary,
-                    glyph: Some(Glyph::ArrowUp),
-                    width: layout.px(70),
-                    disabled: selected == 0,
-                },
-                ButtonSpec {
-                    target: Target::Button(ButtonId::MoveEngineDown),
-                    label: "下移".to_string(),
-                    style: ButtonStyle::Secondary,
-                    glyph: Some(Glyph::ArrowDown),
-                    width: layout.px(70),
-                    disabled: selected + 1 >= count,
-                },
-            ],
+            &[],
             Some(ButtonSpec {
                 target: Target::Button(ButtonId::DeleteEngine),
                 label: "删除引擎".to_string(),
@@ -1671,6 +1666,7 @@ fn build_desktop_appearance(state: &SettingsState, layout: &Layout) -> PageModel
         54,
     );
     b.divider();
+    b.background_preview(draft.theme.background_image.as_deref());
     let background_desc = draft
         .theme
         .background_image
@@ -1717,7 +1713,24 @@ fn build_desktop_appearance(state: &SettingsState, layout: &Layout) -> PageModel
     );
     b.card_end(card);
 
+    let max_scroll = b.max_scroll();
+    PageModel {
+        widgets: b.widgets,
+        hits: b.hits,
+        fields: b.fields,
+        max_scroll,
+        scroll_start: 0,
+        scroll_clip: None,
+        clip: layout.narrow,
+        scroll_rect: page_scroll_rect(layout, layout.narrow),
+    }
+}
+
+fn build_desktop_hotkeys(state: &SettingsState, layout: &Layout) -> PageModel {
+    let draft = &state.desktop;
+    let mut b = Builder::new(layout, layout.narrow, state.scroll);
     let capturing = state.capturing == Some(CaptureTarget::Desktop);
+
     let card = b.card_begin(Some(Glyph::Keyboard), "全局快捷键");
     b.header_pill("全局快捷键", PillTone::Neutral, 78);
     b.key_stage(&draft.hotkey.label(), capturing);
@@ -1735,6 +1748,14 @@ fn build_desktop_appearance(state: &SettingsState, layout: &Layout) -> PageModel
     );
     b.card_end(card);
 
+    b.info_box(
+        vec![
+            "全局快捷键在任意应用中生效，".to_string(),
+            "与其它程序冲突时会保留原快捷键。".to_string(),
+        ],
+        Glyph::Info,
+    );
+
     let max_scroll = b.max_scroll();
     PageModel {
         widgets: b.widgets,
@@ -1744,7 +1765,7 @@ fn build_desktop_appearance(state: &SettingsState, layout: &Layout) -> PageModel
         scroll_start: 0,
         scroll_clip: None,
         clip: layout.narrow,
-        scroll_rect: layout.narrow,
+        scroll_rect: page_scroll_rect(layout, layout.narrow),
     }
 }
 
@@ -1847,7 +1868,7 @@ fn build_desktop_clock(state: &SettingsState, layout: &Layout) -> PageModel {
         scroll_start: 0,
         scroll_clip: None,
         clip: layout.narrow,
-        scroll_rect: layout.narrow,
+        scroll_rect: page_scroll_rect(layout, layout.narrow),
     }
 }
 
@@ -1978,7 +1999,7 @@ fn build_desktop_icons(state: &SettingsState, layout: &Layout) -> PageModel {
         scroll_start: 0,
         scroll_clip: None,
         clip: layout.narrow,
-        scroll_rect: layout.narrow,
+        scroll_rect: page_scroll_rect(layout, layout.narrow),
     }
 }
 
@@ -2080,7 +2101,7 @@ fn build_desktop_data(state: &SettingsState, layout: &Layout) -> PageModel {
         scroll_start: 0,
         scroll_clip: None,
         clip: layout.narrow,
-        scroll_rect: layout.narrow,
+        scroll_rect: page_scroll_rect(layout, layout.narrow),
     }
 }
 
@@ -2089,6 +2110,7 @@ pub fn build_page(state: &SettingsState, layout: &Layout) -> PageModel {
         (Section::Desktop, 0) => build_desktop_appearance(state, layout),
         (Section::Desktop, 1) => build_desktop_clock(state, layout),
         (Section::Desktop, 2) => build_desktop_icons(state, layout),
+        (Section::Desktop, 3) => build_desktop_hotkeys(state, layout),
         (Section::Desktop, _) => build_desktop_data(state, layout),
         (Section::Search, 0) => build_wallpaper(state, layout),
         (Section::Search, 1) => build_engines(state, layout),
@@ -2180,7 +2202,7 @@ mod tests {
             let height = px(dpi_scale, WINDOW_LOGICAL_H);
             let layout = compute(width, height, dpi_scale);
             assert!(layout.nav.iter().all(|rect| rect.left >= 0 && rect.right <= layout.sidebar_w));
-            assert!(layout.nav.iter().all(|rect| rect.top < layout.side_tip.top));
+            assert!(layout.nav.iter().all(|rect| rect.bottom < layout.version.top));
             assert!(layout.wall_left.right < layout.wall_preview.left);
             assert!(layout.engine_list_card.right < layout.engine_editor.left);
             assert!(layout.engine_editor.right <= width && layout.engine_editor.bottom < layout.footer_top);
@@ -2261,6 +2283,33 @@ mod tests {
         let filtered = build_page(&state, &layout);
         assert_eq!(filtered.max_scroll, 0);
         assert!(!filtered.hits.iter().any(|(target, _)| matches!(target, Target::EngineRow(_))));
+        assert!(first
+            .hits
+            .iter()
+            .any(|(target, _)| *target == Target::Button(ButtonId::DeleteEngine)));
+    }
+
+    #[test]
+    fn scaled_fixed_width_controls_scale_with_dpi() {
+        let scale = 1.5;
+        let width = px(scale, WINDOW_LOGICAL_W);
+        let height = px(scale, WINDOW_LOGICAL_H);
+        let (state, layout) = state_route(Section::Desktop, 4, scale, width, height);
+        let model = build_page(&state, &layout);
+        let (_, export_rect) = model
+            .hits
+            .iter()
+            .find(|(target, _)| *target == Target::Button(ButtonId::ExportSettings))
+            .expect("export button present");
+        assert_eq!(export_rect.right - export_rect.left, px(scale, 104));
+        let (_, import_rect) = model
+            .hits
+            .iter()
+            .find(|(target, _)| *target == Target::Button(ButtonId::ImportSettings))
+            .expect("import button present");
+        assert_eq!(import_rect.right - import_rect.left, px(scale, 104));
+        // Page scrollbar sits on the workspace's right edge, not the narrow column.
+        assert_eq!(model.scroll_rect.right, layout.content.right);
     }
 
     #[test]
@@ -2315,6 +2364,24 @@ mod tests {
         assert!(appearance.hits.iter().any(|(target, _)| *target == Target::Toggle(ToggleId::ThemeDark)));
         assert!(appearance.hits.iter().any(|(target, _)| *target == Target::Button(ButtonId::PickBackground)));
         assert!(appearance.hits.iter().any(|(target, _)| *target == Target::Slider(SliderId::SidebarWidth)));
+        assert!(appearance
+            .widgets
+            .iter()
+            .any(|widget| matches!(widget.kind, WidgetKind::BackgroundPreview { .. })));
+        // Hotkeys moved out of the appearance page into their own page.
+        assert!(!appearance
+            .hits
+            .iter()
+            .any(|(target, _)| *target == Target::Button(ButtonId::CaptureDesktopHotkey)));
+        assert_eq!(appearance.scroll_rect.right, layout.content.right);
+        let (state, layout) =
+            state_route(Section::Desktop, 3, 1.0, WINDOW_LOGICAL_W, WINDOW_LOGICAL_H);
+        let hotkeys = build_page(&state, &layout);
+        assert_eq!(Route::new(Section::Desktop, 3).title(), "快捷键");
+        assert!(hotkeys
+            .hits
+            .iter()
+            .any(|(target, _)| *target == Target::Button(ButtonId::CaptureDesktopHotkey)));
         let (mut state, layout) =
             state_route(Section::Desktop, 2, 1.0, WINDOW_LOGICAL_W, WINDOW_LOGICAL_H);
         let model = build_page(&state, &layout);
@@ -2333,7 +2400,8 @@ mod tests {
         assert_eq!(Route::new(Section::Search, 0).nav_index(), DESKTOP_PAGE_COUNT);
         assert_eq!(nav_route(DESKTOP_PAGE_COUNT), Some(Route::new(Section::Search, 0)));
         assert_eq!(nav_route(NAV_ITEM_COUNT), None);
-        assert!(Route::new(Section::Desktop, 3).is_data());
+        assert!(Route::new(Section::Desktop, 4).is_data());
+        assert!(!Route::new(Section::Desktop, 3).is_data());
         assert!(Route::new(Section::Search, 4).is_data());
         assert!(!Route::new(Section::Desktop, 0).is_data());
     }
