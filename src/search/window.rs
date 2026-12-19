@@ -4,8 +4,9 @@ use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateFontW, CreateSolidBrush, DeleteObject, GetMonitorInfoW, SetBkColor, SetBkMode,
-    SetTextColor, BLENDFUNCTION, AC_SRC_ALPHA, AC_SRC_OVER,
+    ClientToScreen, CreateFontW, CreateSolidBrush, DeleteObject, GetMonitorInfoW, MonitorFromPoint,
+    MonitorFromWindow, SetBkColor, SetBkMode, SetTextColor, BLENDFUNCTION, AC_SRC_ALPHA,
+    AC_SRC_OVER, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows_sys::Win32::Graphics::GdiPlus::{
     GdipCreateBitmapFromScan0, GdipDeleteGraphics, GdipDisposeImage, GdipGetImageGraphicsContext,
@@ -17,18 +18,16 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, TrackMouseEvent, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F, VK_RETURN, VK_UP,
+    GetKeyState, SetFocus, TrackMouseEvent, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F, VK_RETURN, VK_UP,
     TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    ClientToScreen, CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos,
-    GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
-    GetWindowTextW, KillTimer, LoadCursorW, MonitorFromPoint, MonitorFromWindow, PostMessageW,
-    RegisterClassW, SendMessageW, SetFocus, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
-    SetWindowPos, SetWindowTextW, ShowWindow, UpdateLayeredWindow, CREATESTRUCTW, ES_AUTOHSCROLL,
-    GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW, MONITORINFO, MONITOR_DEFAULTTONEAREST, SM_CXSCREEN,
-    SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_ACTIVATE,
-    WM_CHAR,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetForegroundWindow,
+    GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    KillTimer, LoadCursorW, PostMessageW, RegisterClassW, SendMessageW, SetForegroundWindow,
+    SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, UpdateLayeredWindow,
+    CREATESTRUCTW, ES_AUTOHSCROLL, GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW, SM_CXSCREEN, SM_CYSCREEN,
+    SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_ACTIVATE, WM_CHAR,
     WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN,
     WM_KILLFOCUS, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WM_SETFONT,
     WM_TIMER, WNDCLASSW, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
@@ -296,7 +295,7 @@ pub fn show_panel(module: &mut SearchModule) {
         if let Some(text) = grabbed.as_deref() {
             if !text.is_empty() {
                 let length = text.encode_utf16().count();
-                SendMessageW(edit, EM_SETSEL, length, length);
+                SendMessageW(edit, EM_SETSEL, length, length as LPARAM);
             }
         }
     }

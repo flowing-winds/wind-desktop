@@ -4,7 +4,8 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::GdiPlus::{
     CombineModeIntersect, GdipCreateBitmapFromFile, GdipCreateBitmapFromScan0,
-    GdipDeleteGraphics, GdipDisposeImage, GdipDrawImageRectI, GdipGetImageGraphicsContext,
+    GdipDeleteGraphics, GdipDisposeImage, GdipDrawImageRectI, GdipDrawImageRectRectI,
+    GdipGetImageGraphicsContext,
     GdipGetImageHeight, GdipGetImageWidth, GdipGraphicsClear, GdipRestoreGraphics,
     GdipSaveGraphics, GdipSetClipRectI, GpBitmap, GpGraphics, GpImage, RectF,
     StringAlignmentCenter, StringAlignmentFar, StringAlignmentNear, LinearGradientModeForwardDiagonal,

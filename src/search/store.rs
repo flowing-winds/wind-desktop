@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::ptr::null_mut;
 
 use serde::Deserialize;
 

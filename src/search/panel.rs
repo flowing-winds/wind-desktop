@@ -206,7 +206,7 @@ impl PanelState {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PanelLayout {
     pub width: i32,
     pub height: i32,

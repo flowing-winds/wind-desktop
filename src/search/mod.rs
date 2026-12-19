@@ -20,6 +20,8 @@ use windows_sys::Win32::Foundation::HWND;
 
 use crate::storage::StoragePaths;
 
+use self::model::SearchSettings;
+
 pub struct SearchModule {
     pub(crate) paths: StoragePaths,
     pub(crate) settings: SearchSettings,

@@ -2,14 +2,14 @@ use std::collections::HashSet;
 use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows_sys::Win32::Graphics::Gdi::InvalidateRect;
 use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL, VK_ESCAPE,
+    GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL, VK_ESCAPE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetWindowTextLengthW, GetWindowTextW, InvalidateRect, IsWindowVisible, MessageBoxW,
-    PostMessageW, SetFocus, SetWindowPos, SetWindowTextW, ShowWindow, SWP_NOACTIVATE, SWP_NOZORDER,
-    SW_HIDE, SW_SHOWNOACTIVATE,
+    GetWindowTextLengthW, GetWindowTextW, IsWindowVisible, MessageBoxW, PostMessageW, SetWindowPos,
+    SetWindowTextW, ShowWindow, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
 };
 
 use crate::search::hotkey;
@@ -105,7 +105,7 @@ fn apply_slider(state: &mut SettingsState, id: SliderId, track: RECT, x: i32) {
     }
 }
 
-fn sync_edits(module: &mut SearchModule) {
+pub fn sync_edits(module: &mut SearchModule) {
     let Some(state) = module.settings_state.as_mut() else {
         return;
     };
