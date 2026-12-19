@@ -28,7 +28,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos,
     GetSystemMetrics, GetWindowLongPtrW, IsWindowVisible, LoadCursorW, PostMessageW, RegisterClassW,
     SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, CREATESTRUCTW,
-    ES_AUTOHSCROLL, GWLP_USERDATA, IDC_ARROW, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE,
+    GWLP_USERDATA, IDC_ARROW, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE,
     SWP_NOZORDER, SW_SHOWNORMAL, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY,
     WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
     WM_NCCREATE, WM_PAINT, WM_SETFONT, WM_SIZE, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
@@ -47,6 +47,7 @@ const SETTINGS_TITLE: &str = "搜索面板设置";
 const WM_APP: u32 = 0x8000;
 pub const WM_APP_ICON_FETCHED: u32 = WM_APP + 10;
 const WM_APP_EDIT_DONE: u32 = WM_APP + 11;
+const ES_AUTOHSCROLL: u32 = 0x0080;
 const EN_CHANGE: u16 = 0x0300;
 const EM_SETCUEBANNER: u32 = 0x1501;
 
@@ -142,7 +143,7 @@ fn create_edits(state: &mut SettingsState) -> bool {
                 0,
                 class_name.as_ptr(),
                 empty.as_ptr(),
-                WS_CHILD | WS_TABSTOP | WS_CLIPSIBLINGS | ES_AUTOHSCROLL,
+                WS_CHILD | WS_TABSTOP | WS_CLIPSIBLINGS | 
                 0,
                 0,
                 10,
