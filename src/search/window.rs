@@ -727,12 +727,34 @@ fn on_edit_changed(module: &mut SearchModule) {
     unsafe {
         SetTimer(hwnd, PANEL_FILTER_TIMER, FILTER_DELAY_MS, None);
     }
-    repaint_panel(module);
+    // The native EDIT paints its own text, so typing needs no panel paint.
+    // Painting here would run before apply_filter (drawing the stale list)
+    // and once per IME character, making a multi-character commit appear
+    // one glyph at a time. The deferred timer repaints only on real change.
+}
+
+/// Parts of PanelState that the panel actually draws. A query change only
+/// needs a repaint when one of these changes; plain text without an `@tail`
+/// leaves the engine list untouched.
+fn panel_visual_key(
+    state: &PanelState,
+) -> (Vec<usize>, usize, Vec<usize>, i32, Option<usize>, bool) {
+    (
+        state.visible.clone(),
+        state.current,
+        state.selected.clone(),
+        state.scroll,
+        state.hover,
+        state.filtered,
+    )
 }
 
 fn apply_pending_filter(module: &mut SearchModule) {
+    let before = panel_visual_key(&module.panel.state);
     module.panel.state.apply_filter(&module.settings.engines);
-    repaint_panel(module);
+    if panel_visual_key(&module.panel.state) != before {
+        repaint_panel(module);
+    }
 }
 
 fn submit_panel(module: &mut SearchModule, open_visible: Option<usize>) {
