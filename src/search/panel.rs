@@ -363,9 +363,9 @@ mod tests {
         assert!(state.filtered);
         assert_eq!(state.visible, vec![0, 6]);
 
-        // Filtering by a disabled engine's alias yields no rows ("by" only
-        // appears in 必应's filters, and that engine is disabled here).
-        state.set_query("@by");
+        // Filtering by a disabled engine's alias yields no rows (百度 is the
+        // only engine matching its own name, and it is disabled here).
+        state.set_query("@百度");
         state.apply_filter(&engines);
         assert!(state.visible.is_empty());
 

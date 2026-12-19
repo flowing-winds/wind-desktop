@@ -8,7 +8,7 @@ use windows_sys::Win32::Graphics::GdiPlus::{
     GdipGetImageGraphicsContext,
     GdipGetImageHeight, GdipGetImageWidth, GdipGraphicsClear, GdipRestoreGraphics,
     GdipSaveGraphics, GdipSetClipRectI, GpBitmap, GpGraphics, GpImage, RectF,
-    StringAlignmentCenter, StringAlignmentFar, StringAlignmentNear, LinearGradientModeForwardDiagonal,
+    StringAlignmentCenter, StringAlignmentFar, StringAlignmentNear,
 };
 
 use crate::search::icons::{apply_rounded_mask, EngineIcons};
@@ -445,19 +445,40 @@ pub fn paint_panel(graphics: *mut GpGraphics, layout: &PanelLayout, data: &mut P
     );
 }
 
-fn fill_panel_gradient(graphics: *mut GpGraphics, width: i32, height: i32, dark: bool) {
+/// Fills the canvas with the built-in diagonal gradient. Done in software so
+/// the alpha channel is guaranteed opaque on PARGB surfaces.
+fn fill_software_gradient(pixels: &mut [u8], width: i32, height: i32, dark: bool) {
     let (first, second) = if dark {
-        (0xFF10_1827, 0xFF1E_293B)
+        (0x10_1827u32, 0x1E_293Bu32)
     } else {
-        (0xFFEE_F2FF, 0xFFE0_E7FF)
+        (0xEE_F2FFu32, 0xE0_E7FFu32)
     };
-    ui::fill_gradient(
-        graphics,
-        RECT { left: 0, top: 0, right: width, bottom: height },
-        first,
-        second,
-        LinearGradientModeForwardDiagonal,
-    );
+    let (r1, g1, b1) = (((first >> 16) & 0xFF) as f32, ((first >> 8) & 0xFF) as f32, (first & 0xFF) as f32);
+    let (r2, g2, b2) = (((second >> 16) & 0xFF) as f32, ((second >> 8) & 0xFF) as f32, (second & 0xFF) as f32);
+    let denom = (width + height - 2).max(1) as f32;
+    for y in 0..height {
+        for x in 0..width {
+            let t = ((x + y) as f32 / denom).clamp(0.0, 1.0);
+            let index = ((y * width + x) * 4) as usize;
+            if index + 4 > pixels.len() {
+                return;
+            }
+            pixels[index] = (b1 + (b2 - b1) * t).round() as u8;
+            pixels[index + 1] = (g1 + (g2 - g1) * t).round() as u8;
+            pixels[index + 2] = (r1 + (r2 - r1) * t).round() as u8;
+            pixels[index + 3] = 255;
+        }
+    }
+}
+
+/// Darkens the premultiplied canvas towards black without touching alpha.
+fn apply_dim(pixels: &mut [u8], dim: i32) {
+    let factor = 1.0 - (dim.clamp(0, 80) as f32 / 100.0);
+    for pixel in pixels.chunks_exact_mut(4) {
+        pixel[0] = (pixel[0] as f32 * factor).round() as u8;
+        pixel[1] = (pixel[1] as f32 * factor).round() as u8;
+        pixel[2] = (pixel[2] as f32 * factor).round() as u8;
+    }
 }
 
 /// Renders the rounded, dimmed wallpaper canvas into a PARGB pixel buffer of
@@ -474,24 +495,6 @@ pub fn render_wallpaper_canvas(
     let width = width.max(1);
     let height = height.max(1);
     let mut pixels = vec![0u8; (width as usize) * (height as usize) * 4];
-    let mut bitmap: *mut GpBitmap = null_mut();
-    if unsafe {
-        GdipCreateBitmapFromScan0(width, height, width * 4, PIXEL_FORMAT_PARGB, pixels.as_ptr(), &mut bitmap)
-    } != 0
-        || bitmap.is_null()
-    {
-        return pixels;
-    }
-    let image = bitmap as *mut GpImage;
-    let mut graphics: *mut GpGraphics = null_mut();
-    if unsafe { GdipGetImageGraphicsContext(image, &mut graphics) } != 0 || graphics.is_null() {
-        unsafe { GdipDisposeImage(image) };
-        return pixels;
-    }
-    unsafe {
-        GdipGraphicsClear(graphics, 0);
-        set_quality(graphics);
-    }
 
     let wallpaper = settings
         .wallpaper
@@ -512,59 +515,74 @@ pub fn render_wallpaper_canvas(
                 GdipGetImageHeight(source_image, &mut source_h);
             }
             if source_w > 0 && source_h > 0 {
-                match settings.wallpaper.fit.as_str() {
-                    "stretch" => {
-                        unsafe {
-                            GdipDrawImageRectI(graphics, source_image, 0, 0, width, height);
+                if settings.wallpaper.fit == "contain" {
+                    fill_software_gradient(&mut pixels, width, height, dark);
+                }
+                let mut bitmap: *mut GpBitmap = null_mut();
+                if unsafe {
+                    GdipCreateBitmapFromScan0(
+                        width, height, width * 4, PIXEL_FORMAT_PARGB, pixels.as_ptr(), &mut bitmap,
+                    )
+                } == 0
+                    && !bitmap.is_null()
+                {
+                    let image = bitmap as *mut GpImage;
+                    let mut graphics: *mut GpGraphics = null_mut();
+                    if unsafe { GdipGetImageGraphicsContext(image, &mut graphics) } == 0
+                        && !graphics.is_null()
+                    {
+                        unsafe { set_quality(graphics) };
+                        match settings.wallpaper.fit.as_str() {
+                            "stretch" => {
+                                unsafe {
+                                    GdipDrawImageRectI(graphics, source_image, 0, 0, width, height);
+                                }
+                                drawn = true;
+                            }
+                            "contain" => {
+                                let k = (width as f32 / source_w as f32)
+                                    .min(height as f32 / source_h as f32);
+                                let draw_w = (source_w as f32 * k).round().max(1.0) as i32;
+                                let draw_h = (source_h as f32 * k).round().max(1.0) as i32;
+                                let draw_x = (width - draw_w) / 2;
+                                let draw_y = (height - draw_h) / 2;
+                                unsafe {
+                                    GdipDrawImageRectI(graphics, source_image, draw_x, draw_y, draw_w, draw_h);
+                                }
+                                drawn = true;
+                            }
+                            _ => {
+                                let scale_factor = (width as f32 / source_w as f32)
+                                    .max(height as f32 / source_h as f32);
+                                let crop_w = ((width as f32 / scale_factor).round() as u32).clamp(1, source_w);
+                                let crop_h = ((height as f32 / scale_factor).round() as u32).clamp(1, source_h);
+                                let crop_x = ((source_w - crop_w) / 2) as i32;
+                                let crop_y = ((source_h - crop_h) / 2) as i32;
+                                unsafe {
+                                    GdipDrawImageRectRectI(
+                                        graphics, source_image, 0, 0, width, height,
+                                        crop_x, crop_y, crop_w as i32, crop_h as i32,
+                                        2, // UnitPixel
+                                        null(), 0, null_mut(),
+                                    );
+                                }
+                                drawn = true;
+                            }
                         }
-                        drawn = true;
+                        unsafe { GdipDeleteGraphics(graphics) };
                     }
-                    "contain" => {
-                        let k = (width as f32 / source_w as f32)
-                            .min(height as f32 / source_h as f32);
-                        let draw_w = (source_w as f32 * k).round().max(1.0) as i32;
-                        let draw_h = (source_h as f32 * k).round().max(1.0) as i32;
-                        let draw_x = (width - draw_w) / 2;
-                        let draw_y = (height - draw_h) / 2;
-                        fill_panel_gradient(graphics, width, height, dark);
-                        unsafe {
-                            GdipDrawImageRectI(graphics, source_image, draw_x, draw_y, draw_w, draw_h);
-                        }
-                        drawn = true;
-                    }
-                    _ => {
-                        let scale_factor = (width as f32 / source_w as f32)
-                            .max(height as f32 / source_h as f32);
-                        let crop_w = ((width as f32 / scale_factor).round() as u32).clamp(1, source_w);
-                        let crop_h = ((height as f32 / scale_factor).round() as u32).clamp(1, source_h);
-                        let crop_x = ((source_w - crop_w) / 2) as i32;
-                        let crop_y = ((source_h - crop_h) / 2) as i32;
-                        unsafe {
-                            GdipDrawImageRectRectI(
-                                graphics, source_image, 0, 0, width, height,
-                                crop_x, crop_y, crop_w as i32, crop_h as i32,
-                                2, // UnitPixel
-                                null(), 0, null_mut(),
-                            );
-                        }
-                        drawn = true;
-                    }
+                    unsafe { GdipDisposeImage(image) };
                 }
             }
             unsafe { GdipDisposeImage(source_image) };
         }
     }
     if !drawn {
-        fill_panel_gradient(graphics, width, height, dark);
+        fill_software_gradient(&mut pixels, width, height, dark);
     }
     let dim = settings.panel.dim.clamp(0, 80);
     if dim > 0 {
-        let alpha = ((dim as f32 / 100.0) * 255.0).round() as u8;
-        ui::fill_rect(graphics, 0, 0, width, height, ui::argb(0, 0, 0, alpha));
-    }
-    unsafe {
-        GdipDeleteGraphics(graphics);
-        GdipDisposeImage(image);
+        apply_dim(&mut pixels, dim);
     }
     apply_rounded_mask(
         &mut pixels,
