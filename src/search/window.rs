@@ -480,7 +480,7 @@ pub fn repaint_panel(module: &mut SearchModule) {
             ULW_ALPHA,
         );
     }
-    if !edit.is_null() && panel.edit_rect != layout.edit {
+    if !edit.is_null() && !rect_eq(panel.edit_rect, layout.edit) {
         panel.edit_rect = layout.edit;
         let mut origin = POINT { x: 0, y: 0 };
         unsafe {
@@ -497,6 +497,10 @@ pub fn repaint_panel(module: &mut SearchModule) {
         }
     }
     panel.layout = Some(layout);
+}
+
+fn rect_eq(left: RECT, right: RECT) -> bool {
+    left.left == right.left && left.top == right.top && left.right == right.right && left.bottom == right.bottom
 }
 
 fn set_graphics_quality(graphics: *mut GpGraphics) {

@@ -41,7 +41,7 @@ jobs:
           $exitCode = $LASTEXITCODE
           if ($exitCode -ne 0) {
             Get-Content test-output.txt |
-              Where-Object { $_ -match '^(error|failures:|----|thread .* panicked|assertion)' } |
+              Where-Object { $_ -match '^(error|failures:|----|thread .* panicked|assertion|\s*-->|\s*\d+ \|)' } |
               ForEach-Object { Write-Output "::error::$_" }
             exit $exitCode
           }
