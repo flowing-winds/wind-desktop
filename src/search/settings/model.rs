@@ -19,15 +19,17 @@ pub enum FieldId {
     EngineFilters,
     PanelWidth,
     PanelHeight,
+    EngineSearch,
 }
 
 impl FieldId {
-    pub const ALL: [FieldId; 5] = [
+    pub const ALL: [FieldId; 6] = [
         FieldId::EngineName,
         FieldId::EngineUrl,
         FieldId::EngineFilters,
         FieldId::PanelWidth,
         FieldId::PanelHeight,
+        FieldId::EngineSearch,
     ];
 
     pub fn index(self) -> usize {
@@ -37,6 +39,7 @@ impl FieldId {
             FieldId::EngineFilters => 2,
             FieldId::PanelWidth => 3,
             FieldId::PanelHeight => 4,
+            FieldId::EngineSearch => 5,
         }
     }
 
@@ -45,7 +48,7 @@ impl FieldId {
     }
 
     pub fn from_control_id(id: usize) -> Option<Self> {
-        if (3201..=3205).contains(&id) {
+        if (3201..=3206).contains(&id) {
             Some(Self::ALL[id - 3201])
         } else {
             None
@@ -59,6 +62,7 @@ impl FieldId {
             FieldId::EngineFilters => "例如 gg 搜索",
             FieldId::PanelWidth => "480 – 1600",
             FieldId::PanelHeight => "320 – 1200",
+            FieldId::EngineSearch => "搜索引擎或别名…",
         }
     }
 }
@@ -98,6 +102,10 @@ pub struct PreviewCache {
 pub struct SettingsState {
     pub hwnd: HWND,
     pub draft: SearchSettings,
+    /// Snapshot of the settings when the window was opened, used by the
+    /// footer "unsaved changes" indicator.
+    pub saved: SearchSettings,
+    pub engine_search: String,
     pub page: usize,
     pub scroll: i32,
     pub hover: Option<Target>,
@@ -114,7 +122,7 @@ pub struct SettingsState {
     pub scale: f32,
     pub client_w: i32,
     pub client_h: i32,
-    pub edits: [HWND; 5],
+    pub edits: [HWND; 6],
     pub edit_font: *mut c_void,
     pub edit_font_px: i32,
     pub edit_brush: *mut c_void,
@@ -155,9 +163,12 @@ impl SettingsState {
         assets_dir_text: String,
     ) -> Self {
         let selected_engine = (!draft.engines.is_empty()).then_some(0);
+        let saved = draft.clone();
         Self {
             hwnd,
             draft,
+            saved,
+            engine_search: String::new(),
             page: 0,
             scroll: 0,
             hover: None,
@@ -173,7 +184,7 @@ impl SettingsState {
             scale,
             client_w,
             client_h,
-            edits: [null_mut(); 5],
+            edits: [null_mut(); 6],
             edit_font: null_mut(),
             edit_font_px: 0,
             edit_brush: null_mut(),
@@ -204,6 +215,10 @@ impl SettingsState {
     pub fn clear_message(&mut self) {
         self.message.clear();
         self.message_error = false;
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        serde_json::to_value(&self.draft).ok() != serde_json::to_value(&self.saved).ok()
     }
 
     pub fn selected_engine(&self) -> Option<&SearchEngine> {

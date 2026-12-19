@@ -113,7 +113,7 @@ pub fn sync_edits(module: &mut SearchModule) {
     let layout = layout::compute(state.client_w, state.client_h, state.scale);
     let page = layout::build_page(state, &layout);
     if state.edits_dirty {
-        let texts: [String; 5] = {
+        let texts: [String; 6] = {
             let engine = state.selected_engine();
             [
                 engine.map(|value| value.name.clone()).unwrap_or_default(),
@@ -121,6 +121,7 @@ pub fn sync_edits(module: &mut SearchModule) {
                 engine.map(|value| value.filters.clone()).unwrap_or_default(),
                 state.draft.panel.width.to_string(),
                 state.draft.panel.height.to_string(),
+                state.engine_search.clone(),
             ]
         };
         state.syncing = true;
@@ -132,7 +133,7 @@ pub fn sync_edits(module: &mut SearchModule) {
         state.syncing = false;
         state.edits_dirty = false;
     }
-    let mut placed = [false; 5];
+    let mut placed = [false; 6];
     for (field, rect, visible) in &page.fields {
         let index = field.index();
         let edit = state.edits[index];
@@ -177,7 +178,9 @@ pub fn on_click(module: &mut SearchModule, x: i32, y: i32, _wparam: usize) {
         };
         let layout = layout::compute(state.client_w, state.client_h, state.scale);
         let page = layout::build_page(state, &layout);
-        let target = if rect_contains(layout.cancel, x, y) {
+        let target = if state.page != layout::PAGE_COUNT - 1 && rect_contains(layout.reset_button, x, y) {
+            Some(Target::Button(ButtonId::ResetPage))
+        } else if rect_contains(layout.cancel, x, y) {
             Some(Target::Button(ButtonId::Cancel))
         } else if rect_contains(layout.save, x, y) {
             Some(Target::Button(ButtonId::Save))
@@ -195,6 +198,7 @@ pub fn on_click(module: &mut SearchModule, x: i32, y: i32, _wparam: usize) {
             .iter()
             .find(|(_, rect, visible)| *visible && rect_contains(*rect, x, y))
         {
+            state.focus = Some(Target::Field(*field));
             let edit = state.edits[field.index()];
             if !edit.is_null() {
                 unsafe { SetFocus(edit) };
@@ -216,6 +220,45 @@ pub fn on_click(module: &mut SearchModule, x: i32, y: i32, _wparam: usize) {
 }
 
 fn apply_target(module: &mut SearchModule, target: Target, click_x: i32, _click_y: i32) {
+    if let Target::DeleteWallpaper(index) = target {
+        let paths = module.paths.clone();
+        let Some(state) = module.settings_state.as_mut() else {
+            return;
+        };
+        state.capturing = false;
+        state.focus = None;
+        let Some(reference) = state.wallpapers.get(index).cloned() else {
+            return;
+        };
+        let file_name = reference
+            .rsplit('/')
+            .next()
+            .unwrap_or(&reference)
+            .to_string();
+        let message = format!("删除壁纸“{file_name}”？\n图片文件会从壁纸库中移除。");
+        if !confirm(state.hwnd, "删除壁纸", &message) {
+            return;
+        }
+        // Release the GDI+ thumbnail first: Windows keeps the file locked
+        // while a Bitmap created from it is alive.
+        state.thumbs.remove(&reference);
+        match store::delete_wallpaper(&reference, &paths) {
+            Ok(()) => {
+                if state.draft.wallpaper.image.as_deref() == Some(reference.as_str()) {
+                    state.draft.wallpaper.image = None;
+                    refresh_wallpaper_dims(state);
+                }
+                refresh_wallpaper_state(state, &paths);
+                state.clear_message();
+                state.set_message("已删除壁纸，保存后生效。", false);
+                clamp_scroll(state);
+            }
+            Err(error) => state.set_message(error, true),
+        }
+        invalidate(module);
+        sync_edits(module);
+        return;
+    }
     if let Target::Button(id) = target {
         match id {
             ButtonId::Cancel => {
@@ -294,6 +337,7 @@ fn apply_target(module: &mut SearchModule, target: Target, click_x: i32, _click_
                 }
             }
             Target::Button(_) => {}
+            Target::DeleteWallpaper(_) => {}
             Target::EngineRow(index) => {
                 if index < state.draft.engines.len() {
                     state.selected_engine = Some(index);
@@ -347,7 +391,9 @@ pub fn on_mouse_move(module: &mut SearchModule, x: i32, y: i32) {
     }
     let layout = layout::compute(state.client_w, state.client_h, state.scale);
     let page = layout::build_page(state, &layout);
-    let hover = if rect_contains(layout.cancel, x, y) {
+    let hover = if state.page != layout::PAGE_COUNT - 1 && rect_contains(layout.reset_button, x, y) {
+        Some(Target::Button(ButtonId::ResetPage))
+    } else if rect_contains(layout.cancel, x, y) {
         Some(Target::Button(ButtonId::Cancel))
     } else if rect_contains(layout.save, x, y) {
         Some(Target::Button(ButtonId::Save))
@@ -479,6 +525,11 @@ pub fn on_edit_changed(module: &mut SearchModule, field: FieldId) {
                 state.draft.panel.height = parsed.clamp(320, 1200);
             }
         }
+        FieldId::EngineSearch => {
+            state.engine_search = value;
+            state.scroll = 0;
+            state.hover = None;
+        }
     }
     invalidate(module);
 }
@@ -600,6 +651,7 @@ fn handle_button(module: &mut SearchModule, id: ButtonId) {
                     enabled: true,
                     ..SearchEngine::default()
                 });
+                state.engine_search.clear();
                 state.selected_engine = Some(state.draft.engines.len() - 1);
                 state.edits_dirty = true;
                 state.clear_message();
@@ -613,6 +665,7 @@ fn handle_button(module: &mut SearchModule, id: ButtonId) {
                 "恢复默认的 24 个搜索引擎？当前列表会被替换，保存设置后生效。",
             ) {
                 state.draft.engines = crate::search::model::default_engines();
+                state.engine_search.clear();
                 state.selected_engine = Some(0);
                 state.edits_dirty = true;
                 state.clear_message();
@@ -642,6 +695,7 @@ fn handle_button(module: &mut SearchModule, id: ButtonId) {
                             );
                             if confirm(state.hwnd, "导入旧版配置", &message) {
                                 state.draft.engines = imported.engines;
+                                state.engine_search.clear();
                                 state.selected_engine = Some(0);
                                 state.edits_dirty = true;
                                 state.clear_message();
@@ -832,6 +886,72 @@ fn handle_button(module: &mut SearchModule, id: ButtonId) {
             let _ = std::process::Command::new("explorer").arg(&paths.local_root).spawn();
             state.clear_message();
         }
+        ButtonId::ExportConfig => {
+            let picked = unsafe {
+                crate::pick_save_file(
+                    state.hwnd,
+                    "WindDesktop-search-settings.json",
+                    "JSON 文件 (*.json)\0*.json\0\0",
+                    "导出搜索面板配置",
+                    "json",
+                )
+            };
+            if let Some(path) = picked {
+                let mut snapshot = state.draft.clone();
+                snapshot.normalize();
+                match serde_json::to_string_pretty(&snapshot)
+                    .map_err(|error| format!("生成配置失败：{error}"))
+                    .and_then(|text| {
+                        std::fs::write(&path, text).map_err(|error| format!("写入文件失败：{error}"))
+                    }) {
+                    Ok(()) => {
+                        state.clear_message();
+                        state.set_message("配置文件已导出。", false);
+                    }
+                    Err(error) => state.set_message(error, true),
+                }
+            }
+        }
+        ButtonId::ResetPage => {
+            let page = state.page;
+            if page == 4 {
+                return;
+            }
+            if confirm(state.hwnd, "恢复默认", "恢复当前页面的默认设置？保存设置后生效。") {
+                match page {
+                    0 => {
+                        state.draft.wallpaper.image = None;
+                        state.draft.wallpaper.fit = "cover".to_string();
+                        state.draft.panel.corner_radius = 10;
+                        state.draft.panel.dim = 0;
+                        state.draft.panel.size_mode = "wallpaper".to_string();
+                        state.draft.panel.width = 1096;
+                        state.draft.panel.height = 728;
+                        refresh_wallpaper_state(state, paths);
+                    }
+                    1 => {
+                        state.draft.engines = crate::search::model::default_engines();
+                        state.engine_search.clear();
+                        state.selected_engine = Some(0);
+                    }
+                    2 => {
+                        state.draft.icon.size = 40;
+                        state.draft.icon.radius = 8;
+                    }
+                    3 => {
+                        state.draft.hotkey = SearchHotkey::default();
+                        state.draft.auto_copy_selection = true;
+                        state.capturing = false;
+                    }
+                    _ => {}
+                }
+                state.scroll = 0;
+                state.edits_dirty = true;
+                state.clear_message();
+                state.set_message("当前页面已恢复默认，保存后生效。", false);
+                clamp_scroll(state);
+            }
+        }
         ButtonId::ResetAll => {
             if confirm(
                 state.hwnd,
@@ -842,12 +962,13 @@ fn handle_button(module: &mut SearchModule, id: ButtonId) {
                 let mut fresh = SearchSettings::default();
                 fresh.extra = extra;
                 state.draft = fresh;
+                state.engine_search.clear();
                 state.selected_engine = Some(0);
                 state.scroll = 0;
-                state.page = 0;
                 state.capturing = false;
                 state.edits_dirty = true;
                 state.clear_message();
+                state.set_message("已恢复默认设置，保存后生效。", false);
                 refresh_wallpaper_state(state, paths);
             }
         }

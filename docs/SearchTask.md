@@ -544,3 +544,15 @@ impl SearchModule {
   - 修正裁剪偏移：`layout.edit` 已包含阴影边距 `pad`，去掉重复加的 `panel.pad`。
   - 图案画刷创建失败时写入 ERROR 日志并回退白色实心画刷。
 - **说明**：旧版 `search.py` 用 `Qt.WA_TranslucentBackground` + `background-color: rgba(0,0,0,0)` 实现真透明；Rust 版面板是 `UpdateLayeredWindow` 分层窗口，无法承载透明子控件，因此 EDIT 仍用「壁纸裁剪图案画刷」模拟透明，视觉上与壁纸无缝衔接。
+
+## 17. 搜索面板设置窗口按原型美化（2026-12-19 晚）
+
+- **布局重构**：`settings/layout.rs` 改为侧栏 + 主工作区 + 底栏结构，新增 `Glyph`/`ButtonStyle`/`PillTone`/`BetweenControl` 等描述类型与卡片式 `WidgetKind`（Card、CardHeader、Between、Slider、Segment、Field、IconPicker、WallpaperGrid、IconShowcase、KeyStage、InfoBox、DataRow、EngineRow、EditorHeader、ButtonRow 等）；`settings/paint.rs` 按原型实现浅/深两套配色（`#F6F7FA` 纸面、`#FFFFFF` 卡片、`#635BDF` 强调色、圆角 16 卡片与四个圆角控件）。
+- **品牌与导航**：侧栏使用 Wind Desktop 名称与自绘风形图标，分区为「个性化（壁纸与外观 / 图标样式）」「功能设置（搜索引擎 / 快捷键）」「系统（数据管理）」，底部为唤出快捷键提示卡与版本号。
+- **壁纸页**：左侧三张卡片（面板壁纸网格 + 添加图片 + 清除壁纸 + 适应方式；面板外观圆角/压暗滑块；面板尺寸模式与宽高输入），右侧实时预览卡片含实时同步徽标、舞台、三列规格信息与提示。壁纸库每张缩略图右上角新增删除徽标（确认后释放 GDI+ 缩略图并删除 `assets/search/wallpapers` 文件，若为当前壁纸则同步清除选中态）。
+- **搜索引擎页**：左侧引擎列表卡片（启用计数胶囊、添加引擎、搜索框实时过滤、行内图标/别名标签/启用圆点、底部恢复默认与导入旧版），右侧固定编辑器（图标 + 名称 + 状态 + 启用开关、名称/搜索 URL/别名输入、引擎图标预览与自动获取/选择文件/清除、**获取来源分段选择器**、上移/下移/删除引擎）。图标获取来源已从「图标样式」页移除。
+- **图标样式页**：居中栏「图标外观」卡片（6 个启用引擎图标展示 + 图标大小/圆角滑块）与「图标补全」卡片（自动补全缺失图标，沿用引擎页选定的来源）。
+- **快捷键页**：键帽舞台（录制时显示提示）、修改快捷键按钮、自动带入选中文本开关与桌面端说明。
+- **数据管理页**：本地存储卡片显示真实 `search.json` 路径与体积、`assets/search` 路径与资源数量（忽略原型中的浏览器本地存储文案）；备份与迁移卡片提供导出配置 JSON 与打开数据目录；重置设置卡片提供恢复全部默认。
+- **其他**：底栏实时显示「暂无未保存的更改 / 有尚未保存的更改」；页头新增页面级「恢复默认」；`FieldId` 新增 `EngineSearch`（原生 EDIT 实时过滤引擎列表）；`store::delete_wallpaper` 新增；`main.rs` 的 `pick_save_file` 提升为 `pub(crate)` 供导出配置使用；`layout.rs` 单测同步更新并新增壁纸删除命中测试。
+- **待验证**：推送后由 GitHub Actions 执行 `cargo test` 与 release 构建；实机检查设置窗口各页视觉、原生输入框位置、壁纸删除与导出。

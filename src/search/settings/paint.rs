@@ -9,29 +9,46 @@ use windows_sys::Win32::Graphics::GdiPlus::{
     StringAlignmentCenter, StringAlignmentFar, StringAlignmentNear,
 };
 
+use crate::search::icons::EngineIcons;
 use crate::search::panel::{self, px, PanelLayout};
 use crate::search::render::{self, PanelPaintData};
 use crate::search::settings::layout::{
-    self, ButtonId, Layout, Target, Widget, WidgetKind, FIT_OPTIONS, ICON_SOURCE_LABELS,
-    NAV_LABELS, PAGE_COUNT, PAGE_HINTS, PAGE_TITLES,
+    self, BetweenControl, ButtonId, ButtonStyle, Glyph, Layout, PillTone, Target, Widget,
+    WidgetKind, NAV_LABELS, NAV_SECTIONS, PAGE_COUNT, PAGE_HINTS, PAGE_TITLES,
 };
-use crate::search::icons::EngineIcons;
 use crate::search::settings::model::{PreviewCache, SettingsState, Thumb};
 use crate::ui;
-use crate::web_icons::WebIconSource;
 
 struct SettingsPalette {
     paper: u32,
+    sidebar: u32,
     surface: u32,
     ink: u32,
+    secondary: u32,
     muted: u32,
     line: u32,
+    line_strong: u32,
     accent: u32,
+    accent_dark: u32,
     accent_wash: u32,
     accent_solid: u32,
+    accent_solid_hover: u32,
     on_accent: u32,
     stage: u32,
-    danger: u32,
+    green: u32,
+    green_wash: u32,
+    red: u32,
+    red_line: u32,
+    red_wash: u32,
+    amber: u32,
+    field_bg: u32,
+    segment_bg: u32,
+    segment_active: u32,
+    hover_bg: u32,
+    info_bg: u32,
+    info_ink: u32,
+    footer: u32,
+    shadow: u32,
 }
 
 impl SettingsPalette {
@@ -39,30 +56,66 @@ impl SettingsPalette {
         if dark {
             Self {
                 paper: 0xFF0F_141E,
+                sidebar: 0xFF12_1927,
                 surface: 0xFF17_1F2E,
                 ink: 0xFFE9_EEF8,
+                secondary: 0xFFB6_C2D6,
                 muted: 0xFF93_A1B6,
                 line: 0xFF26_3145,
+                line_strong: 0xFF34_425C,
                 accent: 0xFFA5_B4FC,
+                accent_dark: 0xFFC7_D2FE,
                 accent_wash: 0xFF22_2B42,
                 accent_solid: 0xFF81_8CF8,
+                accent_solid_hover: 0xFFA5_B4FC,
                 on_accent: 0xFF0F_141E,
-                stage: 0xFF19_2130,
-                danger: 0xFFF8_7171,
+                stage: 0xFF1A_2233,
+                green: 0xFF34_D399,
+                green_wash: 0xFF17_352C,
+                red: 0xFFF8_7171,
+                red_line: 0xFF4A_2A33,
+                red_wash: 0xFF2A_1C24,
+                amber: 0xFFFB_BF24,
+                field_bg: 0xFF13_1A28,
+                segment_bg: 0xFF22_2B42,
+                segment_active: 0xFF2B_3650,
+                hover_bg: 0xFF1D_2638,
+                info_bg: 0xFF1D_2638,
+                info_ink: 0xFFA9_B8CF,
+                footer: 0xFF13_1A28,
+                shadow: 0x2800_0000,
             }
         } else {
             Self {
-                paper: 0xFFF5_F6F8,
+                paper: 0xFFF6_F7FA,
+                sidebar: 0xFFFC_FCFE,
                 surface: 0xFFFF_FFFF,
-                ink: 0xFF12_1826,
-                muted: 0xFF66_7085,
-                line: 0xFFE3_E7EE,
-                accent: 0xFF4F_46E5,
-                accent_wash: 0xFFEE_F1FF,
-                accent_solid: 0xFF63_66F1,
+                ink: 0xFF20_232E,
+                secondary: 0xFF62_6A7C,
+                muted: 0xFF80_8798,
+                line: 0xFFE7_E9EF,
+                line_strong: 0xFFD3_D6E0,
+                accent: 0xFF63_5BDF,
+                accent_dark: 0xFF51_48CC,
+                accent_wash: 0xFFEF_EFFF,
+                accent_solid: 0xFF63_5BDF,
+                accent_solid_hover: 0xFF51_48CC,
                 on_accent: 0xFFFF_FFFF,
-                stage: 0xFFEC_EFF6,
-                danger: 0xFFDC_2626,
+                stage: 0xFFEF_F0F6,
+                green: 0xFF21_AB80,
+                green_wash: 0xFFEC_F8F3,
+                red: 0xFFDC_5260,
+                red_line: 0xFFF4_D6DA,
+                red_wash: 0xFFFF_F4F5,
+                amber: 0xFFA5_7B40,
+                field_bg: 0xFFFA_FBFC,
+                segment_bg: 0xFFF1_F2F6,
+                segment_active: 0xFFFF_FFFF,
+                hover_bg: 0xFFF6_F7FA,
+                info_bg: 0xFFF4_F5FC,
+                info_ink: 0xFF73_7B91,
+                footer: 0xFFFF_FFFF,
+                shadow: 0x0A20_304B,
             }
         }
     }
@@ -109,67 +162,248 @@ fn text(
     );
 }
 
-fn draw_nav_glyph(graphics: *mut GpGraphics, index: usize, rect: RECT, color: u32, scale: f32) {
+fn estimate_text_width(value: &str, size: i32) -> i32 {
+    let mut width = 0.0f32;
+    for character in value.chars() {
+        if character.is_ascii() {
+            width += size as f32 * 0.56;
+        } else {
+            width += size as f32;
+        }
+    }
+    width.round().max(1.0) as i32
+}
+
+fn fill_circle(graphics: *mut GpGraphics, cx: i32, cy: i32, radius: i32, color: u32) {
+    let radius = radius.max(1);
+    ui::fill_round_rect(graphics, cx - radius, cy - radius, cx + radius, cy + radius, radius, color);
+}
+
+fn stroke_circle(graphics: *mut GpGraphics, cx: i32, cy: i32, radius: i32, color: u32, width: f32) {
+    let radius = radius.max(1);
+    ui::stroke_round_rect(graphics, cx - radius, cy - radius, cx + radius, cy + radius, radius, color, width);
+}
+
+fn draw_glyph(graphics: *mut GpGraphics, glyph: Glyph, rect: RECT, color: u32, scale: f32) {
     let stroke = (1.6 * scale).max(1.0);
-    let inset = px(scale, 2);
-    let left = rect.left + inset;
-    let top = rect.top + inset;
-    let right = rect.right - inset;
-    let bottom = rect.bottom - inset;
-    let width = (right - left).max(1);
-    let height = (bottom - top).max(1);
-    match index {
-        0 => {
-            // Wallpaper: framed picture with a small sun.
-            ui::stroke_round_rect(graphics, left, top, right, bottom, px(scale, 4), color, stroke);
-            let dot = (width / 5).max(2);
-            ui::fill_round_rect(graphics, left + width / 4, top + height / 5, left + width / 4 + dot, top + height / 5 + dot, dot / 2, color);
-            ui::draw_line(graphics, left + width / 5, bottom - height / 4, left + width / 2, top + height / 2, color, stroke);
-            ui::draw_line(graphics, left + width / 2, top + height / 2, right - width / 5, bottom - height / 4, color, stroke);
+    let l = rect.left;
+    let t = rect.top;
+    let r = rect.right;
+    let b = rect.bottom;
+    let w = (r - l).max(1);
+    let h = (b - t).max(1);
+    let cx = l + w / 2;
+    let cy = t + h / 2;
+    match glyph {
+        Glyph::Wind => {
+            let s = (2.0 * scale).max(1.5);
+            ui::draw_line(graphics, l + w * 12 / 100, t + h * 34 / 100, l + w * 76 / 100, t + h * 34 / 100, color, s);
+            ui::draw_line(graphics, l + w * 22 / 100, t + h * 52 / 100, l + w * 88 / 100, t + h * 52 / 100, color, s);
+            ui::draw_line(graphics, l + w * 14 / 100, t + h * 70 / 100, l + w * 64 / 100, t + h * 70 / 100, color, s);
+            ui::draw_line(graphics, l + w * 76 / 100, t + h * 34 / 100, l + w * 88 / 100, t + h * 26 / 100, color, s);
+            ui::draw_line(graphics, l + w * 88 / 100, t + h * 52 / 100, l + w * 80 / 100, t + h * 62 / 100, color, s);
         }
-        1 => {
-            // Search engine: magnifier.
-            let radius = (width * 9 / 20).max(2);
-            let cx = left + width / 2 - radius / 3;
-            let cy = top + height / 2 - radius / 3;
-            ui::stroke_round_rect(graphics, cx - radius, cy - radius, cx + radius, cy + radius, radius, color, stroke);
-            ui::draw_line(graphics, cx + radius * 7 / 10, cy + radius * 7 / 10, right, bottom, color, stroke);
+        Glyph::Image | Glyph::Images => {
+            ui::stroke_round_rect(graphics, l + w / 10, t + h / 8, r - w / 10, b - h / 8, px(scale, 4), color, stroke);
+            fill_circle(graphics, l + w * 34 / 100, t + h * 34 / 100, (w / 12).max(1), color);
+            ui::draw_line(graphics, l + w * 18 / 100, b - h * 24 / 100, l + w * 44 / 100, t + h * 52 / 100, color, stroke);
+            ui::draw_line(graphics, l + w * 44 / 100, t + h * 52 / 100, l + w * 82 / 100, b - h * 24 / 100, color, stroke);
         }
-        2 => {
-            // Icons: rounded tile with an inner dot.
-            ui::stroke_round_rect(graphics, left, top, right, bottom, px(scale, 5), color, stroke);
-            let inner = (width / 3).max(2);
-            ui::fill_round_rect(
-                graphics, left + width / 2 - inner / 2, top + height / 2 - inner / 2,
-                left + width / 2 + (inner - inner / 2), top + height / 2 + (inner - inner / 2),
-                inner / 3, color,
-            );
-        }
-        3 => {
-            // Hotkey: keycap with two dots.
-            ui::stroke_round_rect(graphics, left, top + height / 6, right, bottom - height / 6, px(scale, 4), color, stroke);
-            let dot = (width / 7).max(2);
-            let cy = top + height / 2;
-            for offset in [width / 3, width * 2 / 3] {
-                ui::fill_round_rect(
-                    graphics, left + offset - dot / 2, cy - dot / 2, left + offset + (dot - dot / 2),
-                    cy + (dot - dot / 2), dot / 2, color,
-                );
+        Glyph::Grid => {
+            let gap = w / 10;
+            let cell = (w - gap) / 2;
+            for row in 0..2 {
+                for col in 0..2 {
+                    let left = l + col * (cell + gap);
+                    let top = t + row * (cell + gap);
+                    ui::stroke_round_rect(graphics, left, top, left + cell, top + cell, px(scale, 2), color, stroke);
+                }
             }
         }
-        _ => {
-            // Data: three bars of different widths.
-            let bar = px(scale, 2).max(2);
-            for (row, fraction) in [1.0f32, 0.7, 0.85].into_iter().enumerate() {
-                let y = top + (height as f32 * (0.15 + row as f32 * 0.32)) as i32;
-                ui::fill_round_rect(
-                    graphics, left, y, left + (width as f32 * fraction) as i32, y + bar, bar / 2, color,
-                );
+        Glyph::Search => {
+            let radius = (w * 30 / 100).max(2);
+            let cx0 = cx - w / 12;
+            let cy0 = cy - h / 12;
+            stroke_circle(graphics, cx0, cy0, radius, color, stroke);
+            ui::draw_line(graphics, cx0 + radius * 7 / 10, cy0 + radius * 7 / 10, r - w / 8, b - h / 8, color, stroke);
+        }
+        Glyph::Keyboard => {
+            ui::stroke_round_rect(graphics, l + w / 12, t + h / 4, r - w / 12, b - h / 4, px(scale, 4), color, stroke);
+            let dot = (w / 12).max(1);
+            let y = t + h * 42 / 100;
+            for frac in [30, 50, 70] {
+                fill_circle(graphics, l + w * frac / 100, y, dot, color);
+            }
+            ui::draw_line(graphics, l + w * 30 / 100, t + h * 66 / 100, l + w * 70 / 100, t + h * 66 / 100, color, stroke);
+        }
+        Glyph::Database => {
+            ui::stroke_round_rect(graphics, l + w / 6, t + h / 10, r - w / 6, b - h / 10, px(scale, 5), color, stroke);
+            ui::draw_line(graphics, l + w / 6, t + h * 38 / 100, r - w / 6, t + h * 38 / 100, color, stroke);
+            ui::draw_line(graphics, l + w / 6, t + h * 62 / 100, r - w / 6, t + h * 62 / 100, color, stroke);
+        }
+        Glyph::Sliders => {
+            for (row, frac) in [(28, 36), (50, 66), (72, 44)] {
+                let y = t + h * row / 100;
+                ui::draw_line(graphics, l + w / 8, y, r - w / 8, y, color, stroke);
+                fill_circle(graphics, l + w * frac / 100, y, (w / 10).max(2), color);
+            }
+        }
+        Glyph::Scan => {
+            let len = w * 26 / 100;
+            let m = w / 8;
+            let left = l + m;
+            let right = r - m;
+            let top = t + m;
+            let bottom = b - m;
+            ui::draw_line(graphics, left, top, left + len, top, color, stroke);
+            ui::draw_line(graphics, left, top, left, top + len, color, stroke);
+            ui::draw_line(graphics, right - len, top, right, top, color, stroke);
+            ui::draw_line(graphics, right, top, right, top + len, color, stroke);
+            ui::draw_line(graphics, left, bottom, left + len, bottom, color, stroke);
+            ui::draw_line(graphics, left, bottom - len, left, bottom, color, stroke);
+            ui::draw_line(graphics, right - len, bottom, right, bottom, color, stroke);
+            ui::draw_line(graphics, right, bottom - len, right, bottom, color, stroke);
+        }
+        Glyph::Plus => {
+            ui::draw_line(graphics, cx, t + h / 5, cx, b - h / 5, color, stroke);
+            ui::draw_line(graphics, l + w / 5, cy, r - w / 5, cy, color, stroke);
+        }
+        Glyph::Shapes => {
+            let radius = (w * 22 / 100).max(2);
+            stroke_circle(graphics, l + w * 34 / 100, t + h * 34 / 100, radius, color, stroke);
+            ui::stroke_round_rect(graphics, l + w * 46 / 100, t + h * 46 / 100, r - w / 10, b - h / 10, px(scale, 3), color, stroke);
+        }
+        Glyph::Refresh => {
+            stroke_circle(graphics, cx, cy, w * 32 / 100, color, stroke);
+            ui::draw_line(graphics, cx + w * 16 / 100, t + h * 12 / 100, cx + w * 30 / 100, t + h * 26 / 100, color, stroke);
+            ui::draw_line(graphics, cx + w * 30 / 100, t + h * 26 / 100, cx + w * 12 / 100, t + h * 28 / 100, color, stroke);
+        }
+        Glyph::MousePointer => {
+            ui::draw_line(graphics, l + w * 28 / 100, t + h * 10 / 100, l + w * 70 / 100, t + h * 58 / 100, color, stroke);
+            ui::draw_line(graphics, l + w * 70 / 100, t + h * 58 / 100, l + w * 46 / 100, t + h * 62 / 100, color, stroke);
+            ui::draw_line(graphics, l + w * 46 / 100, t + h * 62 / 100, l + w * 56 / 100, b - h * 10 / 100, color, stroke);
+            ui::draw_line(graphics, l + w * 56 / 100, b - h * 10 / 100, l + w * 42 / 100, b - h * 14 / 100, color, stroke);
+            ui::draw_line(graphics, l + w * 42 / 100, b - h * 14 / 100, l + w * 32 / 100, t + h * 44 / 100, color, stroke);
+            ui::draw_line(graphics, l + w * 32 / 100, t + h * 44 / 100, l + w * 28 / 100, t + h * 10 / 100, color, stroke);
+        }
+        Glyph::HardDrive => {
+            ui::stroke_round_rect(graphics, l + w / 12, t + h / 4, r - w / 12, b - h / 4, px(scale, 4), color, stroke);
+            fill_circle(graphics, r - w * 28 / 100, cy, (w / 14).max(1), color);
+            ui::draw_line(graphics, l + w * 24 / 100, cy, l + w * 58 / 100, cy, color, stroke);
+        }
+        Glyph::Archive => {
+            ui::stroke_round_rect(graphics, l + w / 10, t + h * 22 / 100, r - w / 10, b - h / 10, px(scale, 3), color, stroke);
+            ui::draw_line(graphics, l + w / 12, t + h * 42 / 100, r - w / 12, t + h * 42 / 100, color, stroke);
+            ui::draw_line(graphics, cx - w / 8, t + h * 58 / 100, cx + w / 8, t + h * 58 / 100, color, stroke);
+        }
+        Glyph::AlertTriangle => {
+            ui::draw_line(graphics, cx, t + h * 12 / 100, l + w * 10 / 100, b - h * 14 / 100, color, stroke);
+            ui::draw_line(graphics, cx, t + h * 12 / 100, r - w * 10 / 100, b - h * 14 / 100, color, stroke);
+            ui::draw_line(graphics, l + w * 10 / 100, b - h * 14 / 100, r - w * 10 / 100, b - h * 14 / 100, color, stroke);
+            ui::draw_line(graphics, cx, t + h * 38 / 100, cx, t + h * 60 / 100, color, stroke);
+            fill_circle(graphics, cx, t + h * 74 / 100, (w / 16).max(1), color);
+        }
+        Glyph::Lock => {
+            ui::stroke_round_rect(graphics, l + w * 18 / 100, t + h * 44 / 100, r - w * 18 / 100, b - h * 12 / 100, px(scale, 3), color, stroke);
+            ui::draw_line(graphics, l + w * 32 / 100, t + h * 44 / 100, l + w * 32 / 100, t + h * 30 / 100, color, stroke);
+            ui::draw_line(graphics, l + w * 32 / 100, t + h * 30 / 100, cx, t + h * 18 / 100, color, stroke);
+            ui::draw_line(graphics, cx, t + h * 18 / 100, r - w * 32 / 100, t + h * 30 / 100, color, stroke);
+            ui::draw_line(graphics, r - w * 32 / 100, t + h * 30 / 100, r - w * 32 / 100, t + h * 44 / 100, color, stroke);
+        }
+        Glyph::FileJson => {
+            ui::stroke_round_rect(graphics, l + w * 20 / 100, t + h * 10 / 100, r - w * 20 / 100, b - h * 10 / 100, px(scale, 3), color, stroke);
+            for frac in [36, 52, 68] {
+                ui::draw_line(graphics, l + w * 34 / 100, t + h * frac / 100, r - w * 34 / 100, t + h * frac / 100, color, stroke);
+            }
+        }
+        Glyph::Check => {
+            ui::draw_line(graphics, l + w * 18 / 100, cy, l + w * 42 / 100, b - h * 24 / 100, color, stroke);
+            ui::draw_line(graphics, l + w * 42 / 100, b - h * 24 / 100, r - w * 16 / 100, t + h * 26 / 100, color, stroke);
+        }
+        Glyph::X => {
+            ui::draw_line(graphics, l + w * 22 / 100, t + h * 22 / 100, r - w * 22 / 100, b - h * 22 / 100, color, stroke);
+            ui::draw_line(graphics, r - w * 22 / 100, t + h * 22 / 100, l + w * 22 / 100, b - h * 22 / 100, color, stroke);
+        }
+        Glyph::RotateCcw => {
+            stroke_circle(graphics, cx, cy, w * 32 / 100, color, stroke);
+            ui::draw_line(graphics, l + w * 16 / 100, t + h * 26 / 100, l + w * 32 / 100, t + h * 14 / 100, color, stroke);
+            ui::draw_line(graphics, l + w * 16 / 100, t + h * 26 / 100, l + w * 34 / 100, t + h * 32 / 100, color, stroke);
+        }
+        Glyph::Upload => {
+            ui::draw_line(graphics, cx, b - h * 22 / 100, cx, t + h * 20 / 100, color, stroke);
+            ui::draw_line(graphics, cx, t + h * 20 / 100, cx - w * 18 / 100, t + h * 38 / 100, color, stroke);
+            ui::draw_line(graphics, cx, t + h * 20 / 100, cx + w * 18 / 100, t + h * 38 / 100, color, stroke);
+            ui::draw_line(graphics, l + w * 20 / 100, b - h * 18 / 100, l + w * 20 / 100, b - h * 10 / 100, color, stroke);
+            ui::draw_line(graphics, l + w * 20 / 100, b - h * 10 / 100, r - w * 20 / 100, b - h * 10 / 100, color, stroke);
+            ui::draw_line(graphics, r - w * 20 / 100, b - h * 18 / 100, r - w * 20 / 100, b - h * 10 / 100, color, stroke);
+        }
+        Glyph::Download => {
+            ui::draw_line(graphics, cx, t + h * 18 / 100, cx, b - h * 28 / 100, color, stroke);
+            ui::draw_line(graphics, cx, b - h * 28 / 100, cx - w * 18 / 100, b - h * 46 / 100, color, stroke);
+            ui::draw_line(graphics, cx, b - h * 28 / 100, cx + w * 18 / 100, b - h * 46 / 100, color, stroke);
+            ui::draw_line(graphics, l + w * 20 / 100, b - h * 18 / 100, l + w * 20 / 100, b - h * 10 / 100, color, stroke);
+            ui::draw_line(graphics, l + w * 20 / 100, b - h * 10 / 100, r - w * 20 / 100, b - h * 10 / 100, color, stroke);
+            ui::draw_line(graphics, r - w * 20 / 100, b - h * 18 / 100, r - w * 20 / 100, b - h * 10 / 100, color, stroke);
+        }
+        Glyph::Folder => {
+            ui::draw_line(graphics, l + w * 14 / 100, t + h * 26 / 100, r - w * 14 / 100, t + h * 26 / 100, color, stroke);
+            ui::draw_line(graphics, l + w * 14 / 100, t + h * 26 / 100, l + w * 14 / 100, b - h * 20 / 100, color, stroke);
+            ui::draw_line(graphics, l + w * 14 / 100, b - h * 20 / 100, r - w * 14 / 100, b - h * 20 / 100, color, stroke);
+            ui::draw_line(graphics, r - w * 14 / 100, t + h * 26 / 100, r - w * 14 / 100, b - h * 20 / 100, color, stroke);
+            ui::draw_line(graphics, l + w * 14 / 100, t + h * 26 / 100, l + w * 30 / 100, t + h * 18 / 100, color, stroke);
+            ui::draw_line(graphics, l + w * 30 / 100, t + h * 18 / 100, l + w * 48 / 100, t + h * 18 / 100, color, stroke);
+        }
+        Glyph::Trash => {
+            ui::draw_line(graphics, l + w * 18 / 100, t + h * 26 / 100, r - w * 18 / 100, t + h * 26 / 100, color, stroke);
+            ui::draw_line(graphics, l + w * 38 / 100, t + h * 16 / 100, r - w * 38 / 100, t + h * 16 / 100, color, stroke);
+            ui::stroke_round_rect(graphics, l + w * 24 / 100, t + h * 26 / 100, r - w * 24 / 100, b - h * 12 / 100, px(scale, 2), color, stroke);
+            ui::draw_line(graphics, cx - w * 8 / 100, t + h * 40 / 100, cx - w * 8 / 100, b - h * 24 / 100, color, stroke);
+            ui::draw_line(graphics, cx + w * 8 / 100, t + h * 40 / 100, cx + w * 8 / 100, b - h * 24 / 100, color, stroke);
+        }
+        Glyph::ArrowUp => {
+            ui::draw_line(graphics, l + w * 22 / 100, b - h * 38 / 100, cx, t + h * 28 / 100, color, stroke);
+            ui::draw_line(graphics, cx, t + h * 28 / 100, r - w * 22 / 100, b - h * 38 / 100, color, stroke);
+        }
+        Glyph::ArrowDown => {
+            ui::draw_line(graphics, l + w * 22 / 100, t + h * 38 / 100, cx, b - h * 28 / 100, color, stroke);
+            ui::draw_line(graphics, cx, b - h * 28 / 100, r - w * 22 / 100, t + h * 38 / 100, color, stroke);
+        }
+        Glyph::Sparkles => {
+            ui::draw_line(graphics, l + w * 34 / 100, t + h * 18 / 100, l + w * 34 / 100, t + h * 62 / 100, color, stroke);
+            ui::draw_line(graphics, l + w * 12 / 100, t + h * 40 / 100, l + w * 56 / 100, t + h * 40 / 100, color, stroke);
+            ui::draw_line(graphics, l + w * 68 / 100, t + h * 52 / 100, l + w * 68 / 100, b - h * 18 / 100, color, stroke);
+            ui::draw_line(graphics, l + w * 46 / 100, t + h * 72 / 100, r - w * 10 / 100, t + h * 72 / 100, color, stroke);
+        }
+        Glyph::Eraser => {
+            ui::draw_line(graphics, l + w * 16 / 100, b - h * 28 / 100, l + w * 56 / 100, t + h * 22 / 100, color, stroke);
+            ui::draw_line(graphics, l + w * 56 / 100, t + h * 22 / 100, r - w * 14 / 100, b - h * 44 / 100, color, stroke);
+            ui::draw_line(graphics, r - w * 14 / 100, b - h * 44 / 100, l + w * 44 / 100, b - h * 22 / 100, color, stroke);
+            ui::draw_line(graphics, l + w * 44 / 100, b - h * 22 / 100, l + w * 16 / 100, b - h * 28 / 100, color, stroke);
+            ui::draw_line(graphics, l + w * 30 / 100, b - h * 22 / 100, l + w * 72 / 100, b - h * 22 / 100, color, stroke);
+        }
+        Glyph::Info => {
+            stroke_circle(graphics, cx, cy, w * 36 / 100, color, stroke);
+            fill_circle(graphics, cx, t + h * 30 / 100, (w / 16).max(1), color);
+            ui::draw_line(graphics, cx, t + h * 44 / 100, cx, b - h * 28 / 100, color, stroke);
+        }
+        Glyph::Pencil => {
+            ui::draw_line(graphics, l + w * 22 / 100, b - h * 22 / 100, r - w * 22 / 100, t + h * 22 / 100, color, stroke);
+            ui::draw_line(graphics, l + w * 22 / 100, b - h * 22 / 100, l + w * 38 / 100, b - h * 24 / 100, color, stroke);
+            ui::draw_line(graphics, r - w * 22 / 100, t + h * 22 / 100, r - w * 16 / 100, t + h * 38 / 100, color, stroke);
+            ui::draw_line(graphics, l + w * 18 / 100, b - h * 18 / 100, l + w * 34 / 100, b - h * 26 / 100, color, stroke);
+        }
+        Glyph::Grip => {
+            let dot = (w / 12).max(1);
+            for row in [30, 50, 70] {
+                for col in [38, 62] {
+                    fill_circle(graphics, l + w * col / 100, t + h * row / 100, dot, color);
+                }
             }
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_button(
     graphics: *mut GpGraphics,
     palette: &SettingsPalette,
@@ -177,21 +411,191 @@ fn draw_button(
     scale: f32,
     rect: RECT,
     label: &str,
-    primary: bool,
+    style: ButtonStyle,
+    glyph: Option<Glyph>,
+    small: bool,
+    hovered: bool,
+    disabled: bool,
+) {
+    let radius = px(scale, if small { 7 } else { 9 });
+    let (fill, border, color) = if disabled {
+        (palette.field_bg, palette.line, palette.muted)
+    } else {
+        match style {
+            ButtonStyle::Primary => {
+                if hovered {
+                    (palette.accent_solid_hover, palette.accent_solid_hover, palette.on_accent)
+                } else {
+                    (palette.accent_solid, palette.accent_solid, palette.on_accent)
+                }
+            }
+            ButtonStyle::Danger => {
+                if hovered {
+                    (palette.red_wash, palette.red, palette.red)
+                } else {
+                    (palette.surface, palette.red_line, palette.red)
+                }
+            }
+            ButtonStyle::Secondary => {
+                if hovered {
+                    (palette.hover_bg, palette.line_strong, palette.ink)
+                } else {
+                    (palette.surface, palette.line, palette.ink)
+                }
+            }
+        }
+    };
+    ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, radius, fill);
+    ui::stroke_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, radius, border, 1.0);
+    let font = px(scale, if small { 11 } else { 12 }).max(9);
+    let bold = style == ButtonStyle::Primary && !disabled;
+    if let Some(glyph) = glyph {
+        let glyph_size = px(scale, if small { 13 } else { 14 }).max(10);
+        let text_w = estimate_text_width(label, font);
+        let gap = px(scale, 5);
+        let total = glyph_size + gap + text_w;
+        let start = rect.left + ((rect.right - rect.left) - total).max(0) / 2;
+        let gtop = (rect.top + rect.bottom) / 2 - glyph_size / 2;
+        draw_glyph(
+            graphics,
+            glyph,
+            RECT { left: start, top: gtop, right: start + glyph_size, bottom: gtop + glyph_size },
+            color,
+            scale,
+        );
+        text(
+            graphics, face, font, bold, label,
+            RECT { left: start + glyph_size + gap, top: rect.top, right: rect.right - px(scale, 4), bottom: rect.bottom },
+            color, StringAlignmentNear, StringAlignmentCenter, true,
+        );
+    } else {
+        text(
+            graphics, face, font, bold, label,
+            RECT { left: rect.left + px(scale, 5), top: rect.top, right: rect.right - px(scale, 5), bottom: rect.bottom },
+            color, StringAlignmentCenter, StringAlignmentCenter, true,
+        );
+    }
+}
+
+fn draw_link(
+    graphics: *mut GpGraphics,
+    palette: &SettingsPalette,
+    face: &[u16],
+    scale: f32,
+    rect: RECT,
+    label: &str,
+    glyph: Option<Glyph>,
     hovered: bool,
 ) {
-    let radius = px(scale, 8);
-    if primary {
-        ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, radius, palette.accent_solid);
-    } else if hovered {
-        ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, radius, palette.accent_wash);
-        ui::stroke_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, radius, palette.accent, scale.max(1.0));
+    let color = if hovered { palette.accent_dark } else { palette.accent };
+    let font = px(scale, 11).max(9);
+    let text_w = estimate_text_width(label, font);
+    if let Some(glyph) = glyph {
+        let glyph_size = px(scale, 13).max(10);
+        let gap = px(scale, 4);
+        let total = glyph_size + gap + text_w;
+        let start = rect.right - total;
+        let gtop = (rect.top + rect.bottom) / 2 - glyph_size / 2;
+        draw_glyph(
+            graphics,
+            glyph,
+            RECT { left: start, top: gtop, right: start + glyph_size, bottom: gtop + glyph_size },
+            color,
+            scale,
+        );
+        text(
+            graphics, face, font, true, label,
+            RECT { left: start + glyph_size + gap, top: rect.top, right: rect.right, bottom: rect.bottom },
+            color, StringAlignmentNear, StringAlignmentCenter, true,
+        );
     } else {
-        ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, radius, palette.surface);
-        ui::stroke_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, radius, palette.line, scale.max(1.0));
+        text(
+            graphics, face, font, true, label,
+            RECT { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
+            color, StringAlignmentFar, StringAlignmentCenter, true,
+        );
     }
-    let color = if primary { palette.on_accent } else { palette.accent };
-    text(graphics, face, px(scale, 12), true, label, rect, color, StringAlignmentCenter, StringAlignmentCenter, true);
+}
+
+fn draw_pill(
+    graphics: *mut GpGraphics,
+    palette: &SettingsPalette,
+    face: &[u16],
+    scale: f32,
+    rect: RECT,
+    value: &str,
+    tone: PillTone,
+    dot: bool,
+) {
+    let (fill, color) = match tone {
+        PillTone::Neutral => (palette.segment_bg, palette.secondary),
+        PillTone::Green => (palette.green_wash, palette.green),
+        PillTone::Accent => (palette.accent_wash, palette.accent),
+    };
+    ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, px(scale, 5), fill);
+    let font = px(scale, 10).max(8);
+    let mut text_left = rect.left + px(scale, 7);
+    if dot {
+        let cy = (rect.top + rect.bottom) / 2;
+        fill_circle(graphics, rect.left + px(scale, 9), cy, px(scale, 3).max(1), color);
+        text_left = rect.left + px(scale, 16);
+    }
+    text(
+        graphics, face, font, false, value,
+        RECT { left: text_left, top: rect.top, right: rect.right - px(scale, 5), bottom: rect.bottom },
+        color, StringAlignmentCenter, StringAlignmentCenter, true,
+    );
+}
+
+fn draw_toggle(
+    graphics: *mut GpGraphics,
+    palette: &SettingsPalette,
+    scale: f32,
+    rect: RECT,
+    on: bool,
+    hovered: bool,
+) {
+    let track_w = px(scale, 38).min((rect.right - rect.left).max(1));
+    let track_h = px(scale, 22).min((rect.bottom - rect.top).max(1));
+    let cx = (rect.left + rect.right) / 2;
+    let cy = (rect.top + rect.bottom) / 2;
+    let track = RECT {
+        left: cx - track_w / 2,
+        top: cy - track_h / 2,
+        right: cx - track_w / 2 + track_w,
+        bottom: cy - track_h / 2 + track_h,
+    };
+    let radius = (track_h / 2).max(1);
+    ui::fill_round_rect(
+        graphics, track.left, track.top, track.right, track.bottom, radius,
+        if on { palette.accent_solid } else { palette.segment_bg },
+    );
+    if !on {
+        ui::stroke_round_rect(
+            graphics, track.left, track.top, track.right, track.bottom, radius, palette.line, 1.0,
+        );
+    }
+    if hovered {
+        ui::stroke_round_rect(
+            graphics, track.left - px(scale, 2), track.top - px(scale, 2),
+            track.right + px(scale, 2), track.bottom + px(scale, 2), radius + px(scale, 2),
+            palette.accent, scale.max(1.0),
+        );
+    }
+    let knob = px(scale, 8).max(2).min(radius - px(scale, 2)).max(2);
+    let knob_cx = if on { track.right - track_h / 2 } else { track.left + track_h / 2 };
+    fill_circle(graphics, knob_cx, cy, knob, 0xFFFF_FFFF);
+}
+
+fn paint_card(graphics: *mut GpGraphics, palette: &SettingsPalette, rect: RECT, scale: f32, danger: bool) {
+    let radius = px(scale, 16);
+    let shadow = RECT { left: rect.left, top: rect.top + px(scale, 2), right: rect.right, bottom: rect.bottom + px(scale, 2) };
+    ui::fill_round_rect(graphics, shadow.left, shadow.top, shadow.right, shadow.bottom, radius, palette.shadow);
+    ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, radius, palette.surface);
+    ui::stroke_round_rect(
+        graphics, rect.left, rect.top, rect.right, rect.bottom, radius,
+        if danger { palette.red_line } else { palette.line }, 1.0,
+    );
 }
 
 fn ensure_thumb(state: &mut SettingsState, reference: &str) {
@@ -271,48 +675,711 @@ fn paint_engine_row(
     rect: RECT,
     hovered: bool,
 ) {
-    // Split the borrow so the row can reuse cached icons without cloning the
-    // name/icon strings on every repaint.
     let SettingsState { draft, icons, assets_dir, .. } = state;
     let Some(engine) = draft.engines.get(index) else {
         return;
     };
     let engine_name = engine.name.as_str();
     let engine_icon = engine.icon.as_deref();
-    let aliases = render::alias_line(engine);
+    let alias = engine.alias_tokens().first().copied().unwrap_or("—").to_string();
+    let radius = px(scale, 10);
     if selected {
-        ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, px(scale, 8), palette.accent_wash);
-        ui::fill_round_rect(
-            graphics, rect.left, rect.top + px(scale, 8), rect.left + px(scale, 3), rect.bottom - px(scale, 8),
-            px(scale, 1), palette.accent,
-        );
+        ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, radius, palette.accent_wash);
     } else if hovered {
-        ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, px(scale, 8), palette.surface);
+        ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, radius, palette.hover_bg);
     }
-    let size = px(scale, 26);
+    let grip_size = px(scale, 12);
+    let grip_rect = RECT {
+        left: rect.left + px(scale, 6),
+        top: (rect.top + rect.bottom) / 2 - grip_size / 2,
+        right: rect.left + px(scale, 6) + grip_size,
+        bottom: (rect.top + rect.bottom) / 2 + grip_size / 2,
+    };
+    draw_glyph(graphics, Glyph::Grip, grip_rect, palette.line_strong, scale);
+    let size = px(scale, 28);
     let top = rect.top + ((rect.bottom - rect.top) - size) / 2;
-    let tile = RECT { left: rect.left + px(scale, 12), top, right: rect.left + px(scale, 12) + size, bottom: top + size };
+    let tile = RECT {
+        left: rect.left + px(scale, 22),
+        top,
+        right: rect.left + px(scale, 22) + size,
+        bottom: top + size,
+    };
     draw_icon_or_placeholder(
-        graphics, icons, assets_dir.as_path(), face, engine_icon, engine_name, tile, px(scale, 6),
+        graphics, icons, assets_dir.as_path(), face, engine_icon, engine_name, tile, px(scale, 7),
     );
-    let name_color = if enabled { palette.ink } else { palette.muted };
+    let dot_r = px(scale, 3).max(2);
+    let dot_cx = rect.right - px(scale, 12);
+    let cy = (rect.top + rect.bottom) / 2;
+    fill_circle(graphics, dot_cx, cy, dot_r, if enabled { palette.green } else { palette.line_strong });
+    let tag_w = px(scale, 46);
+    let tag_h = px(scale, 20);
+    let tag = RECT {
+        left: dot_cx - dot_r - px(scale, 8) - tag_w,
+        top: cy - tag_h / 2,
+        right: dot_cx - dot_r - px(scale, 8),
+        bottom: cy + tag_h / 2,
+    };
+    ui::fill_round_rect(graphics, tag.left, tag.top, tag.right, tag.bottom, px(scale, 5), palette.surface);
+    ui::stroke_round_rect(graphics, tag.left, tag.top, tag.right, tag.bottom, px(scale, 5), palette.line, 1.0);
     text(
-        graphics, face, px(scale, 13), selected, engine_name,
-        RECT { left: tile.right + px(scale, 10), top: rect.top, right: rect.right - px(scale, 168), bottom: rect.bottom },
+        graphics, face, px(scale, 10).max(8), false, &alias,
+        RECT { left: tag.left + px(scale, 2), top: tag.top, right: tag.right - px(scale, 2), bottom: tag.bottom },
+        palette.secondary, StringAlignmentCenter, StringAlignmentCenter, true,
+    );
+    let name_color = if !enabled {
+        palette.muted
+    } else if selected {
+        palette.accent_dark
+    } else {
+        palette.ink
+    };
+    text(
+        graphics, face, px(scale, 12), selected, engine_name,
+        RECT { left: tile.right + px(scale, 10), top: rect.top, right: tag.left - px(scale, 6), bottom: rect.bottom },
         name_color, StringAlignmentNear, StringAlignmentCenter, true,
     );
+}
+
+fn paint_editor_header(
+    graphics: *mut GpGraphics,
+    state: &mut SettingsState,
+    palette: &SettingsPalette,
+    face: &[u16],
+    scale: f32,
+    rect: RECT,
+    control: RECT,
+    icon: Option<&str>,
+    name: &str,
+    enabled: bool,
+) {
+    let hover = state.hover;
+    let size = px(scale, 42);
+    let top = rect.top + ((rect.bottom - rect.top) - size) / 2;
+    let tile = RECT { left: rect.left, top, right: rect.left + size, bottom: top + size };
+    let SettingsState { icons, assets_dir, .. } = state;
+    draw_icon_or_placeholder(
+        graphics, icons, assets_dir.as_path(), face, icon, name, tile, px(scale, 11),
+    );
+    let text_left = tile.right + px(scale, 12);
     text(
-        graphics, face, px(scale, 11), false, &aliases,
-        RECT { left: rect.right - px(scale, 160), top: rect.top, right: rect.right - px(scale, 30), bottom: rect.bottom },
-        palette.muted, StringAlignmentFar, StringAlignmentCenter, true,
+        graphics, face, px(scale, 16), true, name,
+        RECT { left: text_left, top: rect.top + px(scale, 4), right: control.left - px(scale, 8), bottom: rect.top + px(scale, 28) },
+        palette.ink, StringAlignmentNear, StringAlignmentCenter, true,
     );
-    let dot = px(scale, 4).max(2);
-    let cy = (rect.top + rect.bottom) / 2;
-    let cx = rect.right - px(scale, 16);
+    let status = if enabled { "已启用 · 显示在搜索面板" } else { "已停用 · 不会出现在搜索面板" };
+    text(
+        graphics, face, px(scale, 10), false, status,
+        RECT { left: text_left, top: rect.top + px(scale, 26), right: control.left - px(scale, 8), bottom: rect.bottom - px(scale, 2) },
+        palette.muted, StringAlignmentNear, StringAlignmentCenter, true,
+    );
+    draw_toggle(
+        graphics, palette, scale, control, enabled,
+        hover == Some(Target::Button(ButtonId::ToggleEngineEnabled)),
+    );
+}
+
+fn paint_icon_picker(
+    graphics: *mut GpGraphics,
+    state: &mut SettingsState,
+    palette: &SettingsPalette,
+    face: &[u16],
+    scale: f32,
+    rect: RECT,
+    icon: Option<&str>,
+    busy: bool,
+) {
+    let (tile, buttons) = layout::icon_picker_rects(rect, scale);
+    let selected = state.selected_engine;
+    let hover = state.hover;
+    let SettingsState { draft, icons, assets_dir, .. } = state;
+    let preview_name = selected
+        .and_then(|index| draft.engines.get(index))
+        .map(|engine| engine.name.as_str())
+        .unwrap_or("");
+    draw_icon_or_placeholder(
+        graphics, icons, assets_dir.as_path(), face, icon, preview_name, tile, px(scale, 9),
+    );
+    let labels = [if busy { "获取中…" } else { "自动获取" }, "选择文件", "清除"];
+    let glyphs = [Some(Glyph::Sparkles), Some(Glyph::Upload), Some(Glyph::Eraser)];
+    let targets = [ButtonId::FetchIcon, ButtonId::PickIcon, ButtonId::ClearIcon];
+    for (index, button) in buttons.iter().enumerate() {
+        let target = Target::Button(targets[index]);
+        let disabled = busy && index == 0;
+        draw_button(
+            graphics, palette, face, scale, *button, labels[index],
+            ButtonStyle::Secondary, glyphs[index], true,
+            hover == Some(target) && !disabled, disabled,
+        );
+    }
+}
+
+fn paint_button_row(
+    graphics: *mut GpGraphics,
+    palette: &SettingsPalette,
+    face: &[u16],
+    scale: f32,
+    buttons: &[layout::PlacedButton],
+    hover: Option<Target>,
+) {
+    for button in buttons {
+        let hovered = hover == Some(button.spec.target) && !button.spec.disabled;
+        draw_button(
+            graphics, palette, face, scale, button.rect, &button.spec.label,
+            button.spec.style, button.spec.glyph, true, hovered, button.spec.disabled,
+        );
+    }
+}
+
+fn paint_field(
+    graphics: *mut GpGraphics,
+    palette: &SettingsPalette,
+    face: &[u16],
+    scale: f32,
+    widget: &Widget,
+    id: crate::search::settings::model::FieldId,
+    glyph: Option<Glyph>,
+    focused: bool,
+) {
+    let rect = widget.rect;
+    let control = widget.control;
+    if !widget.label.is_empty() {
+        text(
+            graphics, face, px(scale, 12), true, &widget.label,
+            RECT { left: rect.left, top: rect.top, right: rect.right, bottom: rect.top + px(scale, 19) },
+            palette.ink, StringAlignmentNear, StringAlignmentCenter, true,
+        );
+    }
+    let radius = px(scale, 9);
+    ui::fill_round_rect(graphics, control.left, control.top, control.right, control.bottom, radius, palette.surface);
+    ui::stroke_round_rect(
+        graphics, control.left, control.top, control.right, control.bottom, radius,
+        if focused { palette.accent } else { palette.line },
+        if focused { (1.5 * scale).max(1.0) } else { 1.0 },
+    );
+    if let Some(glyph) = glyph {
+        let size = px(scale, 15);
+        let cy = (control.top + control.bottom) / 2;
+        let gx = control.left + px(scale, 10);
+        draw_glyph(
+            graphics, glyph,
+            RECT { left: gx, top: cy - size / 2, right: gx + size, bottom: cy + size / 2 },
+            palette.muted, scale,
+        );
+    }
+    let _ = id;
+}
+
+fn paint_slider(
+    graphics: *mut GpGraphics,
+    palette: &SettingsPalette,
+    face: &[u16],
+    mono: &[u16],
+    scale: f32,
+    widget: &Widget,
+    value: i32,
+    min: i32,
+    max: i32,
+    display: &str,
+    active: bool,
+    hovered: bool,
+) {
+    let rect = widget.rect;
+    let control = widget.control;
+    let label_w = control.left - rect.left;
+    text(
+        graphics, face, px(scale, 12), false, &widget.label,
+        RECT { left: rect.left, top: rect.top, right: rect.left + label_w - px(scale, 6), bottom: rect.bottom },
+        palette.ink, StringAlignmentNear, StringAlignmentCenter, true,
+    );
+    let track = layout::slider_track(control, scale);
+    let mid = (track.top + track.bottom) / 2;
+    let fraction = if max > min {
+        ((value - min) as f32 / (max - min) as f32).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let x = track.left + ((track.right - track.left) as f32 * fraction).round() as i32;
+    let thickness = px(scale, 5).max(2);
     ui::fill_round_rect(
-        graphics, cx - dot, cy - dot, cx + dot, cy + dot, dot,
-        if enabled { palette.accent_solid } else { palette.line },
+        graphics, track.left, mid - thickness / 2, track.right, mid + thickness / 2,
+        thickness / 2, palette.segment_bg,
     );
+    if x > track.left {
+        ui::fill_round_rect(
+            graphics, track.left, mid - thickness / 2, x, mid + thickness / 2,
+            thickness / 2, palette.accent,
+        );
+    }
+    let knob = px(scale, 7).max(3);
+    if active || hovered {
+        fill_circle(graphics, x, mid, knob + px(scale, 4), palette.accent_wash);
+    }
+    fill_circle(graphics, x, mid, knob, palette.surface);
+    stroke_circle(graphics, x, mid, knob, palette.accent, (2.0 * scale).max(1.5));
+    let value_rect = layout::slider_value_rect(track, scale);
+    ui::fill_round_rect(
+        graphics, value_rect.left, value_rect.top, value_rect.right, value_rect.bottom,
+        px(scale, 7), palette.field_bg,
+    );
+    ui::stroke_round_rect(
+        graphics, value_rect.left, value_rect.top, value_rect.right, value_rect.bottom,
+        px(scale, 7), palette.line, 1.0,
+    );
+    text(
+        graphics, mono, px(scale, 11).max(9), false, display,
+        RECT { left: value_rect.left + px(scale, 2), top: value_rect.top, right: value_rect.right - px(scale, 2), bottom: value_rect.bottom },
+        palette.ink, StringAlignmentCenter, StringAlignmentCenter, false,
+    );
+}
+
+fn paint_segment(
+    graphics: *mut GpGraphics,
+    palette: &SettingsPalette,
+    face: &[u16],
+    scale: f32,
+    widget: &Widget,
+    segment: layout::SegmentId,
+    options: &'static [&'static str],
+    selected: usize,
+    hover: Option<Target>,
+) {
+    let rect = widget.rect;
+    let control = widget.control;
+    if !widget.label.is_empty() {
+        text(
+            graphics, face, px(scale, 12), false, &widget.label,
+            RECT { left: rect.left, top: rect.top, right: control.left - px(scale, 8), bottom: rect.bottom },
+            palette.ink, StringAlignmentNear, StringAlignmentCenter, true,
+        );
+    }
+    ui::fill_round_rect(
+        graphics, control.left, control.top, control.right, control.bottom,
+        px(scale, 9), palette.segment_bg,
+    );
+    let option_rects = layout::segment_option_rects(control, scale, options.len());
+    for (index, option) in options.iter().enumerate() {
+        let option_rect = option_rects[index];
+        let active = index == selected;
+        if active {
+            ui::fill_round_rect(
+                graphics, option_rect.left, option_rect.top, option_rect.right, option_rect.bottom,
+                px(scale, 7), palette.segment_active,
+            );
+            ui::stroke_round_rect(
+                graphics, option_rect.left, option_rect.top, option_rect.right, option_rect.bottom,
+                px(scale, 7), palette.line, 1.0,
+            );
+        }
+        let hovered = hover == Some(Target::Segment(segment, index));
+        let color = if active {
+            palette.ink
+        } else if hovered {
+            palette.ink
+        } else {
+            palette.secondary
+        };
+        text(
+            graphics, face, px(scale, 11).max(9), active, *option,
+            RECT {
+                left: option_rect.left + px(scale, 2),
+                top: option_rect.top,
+                right: option_rect.right - px(scale, 2),
+                bottom: option_rect.bottom,
+            },
+            color, StringAlignmentCenter, StringAlignmentCenter, true,
+        );
+    }
+}
+
+fn paint_between(
+    graphics: *mut GpGraphics,
+    palette: &SettingsPalette,
+    face: &[u16],
+    scale: f32,
+    widget: &Widget,
+    title: &str,
+    desc: &str,
+    control: &BetweenControl,
+    hover: Option<Target>,
+) {
+    let rect = widget.rect;
+    let control_rect = widget.control;
+    let text_right = control_rect.left - px(scale, 12);
+    text(
+        graphics, face, px(scale, 13), true, title,
+        RECT { left: rect.left, top: rect.top + px(scale, 5), right: text_right, bottom: rect.top + px(scale, 27) },
+        palette.ink, StringAlignmentNear, StringAlignmentCenter, true,
+    );
+    text(
+        graphics, face, px(scale, 11), false, desc,
+        RECT { left: rect.left, top: rect.top + px(scale, 25), right: text_right, bottom: rect.bottom - px(scale, 3) },
+        palette.muted, StringAlignmentNear, StringAlignmentCenter, true,
+    );
+    match control {
+        BetweenControl::Toggle { target, on } => {
+            draw_toggle(graphics, palette, scale, control_rect, *on, hover == Some(*target));
+        }
+        BetweenControl::Button { target, label, style, glyph } => {
+            draw_button(
+                graphics, palette, face, scale, control_rect, label, *style, *glyph, false,
+                hover == Some(*target), false,
+            );
+        }
+    }
+}
+
+fn paint_key_stage(
+    graphics: *mut GpGraphics,
+    palette: &SettingsPalette,
+    face: &[u16],
+    scale: f32,
+    rect: RECT,
+    modifiers: u32,
+    key: u32,
+    capturing: bool,
+) {
+    let radius = px(scale, 12);
+    ui::fill_round_rect(
+        graphics, rect.left, rect.top, rect.right, rect.bottom, radius,
+        if capturing { palette.accent_wash } else { palette.field_bg },
+    );
+    ui::stroke_round_rect(
+        graphics, rect.left, rect.top, rect.right, rect.bottom, radius,
+        if capturing { palette.accent } else { palette.line },
+        if capturing { (1.5 * scale).max(1.0) } else { 1.0 },
+    );
+    let cy = (rect.top + rect.bottom) / 2;
+    if capturing {
+        text(
+            graphics, face, px(scale, 15), true, "请按下新的组合键…", rect,
+            palette.accent, StringAlignmentCenter, StringAlignmentCenter, true,
+        );
+        return;
+    }
+    let hotkey = crate::search::model::SearchHotkey { modifiers, key, extra: Default::default() };
+    let tokens: Vec<String> = hotkey.label().split(" + ").map(|token| token.to_string()).collect();
+    let font = px(scale, 17).max(11);
+    let key_h = px(scale, 46);
+    let gap = px(scale, 8);
+    let plus_w = px(scale, 14);
+    let widths: Vec<i32> = tokens
+        .iter()
+        .map(|token| (estimate_text_width(token, font) + px(scale, 26)).max(px(scale, 46)))
+        .collect();
+    let total_w: i32 = widths.iter().sum::<i32>()
+        + (tokens.len().saturating_sub(1) as i32) * (plus_w + gap * 2);
+    let mut x = (rect.left + rect.right) / 2 - total_w / 2;
+    for (index, token) in tokens.iter().enumerate() {
+        let w = widths[index];
+        let kbd = RECT { left: x, top: cy - key_h / 2, right: x + w, bottom: cy + key_h / 2 };
+        ui::fill_round_rect(graphics, kbd.left, kbd.top, kbd.right, kbd.bottom, px(scale, 10), palette.surface);
+        ui::stroke_round_rect(graphics, kbd.left, kbd.top, kbd.right, kbd.bottom, px(scale, 10), palette.line_strong, 1.0);
+        ui::draw_line(
+            graphics, kbd.left + px(scale, 9), kbd.bottom - px(scale, 2),
+            kbd.right - px(scale, 9), kbd.bottom - px(scale, 2), palette.line, (2.0 * scale).max(1.0),
+        );
+        text(
+            graphics, face, font, true, token,
+            RECT { left: kbd.left + px(scale, 4), top: kbd.top, right: kbd.right - px(scale, 4), bottom: kbd.bottom - px(scale, 2) },
+            palette.ink, StringAlignmentCenter, StringAlignmentCenter, false,
+        );
+        x += w;
+        if index + 1 < tokens.len() {
+            text(
+                graphics, face, px(scale, 15), false, "+",
+                RECT { left: x + gap, top: rect.top, right: x + gap + plus_w, bottom: rect.bottom },
+                palette.muted, StringAlignmentCenter, StringAlignmentCenter, false,
+            );
+            x += plus_w + gap * 2;
+        }
+    }
+}
+
+fn paint_icon_showcase(
+    graphics: *mut GpGraphics,
+    state: &mut SettingsState,
+    palette: &SettingsPalette,
+    face: &[u16],
+    scale: f32,
+    rect: RECT,
+) {
+    let radius = px(scale, 12);
+    ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, radius, palette.accent_wash);
+    ui::stroke_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, radius, palette.line, 1.0);
+    let samples: Vec<(Option<String>, String)> = state
+        .draft
+        .engines
+        .iter()
+        .filter(|engine| engine.enabled)
+        .take(6)
+        .map(|engine| (engine.icon.clone(), engine.name.clone()))
+        .collect();
+    if samples.is_empty() {
+        text(
+            graphics, face, px(scale, 12), false, "暂无启用的搜索引擎", rect,
+            palette.muted, StringAlignmentCenter, StringAlignmentCenter, true,
+        );
+        return;
+    }
+    let icon_size = ((state.draft.icon.size as f32) * scale).round().clamp(px(scale, 20) as f32, px(scale, 56) as f32) as i32;
+    let icon_radius = ((state.draft.icon.radius as f32) * scale).round() as i32;
+    let slot_w = ((rect.right - rect.left) / 6).max(1);
+    let icon_cy = rect.top + px(scale, 56);
+    let SettingsState { icons, assets_dir, .. } = state;
+    for (slot, (icon, name)) in samples.iter().enumerate() {
+        let center_x = rect.left + slot_w * slot as i32 + slot_w / 2;
+        let left = center_x - icon_size / 2;
+        let top = icon_cy - icon_size / 2;
+        let tile = RECT { left, top, right: left + icon_size, bottom: top + icon_size };
+        draw_icon_or_placeholder(
+            graphics, icons, assets_dir.as_path(), face, icon.as_deref(), name, tile, icon_radius,
+        );
+        text(
+            graphics, face, px(scale, 11).max(9), false, name,
+            RECT { left: rect.left + slot_w * slot as i32 + px(scale, 4), top: rect.top + px(scale, 96), right: rect.left + slot_w * (slot as i32 + 1) - px(scale, 4), bottom: rect.top + px(scale, 118) },
+            palette.secondary, StringAlignmentCenter, StringAlignmentCenter, true,
+        );
+    }
+}
+
+fn paint_wallpaper_grid(
+    graphics: *mut GpGraphics,
+    state: &mut SettingsState,
+    palette: &SettingsPalette,
+    face: &[u16],
+    scale: f32,
+    rect: RECT,
+    items: &[layout::WallpaperItem],
+) {
+    let gap_x = px(scale, 10);
+    let gap_y = px(scale, 10);
+    let thumb_h = px(scale, 72);
+    let label_h = px(scale, 18);
+    let cell_h = thumb_h + px(scale, 5) + label_h;
+    let inner_w = rect.right - rect.left;
+    let cell_w = ((inner_w - gap_x * 2) / 3).max(1);
+    let hover = state.hover;
+    let total_cells = items.len() + 1;
+    for index in 0..total_cells {
+        let row = index as i32 / 3;
+        let col = index as i32 % 3;
+        let left = rect.left + col * (cell_w + gap_x);
+        let top = rect.top + row * (cell_h + gap_y);
+        let cell = RECT { left, top, right: left + cell_w, bottom: top + cell_h };
+        let thumb = RECT { left, top, right: left + cell_w, bottom: top + thumb_h };
+        if index < items.len() {
+            let item = &items[index];
+            let tile_radius = px(scale, 10);
+            ui::fill_round_rect(graphics, thumb.left, thumb.top, thumb.right, thumb.bottom, tile_radius, palette.stage);
+            ensure_thumb(state, &item.reference);
+            let inset = px(scale, 4);
+            let inner = RECT {
+                left: thumb.left + inset,
+                top: thumb.top + inset,
+                right: thumb.right - inset,
+                bottom: thumb.bottom - inset,
+            };
+            if let Some(thumb_image) = state.thumbs.get(&item.reference) {
+                let target_w = (inner.right - inner.left).max(1);
+                let target_h = (inner.bottom - inner.top).max(1);
+                let factor = (target_w as f32 / thumb_image.width.max(1) as f32)
+                    .min(target_h as f32 / thumb_image.height.max(1) as f32);
+                let draw_w = ((thumb_image.width.max(1) as f32 * factor).round() as i32).clamp(1, target_w);
+                let draw_h = ((thumb_image.height.max(1) as f32 * factor).round() as i32).clamp(1, target_h);
+                let draw_x = inner.left + (target_w - draw_w) / 2;
+                let draw_y = inner.top + (target_h - draw_h) / 2;
+                unsafe {
+                    GdipDrawImageRectRectI(
+                        graphics, thumb_image.image(), draw_x, draw_y, draw_w, draw_h,
+                        0, 0, thumb_image.width, thumb_image.height, 2, null(), 0, null_mut(),
+                    );
+                }
+            } else {
+                let size = px(scale, 22);
+                draw_glyph(
+                    graphics, Glyph::Image,
+                    RECT { left: (thumb.left + thumb.right) / 2 - size / 2, top: (thumb.top + thumb.bottom) / 2 - size / 2, right: (thumb.left + thumb.right) / 2 + size / 2, bottom: (thumb.top + thumb.bottom) / 2 + size / 2 },
+                    palette.muted, scale,
+                );
+            }
+            let hovered = hover == Some(Target::WallpaperThumb(index));
+            if item.selected {
+                ui::stroke_round_rect(
+                    graphics, thumb.left - px(scale, 2), thumb.top - px(scale, 2),
+                    thumb.right + px(scale, 2), thumb.bottom + px(scale, 2), tile_radius + px(scale, 1),
+                    palette.accent, (2.0 * scale).max(1.5),
+                );
+            } else if hovered {
+                ui::stroke_round_rect(
+                    graphics, thumb.left, thumb.top, thumb.right, thumb.bottom, tile_radius,
+                    palette.accent, (1.5 * scale).max(1.0),
+                );
+            } else {
+                ui::stroke_round_rect(
+                    graphics, thumb.left, thumb.top, thumb.right, thumb.bottom, tile_radius,
+                    palette.line, 1.0,
+                );
+            }
+            if item.selected {
+                let badge_r = px(scale, 8);
+                let bcx = thumb.right - px(scale, 12);
+                let bcy = thumb.bottom - px(scale, 12);
+                fill_circle(graphics, bcx, bcy, badge_r, palette.accent_solid);
+                let check = px(scale, 10);
+                draw_glyph(
+                    graphics, Glyph::Check,
+                    RECT { left: bcx - check / 2, top: bcy - check / 2, right: bcx + check / 2, bottom: bcy + check / 2 },
+                    0xFFFF_FFFF, scale,
+                );
+            }
+            // Delete badge (top-right).
+            let badge = px(scale, 18);
+            let delete_rect = RECT {
+                left: thumb.right - badge - px(scale, 3),
+                top: thumb.top + px(scale, 3),
+                right: thumb.right - px(scale, 3),
+                bottom: thumb.top + px(scale, 3) + badge,
+            };
+            let delete_hover = hover == Some(Target::DeleteWallpaper(index));
+            let (db_fill, db_border, db_color) = if delete_hover {
+                (palette.red, palette.red, 0xFFFF_FFFF)
+            } else {
+                (palette.surface, palette.line, palette.secondary)
+            };
+            ui::fill_round_rect(
+                graphics, delete_rect.left, delete_rect.top, delete_rect.right, delete_rect.bottom,
+                px(scale, 6), db_fill,
+            );
+            ui::stroke_round_rect(
+                graphics, delete_rect.left, delete_rect.top, delete_rect.right, delete_rect.bottom,
+                px(scale, 6), db_border, 1.0,
+            );
+            let x_size = px(scale, 9);
+            let dcx = (delete_rect.left + delete_rect.right) / 2;
+            let dcy = (delete_rect.top + delete_rect.bottom) / 2;
+            draw_glyph(
+                graphics, Glyph::X,
+                RECT { left: dcx - x_size / 2, top: dcy - x_size / 2, right: dcx + x_size / 2, bottom: dcy + x_size / 2 },
+                db_color, scale,
+            );
+            let file_name = Path::new(&item.reference)
+                .file_stem()
+                .and_then(|value| value.to_str())
+                .unwrap_or(item.reference.as_str());
+            text(
+                graphics, face, px(scale, 11).max(9), item.selected, file_name,
+                RECT { left: cell.left + px(scale, 2), top: thumb.bottom + px(scale, 5), right: cell.right - px(scale, 2), bottom: cell.bottom },
+                if item.selected { palette.accent } else { palette.secondary },
+                StringAlignmentCenter, StringAlignmentCenter, true,
+            );
+        } else {
+            let upload_hover = hover == Some(Target::Button(ButtonId::PickWallpaper));
+            let tile_radius = px(scale, 10);
+            ui::fill_round_rect(
+                graphics, thumb.left, thumb.top, thumb.right, thumb.bottom, tile_radius,
+                if upload_hover { palette.accent_wash } else { palette.field_bg },
+            );
+            ui::stroke_round_rect(
+                graphics, thumb.left, thumb.top, thumb.right, thumb.bottom, tile_radius,
+                if upload_hover { palette.accent } else { palette.line_strong }, 1.0,
+            );
+            let plus = px(scale, 22);
+            let pcx = (thumb.left + thumb.right) / 2;
+            let pcy = (thumb.top + thumb.bottom) / 2;
+            draw_glyph(
+                graphics, Glyph::Plus,
+                RECT { left: pcx - plus / 2, top: pcy - plus / 2, right: pcx + plus / 2, bottom: pcy + plus / 2 },
+                if upload_hover { palette.accent } else { palette.muted }, scale,
+            );
+            text(
+                graphics, face, px(scale, 11).max(9), false, "添加图片",
+                RECT { left: cell.left + px(scale, 2), top: thumb.bottom + px(scale, 5), right: cell.right - px(scale, 2), bottom: cell.bottom },
+                if upload_hover { palette.accent } else { palette.secondary },
+                StringAlignmentCenter, StringAlignmentCenter, true,
+            );
+        }
+    }
+}
+
+fn paint_data_row(
+    graphics: *mut GpGraphics,
+    palette: &SettingsPalette,
+    face: &[u16],
+    scale: f32,
+    rect: RECT,
+    glyph: Glyph,
+    title: &str,
+    desc: &str,
+    pill: &str,
+    divider: bool,
+) {
+    let symbol = px(scale, 38);
+    let top = rect.top + ((rect.bottom - rect.top) - symbol) / 2;
+    let box_rect = RECT { left: rect.left + px(scale, 2), top, right: rect.left + px(scale, 2) + symbol, bottom: top + symbol };
+    ui::fill_round_rect(graphics, box_rect.left, box_rect.top, box_rect.right, box_rect.bottom, px(scale, 10), palette.accent_wash);
+    let gs = px(scale, 18);
+    let gcx = (box_rect.left + box_rect.right) / 2;
+    let gcy = (box_rect.top + box_rect.bottom) / 2;
+    draw_glyph(
+        graphics, glyph,
+        RECT { left: gcx - gs / 2, top: gcy - gs / 2, right: gcx + gs / 2, bottom: gcy + gs / 2 },
+        palette.accent, scale,
+    );
+    let font = px(scale, 11).max(9);
+    let pill_w = (estimate_text_width(pill, font) + px(scale, 16)).max(px(scale, 40));
+    let pill_h = px(scale, 22);
+    let pill_rect = RECT {
+        left: rect.right - pill_w,
+        top: (rect.top + rect.bottom) / 2 - pill_h / 2,
+        right: rect.right,
+        bottom: (rect.top + rect.bottom) / 2 + pill_h / 2,
+    };
+    draw_pill(graphics, palette, face, scale, pill_rect, pill, PillTone::Neutral, false);
+    let text_left = box_rect.right + px(scale, 12);
+    let text_right = pill_rect.left - px(scale, 10);
+    text(
+        graphics, face, px(scale, 13), true, title,
+        RECT { left: text_left, top: rect.top + px(scale, 12), right: text_right, bottom: rect.top + px(scale, 32) },
+        palette.ink, StringAlignmentNear, StringAlignmentCenter, true,
+    );
+    text(
+        graphics, face, font, false, desc,
+        RECT { left: text_left, top: rect.top + px(scale, 30), right: text_right, bottom: rect.bottom - px(scale, 10) },
+        palette.muted, StringAlignmentNear, StringAlignmentCenter, true,
+    );
+    if divider {
+        ui::draw_line(graphics, rect.left, rect.bottom - 1, rect.right, rect.bottom - 1, palette.line, 1.0);
+    }
+}
+
+fn paint_info_box(
+    graphics: *mut GpGraphics,
+    palette: &SettingsPalette,
+    face: &[u16],
+    scale: f32,
+    rect: RECT,
+    lines: &[String],
+    glyph: Glyph,
+) {
+    ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, px(scale, 10), palette.info_bg);
+    let size = px(scale, 15);
+    let gx = rect.left + px(scale, 12);
+    let gy = rect.top + px(scale, 11);
+    draw_glyph(
+        graphics, glyph,
+        RECT { left: gx, top: gy, right: gx + size, bottom: gy + size },
+        palette.accent, scale,
+    );
+    let line_h = px(scale, 18);
+    let mut y = rect.top + px(scale, 10);
+    for line in lines {
+        text(
+            graphics, face, px(scale, 11).max(9), false, line,
+            RECT { left: gx + size + px(scale, 8), top: y, right: rect.right - px(scale, 10), bottom: y + line_h },
+            palette.info_ink, StringAlignmentNear, StringAlignmentCenter, true,
+        );
+        y += line_h;
+    }
 }
 
 fn paint_widget(
@@ -327,236 +1394,438 @@ fn paint_widget(
     let scale = layout.scale;
     let rect = widget.rect;
     let control = widget.control;
-    // Derive from this widget's own column so right-hand columns (engine
-    // editor) label correctly instead of snapping back to the left column.
-    let label_rect = RECT {
-        left: rect.left + px(scale, 4),
-        top: rect.top,
-        right: control.left - px(scale, 10),
-        bottom: rect.bottom,
-    };
-    let hovered = |target: Target, state: &SettingsState| state.hover == Some(target);
+    let hover = state.hover;
     match &widget.kind {
-        WidgetKind::Subheading { text: value } => {
+        WidgetKind::Card { danger } => {
+            paint_card(graphics, palette, rect, scale, *danger);
+        }
+        WidgetKind::CardHeader { glyph, title, danger } => {
+            let size = px(scale, 16);
+            let cy = (rect.top + rect.bottom) / 2;
+            let mut text_left = rect.left;
+            if let Some(glyph) = glyph {
+                let gtop = cy - size / 2;
+                draw_glyph(
+                    graphics, *glyph,
+                    RECT { left: rect.left, top: gtop, right: rect.left + size, bottom: gtop + size },
+                    if *danger { palette.red } else { palette.secondary }, scale,
+                );
+                text_left = rect.left + size + px(scale, 8);
+            }
             text(
-                graphics, face, px(scale, 14), true, value,
-                RECT { left: rect.left + px(scale, 4), top: rect.top + px(scale, 6), right: rect.right, bottom: rect.bottom - px(scale, 4) },
+                graphics, face, px(scale, 14), true, title,
+                RECT { left: text_left, top: rect.top, right: rect.right, bottom: rect.bottom },
                 palette.ink, StringAlignmentNear, StringAlignmentCenter, true,
             );
         }
-        WidgetKind::Note { text: value } => {
-            text(
-                graphics, face, px(scale, 12), false, value,
-                RECT { left: rect.left + px(scale, 4), top: rect.top, right: rect.right, bottom: rect.bottom },
-                palette.muted, StringAlignmentNear, StringAlignmentCenter, true,
-            );
+        WidgetKind::Button { target, label, style, glyph, small, disabled } => {
+            let hovered = hover == Some(*target) && !*disabled;
+            draw_button(graphics, palette, face, scale, rect, label, *style, *glyph, *small, hovered, *disabled);
         }
-        WidgetKind::Toggle { on, .. } => {
-            text(graphics, face, px(scale, 13), false, &widget.label, label_rect, palette.ink, StringAlignmentNear, StringAlignmentCenter, true);
-            let top = control.top + px(scale, 6);
-            let bottom = control.bottom - px(scale, 6);
-            let radius = ((bottom - top) / 2).max(1);
-            ui::fill_round_rect(
-                graphics, control.left, top, control.right, bottom, radius,
-                if *on { palette.accent_solid } else { palette.line },
-            );
-            let knob = px(scale, 9).min(radius - px(scale, 2)).max(2);
-            let cx = if *on { control.right - px(scale, 14) } else { control.left + px(scale, 14) };
-            let cy = (top + bottom) / 2;
-            ui::fill_round_rect(graphics, cx - knob, cy - knob, cx + knob, cy + knob, knob, 0xFFFF_FFFF);
+        WidgetKind::Link { target, label, glyph } => {
+            draw_link(graphics, palette, face, scale, rect, label, *glyph, hover == Some(*target));
+        }
+        WidgetKind::Pill { text: value, tone } => {
+            draw_pill(graphics, palette, face, scale, rect, value, *tone, *tone == PillTone::Green);
+        }
+        WidgetKind::Between { title, desc, control: between } => {
+            paint_between(graphics, palette, face, scale, widget, title, desc, between, hover);
         }
         WidgetKind::Slider { target, value, min, max, display } => {
-            text(graphics, face, px(scale, 13), false, &widget.label, label_rect, palette.ink, StringAlignmentNear, StringAlignmentCenter, true);
-            let track = layout::slider_track(control, scale);
-            let mid = (track.top + track.bottom) / 2;
-            let fraction = if max > min {
-                ((*value - min) as f32 / (max - min) as f32).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let x = track.left + ((track.right - track.left) as f32 * fraction).round() as i32;
-            let thickness = px(scale, 4).max(2) as f32;
-            ui::draw_line(graphics, track.left, mid, track.right, mid, palette.line, thickness);
-            if x > track.left {
-                ui::draw_line(graphics, track.left, mid, x, mid, palette.accent, thickness);
-            }
-            let knob = px(scale, 6).max(3);
-            ui::fill_round_rect(graphics, x - knob, mid - knob, x + knob, mid + knob, knob, palette.accent);
-            if state.drag.as_ref().is_some_and(|(drag_target, _)| drag_target == target) || hovered(*target, state) {
-                ui::stroke_round_rect(graphics, x - knob - px(scale, 3), mid - knob - px(scale, 3), x + knob + px(scale, 3), mid + knob + px(scale, 3), knob + px(scale, 3), palette.accent, scale.max(1.0));
-            }
-            text(
-                graphics, mono, px(scale, 12), false, display,
-                RECT { left: track.right + px(scale, 4), top: control.top, right: control.right, bottom: control.bottom },
-                palette.ink, StringAlignmentFar, StringAlignmentCenter, false,
+            let active = state.drag.as_ref().is_some_and(|(drag_target, _)| drag_target == target);
+            paint_slider(
+                graphics, palette, face, mono, scale, widget, *value, *min, *max, display,
+                active, hover == Some(*target),
             );
         }
         WidgetKind::Segment { segment, options, selected } => {
-            text(graphics, face, px(scale, 13), false, &widget.label, label_rect, palette.ink, StringAlignmentNear, StringAlignmentCenter, true);
-            let radius = px(scale, 8);
-            ui::fill_round_rect(graphics, control.left, control.top, control.right, control.bottom, radius, palette.surface);
-            ui::stroke_round_rect(graphics, control.left, control.top, control.right, control.bottom, radius, palette.line, scale.max(1.0));
-            let count = options.len().max(1) as i32;
-            let width = (control.right - control.left) / count;
-            for (index, option) in options.iter().enumerate() {
-                let left = control.left + index as i32 * width;
-                let right = if index + 1 == options.len() { control.right } else { control.left + (index as i32 + 1) * width };
-                let option_rect = RECT { left, top: control.top + px(scale, 3), right, bottom: control.bottom - px(scale, 3) };
-                let active = index == *selected;
-                let option_hover = state.hover == Some(Target::Segment(*segment, index));
-                if active {
-                    ui::fill_round_rect(graphics, option_rect.left, option_rect.top, option_rect.right, option_rect.bottom, px(scale, 6), palette.accent_wash);
-                }
-                let color = if active { palette.accent } else if option_hover { palette.ink } else { palette.muted };
-                text(
-                    graphics, face, px(scale, 11), active, *option,
-                    RECT { left: option_rect.left + px(scale, 2), top: option_rect.top, right: option_rect.right - px(scale, 2), bottom: option_rect.bottom },
-                    color, StringAlignmentCenter, StringAlignmentCenter, true,
-                );
-            }
+            paint_segment(graphics, palette, face, scale, widget, *segment, *options, *selected, hover);
         }
-        WidgetKind::Button { target, label, primary } => {
-            if !widget.label.is_empty() {
-                text(graphics, face, px(scale, 13), false, &widget.label, label_rect, palette.ink, StringAlignmentNear, StringAlignmentCenter, true);
-            }
-            draw_button(graphics, palette, face, scale, control, label, *primary, hovered(*target, state));
-        }
-        WidgetKind::Buttons { items } => {
-            let count = items.len().max(1) as i32;
-            let gap = px(scale, 8);
-            let total = control.right - control.left;
-            let button_w = ((total - gap * (count - 1)) / count).min(px(scale, 160)).max(1);
-            let mut left = control.left;
-            for (target, label) in items {
-                let button = RECT { left, top: control.top, right: left + button_w, bottom: control.bottom };
-                draw_button(graphics, palette, face, scale, button, label, false, hovered(*target, state));
-                left += button_w + gap;
-            }
-        }
-        WidgetKind::Field { .. } => {
-            text(graphics, face, px(scale, 13), false, &widget.label, label_rect, palette.ink, StringAlignmentNear, StringAlignmentCenter, true);
-            ui::fill_round_rect(graphics, control.left, control.top, control.right, control.bottom, px(scale, 8), palette.surface);
-            ui::stroke_round_rect(graphics, control.left, control.top, control.right, control.bottom, px(scale, 8), palette.line, scale.max(1.0));
-        }
-        WidgetKind::EngineRow { index, selected, enabled } => {
-            let is_hover = state.hover == Some(Target::EngineRow(*index));
-            paint_engine_row(graphics, state, palette, face, scale, *index, *selected, *enabled, rect, is_hover);
+        WidgetKind::Field { id, glyph } => {
+            let focused = state.focus == Some(Target::Field(*id));
+            paint_field(graphics, palette, face, scale, widget, *id, *glyph, focused);
         }
         WidgetKind::IconPicker { icon, busy } => {
-            let (tile, buttons) = layout::icon_picker_rects(control, scale);
-            let selected = state.selected_engine;
-            let SettingsState { draft, icons, assets_dir, .. } = state;
-            let preview_name = selected
-                .and_then(|index| draft.engines.get(index))
-                .map(|engine| engine.name.as_str())
-                .unwrap_or("");
-            // Label sits to the left of the preview tile.
-            text(
-                graphics, face, px(scale, 13), false, "图标",
-                RECT { left: rect.left + px(scale, 4), top: rect.top, right: tile.left - px(scale, 8), bottom: rect.bottom },
-                palette.ink, StringAlignmentNear, StringAlignmentCenter, true,
-            );
-            draw_icon_or_placeholder(
-                graphics, icons, assets_dir.as_path(), face, icon.as_deref(), preview_name, tile, px(scale, 8),
-            );
-            let labels = [
-                if *busy { "获取中…" } else { "自动获取" },
-                "选择文件",
-                "清除",
-            ];
-            let targets = [ButtonId::FetchIcon, ButtonId::PickIcon, ButtonId::ClearIcon];
-            for (index, button) in buttons.iter().enumerate() {
-                let target = Target::Button(targets[index]);
-                draw_button(
-                    graphics, palette, face, scale, *button, labels[index], false,
-                    state.hover == Some(target) && !(*busy && index == 0),
-                );
-            }
+            paint_icon_picker(graphics, state, palette, face, scale, rect, icon.as_deref(), *busy);
         }
         WidgetKind::WallpaperGrid { items } => {
-            let gap = px(scale, 8);
-            let inner_w = rect.right - rect.left;
-            let cell_w = ((inner_w - gap * 2) / 3).max(1);
-            let cell_h = px(scale, 58);
-            for (index, item) in items.iter().enumerate() {
-                let row = (index / 3) as i32;
-                let column = (index % 3) as i32;
-                let left = rect.left + column * (cell_w + gap);
-                let top = rect.top + row * (cell_h + gap);
-                let cell = RECT { left, top, right: left + cell_w, bottom: top + cell_h };
-                let hover = state.hover == Some(Target::WallpaperThumb(index));
-                ui::fill_round_rect(graphics, cell.left, cell.top, cell.right, cell.bottom, px(scale, 8), palette.surface);
-                ensure_thumb(state, &item.reference);
-                let inset = px(scale, 4);
-                let inner = RECT { left: cell.left + inset, top: cell.top + inset, right: cell.right - inset, bottom: cell.bottom - inset };
-                if let Some(thumb) = state.thumbs.get(&item.reference) {
-                    let target_w = (inner.right - inner.left).max(1);
-                    let target_h = (inner.bottom - inner.top).max(1);
-                    // Contain, never crop: keep the wallpaper's aspect ratio.
-                    let factor = (target_w as f32 / thumb.width.max(1) as f32)
-                        .min(target_h as f32 / thumb.height.max(1) as f32);
-                    let draw_w = ((thumb.width.max(1) as f32 * factor).round() as i32)
-                        .clamp(1, target_w);
-                    let draw_h = ((thumb.height.max(1) as f32 * factor).round() as i32)
-                        .clamp(1, target_h);
-                    let draw_x = inner.left + (target_w - draw_w) / 2;
-                    let draw_y = inner.top + (target_h - draw_h) / 2;
-                    unsafe {
-                        GdipDrawImageRectRectI(
-                            graphics, thumb.image(), draw_x, draw_y, draw_w, draw_h,
-                            0, 0, thumb.width, thumb.height, 2, null(), 0, null_mut(),
-                        );
-                    }
-                } else {
-                    ui::fill_round_rect(graphics, inner.left, inner.top, inner.right, inner.bottom, px(scale, 6), palette.accent_wash);
-                }
-                if item.selected {
-                    ui::stroke_round_rect(graphics, cell.left, cell.top, cell.right, cell.bottom, px(scale, 8), palette.accent, (2.0 * scale).max(1.0));
-                } else if hover {
-                    ui::stroke_round_rect(graphics, cell.left, cell.top, cell.right, cell.bottom, px(scale, 8), palette.accent, scale.max(1.0));
-                } else {
-                    ui::stroke_round_rect(graphics, cell.left, cell.top, cell.right, cell.bottom, px(scale, 8), palette.line, scale.max(1.0));
-                }
-            }
+            paint_wallpaper_grid(graphics, state, palette, face, scale, rect, items);
         }
-        WidgetKind::IconSamples => {
+        WidgetKind::IconShowcase => {
+            paint_icon_showcase(graphics, state, palette, face, scale, rect);
+        }
+        WidgetKind::KeyStage { modifiers, key, capturing } => {
+            paint_key_stage(graphics, palette, face, scale, rect, *modifiers, *key, *capturing);
+        }
+        WidgetKind::InfoBox { lines, glyph } => {
+            paint_info_box(graphics, palette, face, scale, rect, lines, *glyph);
+        }
+        WidgetKind::DataRow { glyph, title, desc, pill, divider } => {
+            paint_data_row(graphics, palette, face, scale, rect, *glyph, title, desc, pill, *divider);
+        }
+        WidgetKind::EngineRow { index, selected, enabled } => {
+            let is_hover = hover == Some(Target::EngineRow(*index));
+            paint_engine_row(graphics, state, palette, face, scale, *index, *selected, *enabled, rect, is_hover);
+        }
+        WidgetKind::EditorHeader { icon, name, enabled } => {
+            paint_editor_header(
+                graphics, state, palette, face, scale, rect, control,
+                icon.as_deref(), name, *enabled,
+            );
+        }
+        WidgetKind::ButtonRow { buttons } => {
+            paint_button_row(graphics, palette, face, scale, buttons, hover);
+        }
+        WidgetKind::SectionLabel { text: value } => {
             text(
-                graphics, face, px(scale, 12), false, &widget.label,
-                RECT { left: rect.left + px(scale, 4), top: rect.top, right: rect.right, bottom: rect.top + px(scale, 24) },
+                graphics, face, px(scale, 12), true, value,
+                RECT { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
+                palette.ink, StringAlignmentNear, StringAlignmentCenter, true,
+            );
+        }
+        WidgetKind::Divider => {
+            let y = (rect.top + rect.bottom) / 2;
+            ui::draw_line(graphics, rect.left, y, rect.right, y, palette.line, 1.0);
+        }
+        WidgetKind::Note { text: value } => {
+            text(
+                graphics, face, px(scale, 11).max(9), false, value,
+                RECT { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
                 palette.muted, StringAlignmentNear, StringAlignmentCenter, true,
             );
-            let SettingsState { draft, icons, assets_dir, .. } = state;
-            let samples: Vec<(Option<&str>, &str)> = draft
-                .engines
-                .iter()
-                .filter(|engine| engine.enabled)
-                .take(6)
-                .map(|engine| (engine.icon.as_deref(), engine.name.as_str()))
-                .collect();
-            let icon_size = ((draft.icon.size.max(12) as f32) * scale).round().clamp(12.0, px(scale, 46) as f32) as i32;
-            let icon_radius = ((draft.icon.radius.max(0) as f32) * scale).round() as i32;
-            let slot_w = ((control.right - control.left) / 6).max(1);
-            for (slot, (icon, name)) in samples.iter().enumerate() {
-                let center_x = control.left + slot_w * slot as i32 + slot_w / 2;
-                let center_y = (control.top + control.bottom) / 2;
-                let left = center_x - icon_size / 2;
-                let top = center_y - icon_size / 2;
-                let tile = RECT { left, top, right: left + icon_size, bottom: top + icon_size };
-                draw_icon_or_placeholder(
-                    graphics, icons, assets_dir.as_path(), face, *icon, name, tile, icon_radius,
-                );
-            }
+        }
+        WidgetKind::Empty { text: value } => {
+            text(
+                graphics, face, px(scale, 12), false, value, rect,
+                palette.muted, StringAlignmentCenter, StringAlignmentCenter, true,
+            );
         }
     }
 }
 
-fn paint_card(graphics: *mut GpGraphics, palette: &SettingsPalette, rect: RECT, scale: f32) {
-    let radius = px(scale, 14);
-    ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, radius, palette.surface);
-    ui::stroke_round_rect(
-        graphics, rect.left, rect.top, rect.right, rect.bottom, radius,
-        palette.line, 1.0,
+fn paint_sidebar(graphics: *mut GpGraphics, state: &SettingsState, palette: &SettingsPalette, face: &[u16], layout: &Layout) {
+    let scale = layout.scale;
+    ui::fill_rect(graphics, 0, 0, layout.sidebar_w, layout.client_h, palette.sidebar);
+    ui::draw_line(graphics, layout.sidebar_w - 1, 0, layout.sidebar_w - 1, layout.client_h, palette.line, 1.0);
+
+    // Brand
+    let logo = layout.brand_logo;
+    ui::fill_round_rect(graphics, logo.left, logo.top, logo.right, logo.bottom, px(scale, 12), palette.accent_solid);
+    let wind = px(scale, 22);
+    let lcx = (logo.left + logo.right) / 2;
+    let lcy = (logo.top + logo.bottom) / 2;
+    draw_glyph(
+        graphics, Glyph::Wind,
+        RECT { left: lcx - wind / 2, top: lcy - wind / 2, right: lcx + wind / 2, bottom: lcy + wind / 2 },
+        0xFFFF_FFFF, scale,
     );
+    text(
+        graphics, face, px(scale, 15), true, "Wind Desktop", layout.brand_name,
+        palette.ink, StringAlignmentNear, StringAlignmentCenter, true,
+    );
+    text(
+        graphics, face, px(scale, 10).max(8), false, "搜索面板设置", layout.brand_sub,
+        palette.muted, StringAlignmentNear, StringAlignmentCenter, true,
+    );
+
+    // Nav section labels and separators
+    for (index, label) in NAV_SECTIONS.iter().enumerate() {
+        text(
+            graphics, face, px(scale, 10).max(8), false, label, layout.nav_sections[index],
+            palette.muted, StringAlignmentNear, StringAlignmentCenter, true,
+        );
+    }
+    for sep in layout.nav_seps {
+        ui::draw_line(graphics, px(scale, 26), sep, layout.sidebar_w - px(scale, 26), sep, palette.line, 1.0);
+    }
+
+    // Nav items
+    for page in 0..PAGE_COUNT {
+        let rect = layout.nav[page];
+        let active = state.page == page;
+        let hovered = state.hover == Some(Target::Page(page));
+        if active {
+            ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, px(scale, 10), palette.accent_wash);
+        } else if hovered {
+            ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, px(scale, 10), palette.hover_bg);
+        }
+        let color = if active {
+            palette.accent_dark
+        } else if hovered {
+            palette.ink
+        } else {
+            palette.secondary
+        };
+        let glyph = match page {
+            0 => Glyph::Image,
+            1 => Glyph::Search,
+            2 => Glyph::Grid,
+            3 => Glyph::Keyboard,
+            _ => Glyph::Database,
+        };
+        let gs = px(scale, 17);
+        let gy = (rect.top + rect.bottom) / 2 - gs / 2;
+        let gx = rect.left + px(scale, 14);
+        draw_glyph(
+            graphics, glyph,
+            RECT { left: gx, top: gy, right: gx + gs, bottom: gy + gs },
+            if active { palette.accent } else { color }, scale,
+        );
+        let text_right = if active { rect.right - px(scale, 24) } else { rect.right - px(scale, 10) };
+        text(
+            graphics, face, px(scale, 12), active, NAV_LABELS[page],
+            RECT { left: gx + gs + px(scale, 10), top: rect.top, right: text_right, bottom: rect.bottom },
+            color, StringAlignmentNear, StringAlignmentCenter, true,
+        );
+        if active {
+            let cy = (rect.top + rect.bottom) / 2;
+            fill_circle(graphics, rect.right - px(scale, 14), cy, px(scale, 3).max(2), palette.accent);
+        }
+    }
+
+    // Bottom tip card
+    let tip = layout.side_tip;
+    ui::fill_round_rect(graphics, tip.left, tip.top, tip.right, tip.bottom, px(scale, 12), palette.surface);
+    ui::stroke_round_rect(graphics, tip.left, tip.top, tip.right, tip.bottom, px(scale, 12), palette.line, 1.0);
+    text(
+        graphics, face, px(scale, 10).max(8), false, "快速唤出搜索面板",
+        RECT { left: tip.left + px(scale, 12), top: tip.top + px(scale, 9), right: tip.right - px(scale, 8), bottom: tip.top + px(scale, 25) },
+        palette.secondary, StringAlignmentNear, StringAlignmentCenter, true,
+    );
+    let tokens: Vec<String> = state.draft.hotkey.label().split(" + ").map(|token| token.to_string()).collect();
+    let key_h = px(scale, 22);
+    let font = px(scale, 10).max(8);
+    let mut kx = layout.side_keys.left;
+    let key_cy = (layout.side_keys.top + layout.side_keys.bottom) / 2;
+    for token in &tokens {
+        let kw = (estimate_text_width(token, font) + px(scale, 12)).max(px(scale, 24));
+        let kbd = RECT { left: kx, top: key_cy - key_h / 2, right: kx + kw, bottom: key_cy + key_h / 2 };
+        ui::fill_round_rect(graphics, kbd.left, kbd.top, kbd.right, kbd.bottom, px(scale, 5), palette.field_bg);
+        ui::stroke_round_rect(graphics, kbd.left, kbd.top, kbd.right, kbd.bottom, px(scale, 5), palette.line, 1.0);
+        text(
+            graphics, face, font, false, token, kbd,
+            palette.secondary, StringAlignmentCenter, StringAlignmentCenter, false,
+        );
+        kx += kw + px(scale, 5);
+    }
+
+    // Version row
+    text(
+        graphics, face, px(scale, 10).max(8), false, "搜索面板设置", layout.version,
+        palette.muted, StringAlignmentNear, StringAlignmentCenter, true,
+    );
+    text(
+        graphics, face, px(scale, 10).max(8), false, concat!("v", env!("CARGO_PKG_VERSION")), layout.version,
+        palette.muted, StringAlignmentFar, StringAlignmentCenter, true,
+    );
+}
+
+fn paint_header(graphics: *mut GpGraphics, state: &SettingsState, palette: &SettingsPalette, face: &[u16], layout: &Layout) {
+    let scale = layout.scale;
+    text(
+        graphics, face, px(scale, 24), true, PAGE_TITLES[state.page], layout.title,
+        palette.ink, StringAlignmentNear, StringAlignmentCenter, true,
+    );
+    text(
+        graphics, face, px(scale, 11).max(9), false, PAGE_HINTS[state.page], layout.hint,
+        palette.muted, StringAlignmentNear, StringAlignmentCenter, true,
+    );
+    if state.page != PAGE_COUNT - 1 {
+        draw_button(
+            graphics, palette, face, scale, layout.reset_button, "恢复默认",
+            ButtonStyle::Secondary, Some(Glyph::RotateCcw), false,
+            state.hover == Some(Target::Button(ButtonId::ResetPage)), false,
+        );
+    }
+}
+
+fn paint_preview_card(
+    graphics: *mut GpGraphics,
+    state: &mut SettingsState,
+    palette: &SettingsPalette,
+    face: &[u16],
+    layout: &Layout,
+) {
+    let scale = layout.scale;
+    paint_card(graphics, palette, layout.wall_preview, scale, false);
+
+    // Header: title + live badge
+    text(
+        graphics, face, px(scale, 14), true, "实时预览", layout.preview_head,
+        palette.ink, StringAlignmentNear, StringAlignmentCenter, true,
+    );
+    let title_w = estimate_text_width("实时预览", px(scale, 14));
+    let pill_h = px(scale, 22);
+    let pill_w = px(scale, 72);
+    let pill_top = (layout.preview_head.top + layout.preview_head.bottom) / 2 - pill_h / 2;
+    let pill_rect = RECT {
+        left: layout.preview_head.left + title_w + px(scale, 10),
+        top: pill_top,
+        right: layout.preview_head.left + title_w + px(scale, 10) + pill_w,
+        bottom: pill_top + pill_h,
+    };
+    draw_pill(graphics, palette, face, scale, pill_rect, "实时同步", PillTone::Green, true);
+
+    // Stage
+    let stage = layout.stage;
+    let stage_radius = px(scale, 14);
+    ui::fill_round_rect(graphics, stage.left, stage.top, stage.right, stage.bottom, stage_radius, palette.stage);
+    ui::stroke_round_rect(graphics, stage.left, stage.top, stage.right, stage.bottom, stage_radius, palette.line, 1.0);
+
+    let (preview, preview_scale, logical_w, logical_h) =
+        layout::preview_rect(layout, &state.draft, state.wallpaper_dims);
+    let preview_w = (preview.right - preview.left).max(1);
+    let preview_h = (preview.bottom - preview.top).max(1);
+    let preview_radius = ((state.draft.panel.corner_radius.max(0) as f32) * preview_scale).round() as i32;
+    let dark = state.dark;
+    let key = format!(
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        preview_w,
+        preview_h,
+        preview_scale.to_bits(),
+        dark,
+        state.draft.wallpaper.image.as_deref().unwrap_or(""),
+        state.draft.wallpaper.fit,
+        state.draft.panel.dim,
+        state.draft.panel.corner_radius,
+        state.draft.panel.size_mode,
+        state.draft.panel.width,
+        state.draft.panel.height,
+    );
+    if state.preview_cache.as_ref().map_or(true, |cache| cache.key != key) {
+        let canvas = render::render_wallpaper_canvas(
+            preview_w, preview_h, preview_scale, &state.draft, &state.assets_dir, dark,
+        );
+        state.preview_cache = Some(PreviewCache { key, pixels: canvas });
+    }
+    if let Some(cache) = state.preview_cache.as_ref() {
+        render::draw_pixel_image(
+            graphics, &cache.pixels, preview_w, preview_h,
+            preview.left, preview.top, preview_w, preview_h,
+        );
+    }
+    ui::stroke_round_rect(
+        graphics, preview.left, preview.top, preview.right, preview.bottom,
+        preview_radius, palette.line, 1.0,
+    );
+    let panel_layout: PanelLayout =
+        panel::layout_at(preview.left, preview.top, preview_w, preview_h, preview_scale, &state.draft);
+    let visible: Vec<usize> = state
+        .draft
+        .engines
+        .iter()
+        .enumerate()
+        .filter(|(_, engine)| engine.enabled)
+        .map(|(index, _)| index)
+        .collect();
+    let selected: Vec<usize> = if visible.len() > 2 { vec![2] } else { Vec::new() };
+    {
+        let SettingsState { draft, assets_dir, icons, .. } = state;
+        let mut data = PanelPaintData {
+            dark,
+            engines: draft.engines.as_slice(),
+            icons,
+            assets_dir: assets_dir.as_path(),
+            query: "",
+            visible: &visible,
+            current: 0,
+            selected: &selected,
+            hover: None,
+            scroll: 0,
+            draw_input_text: true,
+        };
+        render::paint_panel(graphics, &panel_layout, &mut data);
+    }
+
+    // Info row
+    let info = layout.preview_info;
+    let col_w = ((info.right - info.left) / 3).max(1);
+    let values = [
+        format!("{} × {}", logical_w, logical_h),
+        format!("{} px", state.draft.panel.corner_radius),
+        format!("{}%", state.draft.panel.dim),
+    ];
+    let labels = ["面板尺寸", "面板圆角", "壁纸压暗"];
+    let mid = info.top + (info.bottom - info.top) / 2;
+    for index in 0..3 {
+        let left = info.left + col_w * index as i32;
+        let right = if index == 2 { info.right } else { left + col_w };
+        if index > 0 {
+            ui::draw_line(graphics, left, info.top + px(scale, 8), left, info.bottom - px(scale, 8), palette.line, 1.0);
+        }
+        text(
+            graphics, face, px(scale, 14), true, &values[index],
+            RECT { left, top: info.top, right, bottom: mid },
+            palette.ink, StringAlignmentCenter, StringAlignmentCenter, true,
+        );
+        text(
+            graphics, face, px(scale, 10).max(8), false, labels[index],
+            RECT { left, top: mid, right, bottom: info.bottom },
+            palette.muted, StringAlignmentCenter, StringAlignmentCenter, true,
+        );
+    }
+
+    // Note
+    let note = layout.preview_note;
+    let note_font = px(scale, 10).max(8);
+    let note_text = "预览已按比例缩放，保存后应用到搜索面板";
+    let text_w = estimate_text_width(note_text, note_font);
+    let gs = px(scale, 13);
+    let gap = px(scale, 5);
+    let total = gs + gap + text_w;
+    let start = (note.left + note.right) / 2 - total / 2;
+    let cy = (note.top + note.bottom) / 2;
+    draw_glyph(
+        graphics, Glyph::Info,
+        RECT { left: start, top: cy - gs / 2, right: start + gs, bottom: cy + gs / 2 },
+        palette.muted, scale,
+    );
+    text(
+        graphics, face, note_font, false, note_text,
+        RECT { left: start + gs + gap, top: note.top, right: note.right, bottom: note.bottom },
+        palette.muted, StringAlignmentNear, StringAlignmentCenter, true,
+    );
+}
+
+fn paint_footer(graphics: *mut GpGraphics, state: &SettingsState, palette: &SettingsPalette, face: &[u16], layout: &Layout) {
+    let scale = layout.scale;
+    ui::fill_rect(graphics, layout.sidebar_w, layout.footer_top, layout.client_w, layout.client_h, palette.footer);
+    ui::draw_line(graphics, layout.sidebar_w, layout.footer_top, layout.client_w, layout.footer_top, palette.line, 1.0);
+
+    let dirty = state.is_dirty();
+    let save_state = layout.save_state;
+    let cy = (save_state.top + save_state.bottom) / 2;
+    if dirty {
+        fill_circle(graphics, save_state.left + px(scale, 6), cy, px(scale, 3).max(2), palette.amber);
+        text(
+            graphics, face, px(scale, 11).max(9), false, "有尚未保存的更改",
+            RECT { left: save_state.left + px(scale, 16), top: save_state.top, right: save_state.right, bottom: save_state.bottom },
+            palette.amber, StringAlignmentNear, StringAlignmentCenter, true,
+        );
+    } else {
+        let gs = px(scale, 13);
+        draw_glyph(
+            graphics, Glyph::Check,
+            RECT { left: save_state.left, top: cy - gs / 2, right: save_state.left + gs, bottom: cy + gs / 2 },
+            palette.green, scale,
+        );
+        text(
+            graphics, face, px(scale, 11).max(9), false, "暂无未保存的更改",
+            RECT { left: save_state.left + px(scale, 18), top: save_state.top, right: save_state.right, bottom: save_state.bottom },
+            palette.muted, StringAlignmentNear, StringAlignmentCenter, true,
+        );
+    }
+    if !state.message.is_empty() {
+        let color = if state.message_error { palette.red } else { palette.accent };
+        text(
+            graphics, face, px(scale, 11).max(9), false, &state.message, layout.message,
+            color, StringAlignmentNear, StringAlignmentCenter, true,
+        );
+    }
+    let cancel_hover = state.hover == Some(Target::Button(ButtonId::Cancel));
+    let save_hover = state.hover == Some(Target::Button(ButtonId::Save));
+    draw_button(graphics, palette, face, scale, layout.cancel, "取消", ButtonStyle::Secondary, None, false, cancel_hover, false);
+    draw_button(graphics, palette, face, scale, layout.save, "保存设置", ButtonStyle::Primary, None, false, save_hover, false);
 }
 
 /// Paints the whole settings window into `graphics` (a GDI+ context on the
@@ -570,243 +1839,74 @@ pub fn paint_settings(graphics: *mut GpGraphics, state: &mut SettingsState) {
     let mono = face_mono();
 
     ui::fill_rect(graphics, 0, 0, layout.client_w, layout.client_h, palette.paper);
+    paint_sidebar(graphics, state, &palette, &face, &layout);
+    paint_header(graphics, state, &palette, &face, &layout);
 
-    // Navigation column
-    text(
-        graphics, &face, px(scale, 16), true, "搜索面板设置", layout.nav_header,
-        palette.ink, StringAlignmentNear, StringAlignmentCenter, true,
-    );
-    for index in 0..PAGE_COUNT {
-        let rect = layout.nav[index];
-        if state.page == index {
-            ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, px(scale, 10), palette.accent_wash);
-            ui::fill_round_rect(
-                graphics, rect.left, rect.top + px(scale, 9), rect.left + px(scale, 3), rect.bottom - px(scale, 9),
-                px(scale, 1), palette.accent,
-            );
-        }
-        let color = if state.page == index {
-            palette.accent
-        } else if state.hover == Some(Target::Page(index)) {
-            palette.ink
-        } else {
-            palette.muted
-        };
-        let glyph_size = px(scale, 18);
-        let glyph_top = (rect.top + rect.bottom - glyph_size) / 2;
-        let glyph = RECT {
-            left: rect.left + px(scale, 14),
-            top: glyph_top,
-            right: rect.left + px(scale, 14) + glyph_size,
-            bottom: glyph_top + glyph_size,
-        };
-        draw_nav_glyph(graphics, index, glyph, color, scale);
-        text(
-            graphics, &face, px(scale, 13), state.page == index, NAV_LABELS[index],
-            RECT { left: glyph.right + px(scale, 10), top: rect.top, right: rect.right - px(scale, 8), bottom: rect.bottom },
-            color, StringAlignmentNear, StringAlignmentCenter, true,
-        );
-    }
-    ui::draw_line(
-        graphics, layout.form.left - layout.px(9), layout.px(24),
-        layout.form.left - layout.px(9), layout.footer_top - layout.px(8),
-        palette.line, 1.0,
-    );
-
-    // Header
-    text(
-        graphics, &face, px(scale, 22), true, PAGE_TITLES[state.page], layout.title,
-        palette.ink, StringAlignmentNear, StringAlignmentCenter, true,
-    );
-    text(
-        graphics, &face, px(scale, 12), false, PAGE_HINTS[state.page], layout.hint,
-        palette.muted, StringAlignmentNear, StringAlignmentCenter, true,
-    );
-
-    // Content cards. The engine page gets one card per column; the other
-    // no-preview pages use a centered column so labels stay close to controls.
+    // Page-specific fixed card backgrounds.
     if state.page == 1 {
-        paint_card(graphics, &palette, layout.form, scale);
-        paint_card(graphics, &palette, layout.engine_editor, scale);
-    } else if state.page == 0 {
-        paint_card(graphics, &palette, layout.form, scale);
-    } else {
-        paint_card(graphics, &palette, layout.simple_form, scale);
+        paint_card(graphics, &palette, layout.engine_list_card, scale, false);
+        paint_card(graphics, &palette, layout.engine_editor, scale, false);
+    }
+    if state.page == 0 {
+        paint_preview_card(graphics, state, &palette, &face, &layout);
     }
 
-    // Scrollable form. Clip to the whole content area: the engine page's
-    // editor lives in a second column to the right of the scrolling list.
+    // Widgets, clipped to the page viewport; the engine list is additionally
+    // clipped to its own scrolling viewport.
     let mut saved: u32 = 0;
     unsafe {
         GdipSaveGraphics(graphics, &mut saved);
         GdipSetClipRectI(
-            graphics, layout.content.left, layout.content.top,
-            (layout.content.right - layout.content.left).max(1),
-            (layout.content.bottom - layout.content.top).max(1),
+            graphics, page.clip.left, page.clip.top,
+            (page.clip.right - page.clip.left).max(1),
+            (page.clip.bottom - page.clip.top).max(1),
             CombineModeIntersect,
         );
     }
-    let saved_clip = ui::push_text_clip(layout.content);
-    for widget in &page.widgets {
-        paint_widget(graphics, state, &palette, &face, &mono, &layout, widget);
+    let saved_clip = ui::push_text_clip(page.clip);
+    let split = page.scroll_start.min(page.widgets.len());
+    if let Some(scroll_clip) = page.scroll_clip {
+        for widget in &page.widgets[..split] {
+            paint_widget(graphics, state, &palette, &face, &mono, &layout, widget);
+        }
+        let mut saved_scroll: u32 = 0;
+        unsafe {
+            GdipSaveGraphics(graphics, &mut saved_scroll);
+            GdipSetClipRectI(
+                graphics, scroll_clip.left, scroll_clip.top,
+                (scroll_clip.right - scroll_clip.left).max(1),
+                (scroll_clip.bottom - scroll_clip.top).max(1),
+                CombineModeIntersect,
+            );
+        }
+        let saved_scroll_clip = ui::push_text_clip(scroll_clip);
+        for widget in &page.widgets[split..] {
+            paint_widget(graphics, state, &palette, &face, &mono, &layout, widget);
+        }
+        ui::pop_text_clip(saved_scroll_clip);
+        unsafe { GdipRestoreGraphics(graphics, saved_scroll); }
+    } else {
+        for widget in &page.widgets {
+            paint_widget(graphics, state, &palette, &face, &mono, &layout, widget);
+        }
     }
     ui::pop_text_clip(saved_clip);
     unsafe { GdipRestoreGraphics(graphics, saved); }
 
     if page.max_scroll > 0 {
-        let scroll_body = if state.page == 0 || state.page == 1 {
-            layout.form
-        } else {
-            layout.simple_form
-        };
-        let view_height = (scroll_body.bottom - scroll_body.top).max(1);
+        let body = page.scroll_rect;
+        let view_height = (body.bottom - body.top).max(1);
         let thumb_height = ((view_height * view_height) / (view_height + page.max_scroll))
             .max(px(scale, 24))
             .min(view_height);
         let progress = (state.scroll.clamp(0, page.max_scroll) as f32) / (page.max_scroll as f32);
-        let top = scroll_body.top + ((view_height - thumb_height) as f32 * progress).round() as i32;
-        let x_right = scroll_body.right - px(scale, 2);
+        let top = body.top + ((view_height - thumb_height) as f32 * progress).round() as i32;
+        let x_right = body.right - px(scale, 2);
         let x_left = x_right - px(scale, 4);
-        ui::fill_round_rect(graphics, x_left, top, x_right, top + thumb_height, px(scale, 2), palette.line);
+        ui::fill_round_rect(graphics, x_left, top, x_right, top + thumb_height, px(scale, 2), palette.line_strong);
     }
 
-    // Preview stage: only the wallpaper page needs it. The stage uses a soft
-    // neutral card (no dark backdrop / dot grid / black shadow).
-    if state.page == 0 {
-        let stage_radius = px(scale, 16);
-        ui::fill_round_rect(
-            graphics, layout.stage.left, layout.stage.top, layout.stage.right, layout.stage.bottom,
-            stage_radius, palette.stage,
-        );
-        ui::stroke_round_rect(
-            graphics, layout.stage.left, layout.stage.top, layout.stage.right, layout.stage.bottom,
-            stage_radius, palette.line, 1.0,
-        );
-
-        let (preview, preview_scale, _logical_w, _logical_h) =
-            layout::preview_rect(&layout, &state.draft, state.wallpaper_dims);
-        let preview_w = (preview.right - preview.left).max(1);
-        let preview_h = (preview.bottom - preview.top).max(1);
-        let preview_radius = ((state.draft.panel.corner_radius.max(0) as f32) * preview_scale).round() as i32;
-        let dark = state.dark;
-        let key = format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
-            preview_w,
-            preview_h,
-            preview_scale.to_bits(),
-            dark,
-            state.draft.wallpaper.image.as_deref().unwrap_or(""),
-            state.draft.wallpaper.fit,
-            state.draft.panel.dim,
-            state.draft.panel.corner_radius,
-            state.draft.panel.size_mode,
-            state.draft.panel.width,
-            state.draft.panel.height,
-        );
-        if state
-            .preview_cache
-            .as_ref()
-            .map_or(true, |cache| cache.key != key)
-        {
-            // Decoding and scaling the wallpaper every hover is expensive.
-            // Rebuild only when one of the key inputs actually changed.
-            let canvas = render::render_wallpaper_canvas(
-                preview_w, preview_h, preview_scale, &state.draft, &state.assets_dir, dark,
-            );
-            state.preview_cache = Some(PreviewCache { key, pixels: canvas });
-        }
-        if let Some(cache) = state.preview_cache.as_ref() {
-            render::draw_pixel_image(
-                graphics, &cache.pixels, preview_w, preview_h,
-                preview.left, preview.top, preview_w, preview_h,
-            );
-        }
-        ui::stroke_round_rect(
-            graphics, preview.left, preview.top, preview.right, preview.bottom,
-            preview_radius, palette.line, 1.0,
-        );
-        let panel_layout: PanelLayout =
-            panel::layout_at(preview.left, preview.top, preview_w, preview_h, preview_scale, &state.draft);
-        let visible: Vec<usize> = state
-            .draft
-            .engines
-            .iter()
-            .enumerate()
-            .filter(|(_, engine)| engine.enabled)
-            .map(|(index, _)| index)
-            .collect();
-        let selected: Vec<usize> = if visible.len() > 2 { vec![2] } else { Vec::new() };
-        {
-            let SettingsState { draft, assets_dir, icons, .. } = state;
-            let mut data = PanelPaintData {
-                dark,
-                engines: draft.engines.as_slice(),
-                icons,
-                assets_dir: assets_dir.as_path(),
-                query: "",
-                visible: &visible,
-                current: 0,
-                selected: &selected,
-                hover: None,
-                scroll: 0,
-                draw_input_text: true,
-            };
-            render::paint_panel(graphics, &panel_layout, &mut data);
-        }
-
-        // Spec strip
-        let draft = &state.draft;
-        let size_text = if draft.panel.size_mode == "fixed" {
-            format!("{}×{}", draft.panel.width, draft.panel.height)
-        } else {
-            "跟随壁纸".to_string()
-        };
-        let fit_index = layout::FIT_KEYS
-            .iter()
-            .position(|key| *key == draft.wallpaper.fit)
-            .unwrap_or(0);
-        let source_index = WebIconSource::ALL
-            .iter()
-            .position(|source| *source == draft.icon.source())
-            .unwrap_or(0);
-        let spec_mid = layout.spec.top + (layout.spec.bottom - layout.spec.top) / 2;
-        let line1 = format!(
-            "{}  ·  圆角 {} px  ·  压暗 {}%",
-            size_text, draft.panel.corner_radius, draft.panel.dim
-        );
-        let line2 = format!(
-            "图标 {} / {} px  ·  {}  ·  {}  ·  {} 个启用引擎",
-            draft.icon.size,
-            draft.icon.radius,
-            FIT_OPTIONS[fit_index],
-            ICON_SOURCE_LABELS[source_index],
-            visible.len()
-        );
-        text(
-            graphics, &face, px(scale, 11), false, &line1,
-            RECT { left: layout.spec.left + px(scale, 4), top: layout.spec.top, right: layout.spec.right, bottom: spec_mid },
-            palette.muted, StringAlignmentNear, StringAlignmentCenter, true,
-        );
-        text(
-            graphics, &face, px(scale, 11), false, &line2,
-            RECT { left: layout.spec.left + px(scale, 4), top: spec_mid, right: layout.spec.right, bottom: layout.spec.bottom },
-            palette.muted, StringAlignmentNear, StringAlignmentCenter, true,
-        );
-    }
-
-    // Footer
-    ui::draw_line(graphics, 0, layout.footer_top, layout.client_w, layout.footer_top, palette.line, 1.0);
-    if !state.message.is_empty() {
-        let color = if state.message_error { palette.danger } else { palette.accent };
-        text(
-            graphics, &face, px(scale, 12), false, &state.message, layout.message,
-            color, StringAlignmentNear, StringAlignmentCenter, true,
-        );
-    }
-    let cancel_hover = state.hover == Some(Target::Button(ButtonId::Cancel));
-    let save_hover = state.hover == Some(Target::Button(ButtonId::Save));
-    draw_button(graphics, &palette, &face, scale, layout.cancel, "取消", false, cancel_hover);
-    draw_button(graphics, &palette, &face, scale, layout.save, "保存设置", true, save_hover);
+    paint_footer(graphics, state, &palette, &face, &layout);
 
     // Focus ring
     let ring = |rect: RECT| {
@@ -828,7 +1928,9 @@ pub fn paint_settings(graphics: *mut GpGraphics, state: &mut SettingsState) {
         match target {
             Target::Button(ButtonId::Cancel) => ring(layout.cancel),
             Target::Button(ButtonId::Save) => ring(layout.save),
+            Target::Button(ButtonId::ResetPage) if state.page != PAGE_COUNT - 1 => ring(layout.reset_button),
             Target::Page(index) if index < PAGE_COUNT => ring(layout.nav[index]),
+            Target::Field(_) => {}
             _ => {
                 if let Some((_, rect)) = page.hits.iter().find(|(hit, _)| *hit == target) {
                     ring(*rect);

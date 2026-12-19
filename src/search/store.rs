@@ -250,6 +250,15 @@ pub fn import_search_icon(source: &Path, paths: &StoragePaths) -> Result<String,
     storage::import_icon_into(source, &paths.search_icons_dir, "search/icons")
 }
 
+/// Removes a wallpaper file from the search wallpaper library.
+pub fn delete_wallpaper(reference: &str, paths: &StoragePaths) -> Result<(), String> {
+    let path = resolve_asset(paths, reference);
+    if !path.is_file() {
+        return Err("壁纸文件不存在，可能已被移动或删除。".into());
+    }
+    fs::remove_file(&path).map_err(|error| format!("删除壁纸失败：{error}"))
+}
+
 pub struct LegacyImport {
     pub engines: Vec<SearchEngine>,
     pub imported_icons: usize,

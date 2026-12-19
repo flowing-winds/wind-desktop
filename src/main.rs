@@ -2059,7 +2059,7 @@ unsafe fn save_settings_window(state: *mut AppState) {
     close_settings_window(state);
 }
 
-unsafe fn pick_save_file(hwnd: HWND, default_name: &str, filter: &str, title: &str, extension: &str) -> Option<String> {
+pub(crate) unsafe fn pick_save_file(hwnd: HWND, default_name: &str, filter: &str, title: &str, extension: &str) -> Option<String> {
     let mut buffer = vec![0u16;32768];
     let name = wide(default_name);
     buffer[..name.len()].copy_from_slice(&name);

@@ -117,7 +117,7 @@ fn create_edits(state: &mut SettingsState) -> bool {
     unsafe {
         let instance = GetModuleHandleW(null_mut());
         let face = ui::wide("Microsoft YaHei UI");
-        let font_px = panel::px(state.scale, 14).max(11);
+        let font_px = panel::px(state.scale, 13).max(11);
         let font = CreateFontW(-font_px, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
         let background = render::colorref(paint::surface_color(state.dark));
         let foreground = render::colorref(paint::ink_color(state.dark));
