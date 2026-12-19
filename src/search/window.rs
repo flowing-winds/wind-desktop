@@ -2,11 +2,13 @@ use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::ptr::null_mut;
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    ClientToScreen, CreateFontW, CreateSolidBrush, DeleteObject, GetMonitorInfoW, MonitorFromPoint,
-    MonitorFromWindow, SetBkColor, SetBkMode, SetTextColor, BLENDFUNCTION, AC_SRC_ALPHA,
-    AC_SRC_OVER, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection,
+    CreateFontW, CreatePatternBrush, CreateSolidBrush, DeleteDC, DeleteObject, GetMonitorInfoW,
+    MonitorFromPoint, MonitorFromWindow, SelectObject, SetBkColor, SetBkMode, SetBrushOrgEx,
+    SetTextColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, AC_SRC_ALPHA, AC_SRC_OVER,
+    DIB_RGB_COLORS, MONITORINFO, MONITOR_DEFAULTTONEAREST, SRCCOPY,
 };
 use windows_sys::Win32::Graphics::GdiPlus::{
     GdipCreateBitmapFromScan0, GdipDeleteGraphics, GdipDisposeImage, GdipGetImageGraphicsContext,
@@ -27,7 +29,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     KillTimer, LoadCursorW, PostMessageW, RegisterClassW, SendMessageW, SetForegroundWindow,
     SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, UpdateLayeredWindow,
     CREATESTRUCTW, GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW, SM_CXSCREEN, SM_CYSCREEN,
-    SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_ACTIVATE, WM_CHAR,
+    SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_ACTIVATE, WM_CHAR,
     WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN,
     WM_KILLFOCUS, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WM_SETFONT,
     WM_TIMER, WNDCLASSW, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
@@ -77,6 +79,9 @@ pub struct PanelWindow {
     pub bg_pixels: Vec<u8>,
     pub surface: Option<ui::bitmap::Bitmap>,
     pub edit_brush: *mut c_void,
+    pub edit_pattern_brush: *mut c_void,
+    pub edit_pattern_bitmap: *mut c_void,
+    pub edit_brush_dirty: bool,
     pub edit_bg: u32,
     pub edit_fg: u32,
     pub edit_font: *mut c_void,
@@ -100,6 +105,9 @@ impl Default for PanelWindow {
             bg_pixels: Vec::new(),
             surface: None,
             edit_brush: null_mut(),
+            edit_pattern_brush: null_mut(),
+            edit_pattern_bitmap: null_mut(),
+            edit_brush_dirty: true,
             edit_bg: 0,
             edit_fg: 0,
             edit_font: null_mut(),
@@ -116,6 +124,14 @@ impl Drop for PanelWindow {
             if !self.edit_brush.is_null() {
                 DeleteObject(self.edit_brush);
                 self.edit_brush = null_mut();
+            }
+            if !self.edit_pattern_brush.is_null() {
+                DeleteObject(self.edit_pattern_brush);
+                self.edit_pattern_brush = null_mut();
+            }
+            if !self.edit_pattern_bitmap.is_null() {
+                DeleteObject(self.edit_pattern_bitmap);
+                self.edit_pattern_bitmap = null_mut();
             }
             if !self.edit_font.is_null() {
                 DeleteObject(self.edit_font);
@@ -284,17 +300,30 @@ pub fn show_panel(module: &mut SearchModule) {
     }
     update_edit_style(module, scale);
     rebuild_panel_background(module);
+    crate::logging::info(
+        "search",
+        &format!(
+            "show dpi={dpi} scale={scale:.2} content={content_w}x{content_h} pad={pad} win={win_w}x{win_h} at={left},{top}"
+        ),
+    );
     unsafe {
-        SetWindowPos(hwnd, HWND_TOPMOST, left, top, win_w, win_h, SWP_NOACTIVATE);
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            left,
+            top,
+            win_w,
+            win_h,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
         module.panel.syncing = true;
         SetWindowTextW(
             edit,
             ui::wide(grabbed.as_deref().unwrap_or("")).as_ptr(),
         );
         module.panel.syncing = false;
-        repaint_panel(module);
-        ShowWindow(edit, SW_SHOWNOACTIVATE);
         crate::bring_to_foreground(hwnd);
+        repaint_panel(module);
         ShowWindow(edit, SW_SHOWNOACTIVATE);
         SetForegroundWindow(edit);
         SetFocus(edit);
@@ -335,11 +364,16 @@ pub fn hide_panel(module: &mut SearchModule) {
         }
     }
     module.panel.syncing = false;
+    if was_visible {
+        crate::logging::info("search", "panel hidden");
+    }
 }
 
 fn update_edit_style(module: &mut SearchModule, scale: f32) {
     let palette = PanelPalette::new(module.dark);
-    let bg = render::colorref(palette.bar);
+    // The pattern brush mirrors the wallpaper behind the edit; this solid
+    // brush is only a fallback until the pattern has been rebuilt.
+    let bg = 0x00FF_FFFF;
     let fg = render::colorref(palette.fg);
     let edit = module.panel_edit;
     let panel = &mut module.panel;
@@ -353,10 +387,10 @@ fn update_edit_style(module: &mut SearchModule, scale: f32) {
         }
         panel.edit_bg = bg;
     }
-    let font_px = panel::px(scale, 22).max(12);
+    let font_px = panel::px(scale, 27).max(12);
     if panel.edit_font_px != font_px || panel.edit_font.is_null() {
         unsafe {
-            let face = ui::wide("Microsoft YaHei UI");
+            let face = ui::wide("Microsoft YaHei");
             let font = CreateFontW(
                 -font_px, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr(),
             );
@@ -388,6 +422,95 @@ pub fn rebuild_panel_background(module: &mut SearchModule) {
         &paths.assets_dir,
         *dark,
     );
+    panel.edit_brush_dirty = true;
+}
+
+/// Builds a pattern brush from the rendered wallpaper pixels underneath the
+/// input box. The native EDIT cannot be transparent, so painting its
+/// background with this crop makes it blend seamlessly into the wallpaper.
+fn rebuild_edit_pattern(panel: &mut PanelWindow, layout: &PanelLayout) {
+    unsafe {
+        if !panel.edit_pattern_brush.is_null() {
+            DeleteObject(panel.edit_pattern_brush);
+            panel.edit_pattern_brush = null_mut();
+        }
+        if !panel.edit_pattern_bitmap.is_null() {
+            DeleteObject(panel.edit_pattern_bitmap);
+            panel.edit_pattern_bitmap = null_mut();
+        }
+    }
+    let width = (layout.edit.right - layout.edit.left).max(1);
+    let height = (layout.edit.bottom - layout.edit.top).max(1);
+    let window_w = panel.content_w + panel.pad * 2;
+    let window_h = panel.content_h + panel.pad * 2;
+    let expected = (window_w as usize) * (window_h as usize) * 4;
+    if window_w <= 0 || window_h <= 0 || panel.bg_pixels.len() < expected {
+        return;
+    }
+    let x0 = (panel.pad + layout.edit.left).clamp(0, (window_w - width).max(0));
+    let y0 = (panel.pad + layout.edit.top).clamp(0, (window_h - height).max(0));
+    unsafe {
+        let screen_dc = CreateCompatibleDC(null_mut());
+        if screen_dc.is_null() {
+            return;
+        }
+        let dib_dc = CreateCompatibleDC(screen_dc);
+        if dib_dc.is_null() {
+            DeleteDC(screen_dc);
+            return;
+        }
+        let mut info: BITMAPINFO = zeroed();
+        info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        info.bmiHeader.biWidth = width;
+        info.bmiHeader.biHeight = -height;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+        let mut bits: *mut c_void = null_mut();
+        let dib = CreateDIBSection(dib_dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        if dib.is_null() || bits.is_null() {
+            DeleteDC(dib_dc);
+            DeleteDC(screen_dc);
+            return;
+        }
+        let previous_dib = SelectObject(dib_dc, dib);
+        let dst = bits as *mut u8;
+        let src = panel.bg_pixels.as_ptr();
+        let src_stride = window_w as usize * 4;
+        let row_bytes = width as usize * 4;
+        for row in 0..height as usize {
+            let source = ((y0 as usize + row) * src_stride) + x0 as usize * 4;
+            std::ptr::copy_nonoverlapping(
+                src.add(source),
+                dst.add(row * row_bytes),
+                row_bytes,
+            );
+        }
+        let ddb = CreateCompatibleBitmap(screen_dc, width, height);
+        let blt_dc = CreateCompatibleDC(screen_dc);
+        let mut brush: *mut c_void = null_mut();
+        if !ddb.is_null() && !blt_dc.is_null() {
+            let previous_blt = SelectObject(blt_dc, ddb);
+            BitBlt(blt_dc, 0, 0, width, height, dib_dc, 0, 0, SRCCOPY);
+            SelectObject(blt_dc, previous_blt);
+            brush = CreatePatternBrush(ddb);
+        }
+        if !blt_dc.is_null() {
+            DeleteDC(blt_dc);
+        }
+        SelectObject(dib_dc, previous_dib);
+        DeleteObject(dib);
+        DeleteDC(dib_dc);
+        DeleteDC(screen_dc);
+        if brush.is_null() {
+            if !ddb.is_null() {
+                DeleteObject(ddb);
+            }
+        } else {
+            panel.edit_pattern_brush = brush;
+            panel.edit_pattern_bitmap = ddb;
+        }
+    }
 }
 
 pub fn repaint_panel(module: &mut SearchModule) {
@@ -407,6 +530,11 @@ pub fn repaint_panel(module: &mut SearchModule) {
     );
     let max_scroll = layout.max_scroll(panel.state.visible.len());
     panel.state.scroll = panel.state.scroll.clamp(0, max_scroll);
+    let edit_moved = !rect_eq(panel.edit_rect, layout.edit);
+    if edit_moved || panel.edit_brush_dirty {
+        rebuild_edit_pattern(panel, &layout);
+        panel.edit_brush_dirty = false;
+    }
     let win_w = panel.content_w + panel.pad * 2;
     let win_h = panel.content_h + panel.pad * 2;
     let needs_surface = panel
@@ -419,9 +547,14 @@ pub fn repaint_panel(module: &mut SearchModule) {
     }
     let expected = (win_w as usize) * (win_h as usize) * 4;
     if panel.bg_pixels.len() != expected {
+        crate::logging::error(
+            "search",
+            &format!("面板背景尺寸不匹配：{} != {expected}", panel.bg_pixels.len()),
+        );
         return;
     }
     let Some(surface) = panel.surface.as_ref() else {
+        crate::logging::error("search", "无法创建面板绘制表面");
         return;
     };
     let surface_hdc = surface.hdc;
@@ -441,6 +574,9 @@ pub fn repaint_panel(module: &mut SearchModule) {
         )
     } == 0
         && !bitmap.is_null();
+    if !created {
+        crate::logging::error("search", "无法创建面板 GDI+ 位图");
+    }
     if created {
         let image = bitmap as *mut GpImage;
         let mut graphics: *mut GpGraphics = null_mut();
@@ -463,6 +599,8 @@ pub fn repaint_panel(module: &mut SearchModule) {
             };
             render::paint_panel(graphics, &layout, &mut data);
             unsafe { GdipDeleteGraphics(graphics) };
+        } else {
+            crate::logging::error("search", "无法获取面板绘制上下文");
         }
         unsafe { GdipDisposeImage(image) };
     }
@@ -473,20 +611,33 @@ pub fn repaint_panel(module: &mut SearchModule) {
         SourceConstantAlpha: 255,
         AlphaFormat: AC_SRC_ALPHA as u8,
     };
+    let mut rect: RECT = unsafe { zeroed() };
     unsafe {
+        GetWindowRect(hwnd, &mut rect);
+    }
+    let dst = POINT { x: rect.left, y: rect.top };
+    let size = SIZE { cx: win_w, cy: win_h };
+    let updated = unsafe {
         UpdateLayeredWindow(
             hwnd,
             null_mut(),
-            null_mut(),
-            null_mut(),
+            &dst,
+            &size,
             surface_hdc,
             &pt_src,
             0,
             &blend,
             ULW_ALPHA,
+        )
+    };
+    if updated == 0 {
+        let error = unsafe { GetLastError() };
+        crate::logging::error(
+            "search",
+            &format!("UpdateLayeredWindow 失败：error={error} size={win_w}x{win_h}"),
         );
     }
-    if !edit.is_null() && !rect_eq(panel.edit_rect, layout.edit) {
+    if !edit.is_null() && edit_moved {
         panel.edit_rect = layout.edit;
         let mut origin = POINT { x: 0, y: 0 };
         unsafe {
@@ -742,7 +893,7 @@ fn on_wheel(module: &mut SearchModule, wparam: WPARAM) {
     let Some(layout) = module.panel.layout.clone() else {
         return;
     };
-    let step = (layout.tile_h + layout.gap).max(1);
+    let step = ((layout.tile_h + layout.gap).max(1)) * 3;
     if module.panel.state.scroll_by(-steps * step, &layout) {
         repaint_panel(module);
     }
@@ -831,6 +982,10 @@ unsafe extern "system" fn panel_proc(
                 SetBkColor(hdc, panel.edit_bg);
                 SetTextColor(hdc, panel.edit_fg);
                 SetBkMode(hdc, 1);
+                if !panel.edit_pattern_brush.is_null() {
+                    SetBrushOrgEx(hdc, 0, 0, null_mut());
+                    return panel.edit_pattern_brush as LRESULT;
+                }
                 return panel.edit_brush as LRESULT;
             }
             DefWindowProcW(hwnd, message, wparam, lparam)

@@ -13,7 +13,7 @@ pub const MAX_ALIAS_CHARS: usize = 24;
 pub const DEFAULT_WALLPAPER_REF: &str = "search/wallpapers/default.jpg";
 
 const fn default_schema_version() -> u32 {
-    1
+    2
 }
 
 fn default_true() -> bool {
@@ -54,6 +54,18 @@ impl SearchSettings {
     pub fn normalize(&mut self) {
         if self.schema_version == 0 {
             self.schema_version = default_schema_version();
+        }
+        if self.schema_version < 2 {
+            // The panel now mirrors the legacy PyQt search window: a bright
+            // wallpaper with a 10 px rounded corner and no dimming. Migrate
+            // the old defaults unless the user changed them.
+            if self.panel.dim == 35 {
+                self.panel.dim = 0;
+            }
+            if self.panel.corner_radius == 16 {
+                self.panel.corner_radius = 10;
+            }
+            self.schema_version = 2;
         }
         self.hotkey.normalize();
         self.panel.normalize();
@@ -159,8 +171,8 @@ impl Default for PanelSettings {
             size_mode: "wallpaper".to_string(),
             width: 1096,
             height: 728,
-            corner_radius: 16,
-            dim: 35,
+            corner_radius: 10,
+            dim: 0,
             extra: ExtraFields::new(),
         }
     }
@@ -400,7 +412,7 @@ pub fn default_engines() -> Vec<SearchEngine> {
             name: (*name).to_string(),
             url: (*url).to_string(),
             filters: (*filters).to_string(),
-            icon: None,
+            icon: Some(format!("search/icons/{id}.ico")),
             enabled: true,
             extra: ExtraFields::new(),
         })

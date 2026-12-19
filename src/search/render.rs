@@ -5,10 +5,9 @@ use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::GdiPlus::{
     CombineModeIntersect, GdipCreateBitmapFromFile, GdipCreateBitmapFromScan0,
     GdipDeleteGraphics, GdipDisposeImage, GdipDrawImageRectI, GdipDrawImageRectRectI,
-    GdipGetImageGraphicsContext,
-    GdipGetImageHeight, GdipGetImageWidth, GdipGraphicsClear, GdipRestoreGraphics,
+    GdipGetImageGraphicsContext, GdipGetImageHeight, GdipGetImageWidth, GdipRestoreGraphics,
     GdipSaveGraphics, GdipSetClipRectI, GpBitmap, GpGraphics, GpImage, RectF,
-    StringAlignmentCenter, StringAlignmentFar, StringAlignmentNear,
+    StringAlignmentCenter, StringAlignmentNear,
 };
 
 use crate::search::icons::{apply_rounded_mask, EngineIcons};
@@ -19,78 +18,27 @@ use crate::ui;
 const PIXEL_FORMAT_PARGB: i32 = 0x000E_200B;
 pub const PLACEHOLDER_TEXT: &str = "搜索，或输入 @ 选择引擎…";
 
+/// Colours used by the search panel and its native EDIT overlay. The legacy
+/// PyQt window drew black text straight over the wallpaper, so both themes
+/// share the same ink colour.
 pub struct PanelPalette {
-    pub bar: u32,
-    pub bar_border: u32,
     pub fg: u32,
-    pub muted: u32,
     pub placeholder: u32,
-    pub accent: u32,
-    pub accent_wash: u32,
-    pub on_accent: u32,
-    pub tile: u32,
-    pub tile_hover: u32,
-    pub tile_selected: u32,
-    pub tile_border: u32,
-    pub footer_bg: u32,
-    pub footer_fg: u32,
-    pub scroll_thumb: u32,
 }
 
 impl PanelPalette {
-    pub fn new(dark: bool) -> Self {
-        if dark {
-            Self {
-                bar: 0xFF18_2030,
-                bar_border: 0xFF2B_3547,
-                fg: 0xFFE9_EEF8,
-                muted: 0xFF93_A1B6,
-                placeholder: 0xFF7C_8BA3,
-                accent: 0xFFA5_B4FC,
-                accent_wash: 0xFF22_2B42,
-                on_accent: 0xFF0F_141E,
-                tile: 0xF21A_2233,
-                tile_hover: 0xFA1E_2839,
-                tile_selected: 0xFF1F_2A40,
-                tile_border: 0x26FF_FFFF,
-                footer_bg: 0xB818_2030,
-                footer_fg: 0xFFC7_D2E5,
-                scroll_thumb: 0x66FF_FFFF,
-            }
-        } else {
-            Self {
-                bar: 0xFFFF_FFFF,
-                bar_border: 0xFFE3_E7EE,
-                fg: 0xFF12_1826,
-                muted: 0xFF66_7085,
-                placeholder: 0xFF98_A2B3,
-                accent: 0xFF4F_46E5,
-                accent_wash: 0xFFEE_F1FF,
-                on_accent: 0xFFFF_FFFF,
-                tile: 0xF2FF_FFFF,
-                tile_hover: 0xFAFF_FFFF,
-                tile_selected: 0xFFFF_FFFF,
-                tile_border: 0x3300_0000,
-                footer_bg: 0xB8FF_FFFF,
-                footer_fg: 0xFF47_5467,
-                scroll_thumb: 0x6600_0000,
-            }
-        }
+    pub fn new(_dark: bool) -> Self {
+        Self { fg: 0xFF00_0000, placeholder: 0x9900_0000 }
     }
 }
 
-/// COLORREF (0x00BBGGRR) matching the opaque bar colour, used as the EDIT
-/// background so the native input control blends into the painted bar.
+/// COLORREF (0x00BBGGRR) matching an ARGB colour, used for the native EDIT.
 pub fn colorref(color: u32) -> u32 {
     ((color & 0xFF) << 16) | (color & 0xFF00) | ((color >> 16) & 0xFF)
 }
 
 pub fn face_ui() -> Vec<u16> {
-    ui::wide("Microsoft YaHei UI")
-}
-
-pub fn face_mono() -> Vec<u16> {
-    ui::wide("Consolas")
+    ui::wide("Microsoft YaHei")
 }
 
 pub struct PanelPaintData<'a> {
@@ -185,44 +133,17 @@ pub fn alias_line(engine: &SearchEngine) -> String {
     }
 }
 
-/// Paints the complete panel (input bar, engine grid, footer) into `graphics`
-/// using the absolute rectangles in `layout`. The same function renders the
-/// real layered panel and the settings preview stage.
+/// Paints the panel in the legacy `search.py` style: no input bar, just the
+/// wallpaper, a 1 px divider under the borderless search box and a single
+/// column list of engines (40 px icon, 20 px name, 70 px rows).
 pub fn paint_panel(graphics: *mut GpGraphics, layout: &PanelLayout, data: &mut PanelPaintData) {
     let palette = PanelPalette::new(data.dark);
     let scale = layout.scale;
     let face = face_ui();
-    let mono = face_mono();
 
-    // Input bar
-    let bar_radius = px(scale, 18);
-    ui::fill_round_rect(
-        graphics, layout.bar.left, layout.bar.top, layout.bar.right, layout.bar.bottom,
-        bar_radius, palette.bar,
-    );
-    ui::stroke_round_rect(
-        graphics, layout.bar.left, layout.bar.top, layout.bar.right, layout.bar.bottom,
-        bar_radius, palette.bar_border, scale.max(1.0),
-    );
-    // Magnifier glyph
-    let glyph_cx = layout.bar.left + px(scale, 31);
-    let glyph_cy = layout.bar.top + (layout.bar.bottom - layout.bar.top) / 2 - px(scale, 1);
-    let glyph_r = px(scale, 7);
-    let stroke = (1.6 * scale).max(1.0);
-    ui::stroke_round_rect(
-        graphics, glyph_cx - glyph_r, glyph_cy - glyph_r, glyph_cx + glyph_r,
-        glyph_cy + glyph_r, glyph_r, palette.muted, stroke,
-    );
-    ui::draw_line(
-        graphics, glyph_cx + (glyph_r as f32 * 0.72) as i32,
-        glyph_cy + (glyph_r as f32 * 0.72) as i32,
-        glyph_cx + (glyph_r as f32 * 1.62) as i32,
-        glyph_cy + (glyph_r as f32 * 1.62) as i32,
-        palette.muted, (1.8 * scale).max(1.0),
-    );
-    // Query / placeholder (preview) or nothing (real EDIT covers this rect)
+    // Input text (preview only; the real window uses the native EDIT).
     if data.draw_input_text {
-        let size = px(scale, 22);
+        let size = px(scale, 27);
         if data.query.is_empty() {
             draw_text(
                 graphics, &face, size, false, PLACEHOLDER_TEXT, layout.edit,
@@ -235,19 +156,15 @@ pub fn paint_panel(graphics: *mut GpGraphics, layout: &PanelLayout, data: &mut P
             );
         }
     }
-    // "@ 过滤" hint on the right side of the bar
-    let hint_rect = RECT {
-        left: layout.edit.right + px(scale, 4),
-        top: layout.bar.top,
-        right: layout.bar.right - px(scale, 16),
-        bottom: layout.bar.bottom,
-    };
-    draw_text(
-        graphics, &face, px(scale, 12), false, "@ 过滤", hint_rect,
-        palette.muted, StringAlignmentFar, StringAlignmentCenter, false,
+
+    // Thin divider under the search box.
+    let divider_height = px(scale, 1).max(1);
+    ui::fill_rect(
+        graphics, layout.grid.left, layout.divider_y, layout.grid.right,
+        layout.divider_y + divider_height, 0x3300_0000,
     );
 
-    // Engine grid (clipped to the viewport)
+    // Engine list (clipped to the viewport).
     let mut saved: u32 = 0;
     unsafe {
         GdipSaveGraphics(graphics, &mut saved);
@@ -264,19 +181,18 @@ pub fn paint_panel(graphics: *mut GpGraphics, layout: &PanelLayout, data: &mut P
         } else {
             "没有启用的搜索引擎，请在托盘的“搜索面板设置”中添加。"
         };
-        let top = layout.grid.top + px(scale, 12);
+        let top = layout.grid.top + px(scale, 24);
         let rect = RECT {
-            left: layout.grid.left + px(scale, 8),
+            left: layout.grid.left + px(scale, 50),
             top,
-            right: layout.grid.right - px(scale, 8),
-            bottom: (top + px(scale, 72)).min(layout.grid.bottom),
+            right: layout.grid.right - px(scale, 50),
+            bottom: (top + px(scale, 48)).min(layout.grid.bottom),
         };
         draw_text(
-            graphics, &face, px(scale, 14), false, message, rect,
-            palette.muted, StringAlignmentNear, StringAlignmentCenter, true,
+            graphics, &face, px(scale, 16), false, message, rect,
+            0xCC00_0000, StringAlignmentNear, StringAlignmentCenter, true,
         );
     } else {
-        let tile_radius = px(scale, 14);
         for vis in 0..data.visible.len() {
             let rect = layout.tile_rect(vis, data.scroll);
             if rect.bottom <= layout.grid.top || rect.top >= layout.grid.bottom {
@@ -291,25 +207,23 @@ pub fn paint_panel(graphics: *mut GpGraphics, layout: &PanelLayout, data: &mut P
             let is_selected = data.selected.contains(&vis);
             let is_current = vis == data.current;
             let is_hover = data.hover == Some(vis);
-            let (background, border, border_width) = if is_selected {
-                (palette.accent_wash, palette.accent, 2.0)
+            // Same overlays as the legacy window: hover rgba(0,0,0,0.1),
+            // multi-select rgba(0,0,0,0.3); the current row gets a softer
+            // highlight so keyboard navigation stays visible.
+            let overlay = if is_selected {
+                Some(0x4D00_0000u32)
             } else if is_current {
-                (palette.tile_selected, palette.accent, 2.0)
+                Some(0x2E00_0000u32)
             } else if is_hover {
-                (palette.tile_hover, palette.tile_border, 1.0)
+                Some(0x1A00_0000u32)
             } else {
-                (palette.tile, palette.tile_border, 1.0)
+                None
             };
-            ui::fill_round_rect(
-                graphics, rect.left, rect.top, rect.right, rect.bottom, tile_radius, background,
-            );
-            ui::stroke_round_rect(
-                graphics, rect.left, rect.top, rect.right, rect.bottom, tile_radius, border,
-                (border_width * scale).max(1.0),
-            );
+            if let Some(color) = overlay {
+                ui::fill_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, color);
+            }
 
-            // Icon tile
-            let icon_left = rect.left + px(scale, 14);
+            let icon_left = rect.left + px(scale, 50);
             let icon_top = rect.top + (rect.bottom - rect.top - layout.icon_px) / 2;
             let icon_rect = RECT {
                 left: icon_left,
@@ -319,10 +233,9 @@ pub fn paint_panel(graphics: *mut GpGraphics, layout: &PanelLayout, data: &mut P
             };
             let icon_reference = engine.icon.clone();
             let drawn = match icon_reference.as_deref() {
-                Some(reference) => {
-                    data.icons
-                        .get(data.assets_dir, reference, layout.icon_px, layout.icon_radius)
-                }
+                Some(reference) => data
+                    .icons
+                    .get(data.assets_dir, reference, layout.icon_px, layout.icon_radius),
                 None => None,
             };
             if let Some(icon) = drawn {
@@ -340,109 +253,37 @@ pub fn paint_panel(graphics: *mut GpGraphics, layout: &PanelLayout, data: &mut P
                 draw_placeholder(graphics, &face, icon_rect, layout.icon_radius, &engine.name);
             }
 
-            // Name and alias tokens
-            let text_left = icon_rect.right + px(scale, 12);
-            let text_right = rect.right - px(scale, 12);
+            let text_left = icon_left + layout.icon_px + px(scale, 10);
+            let text_right = rect.right - px(scale, 50);
             if text_right > text_left + px(scale, 16) {
-                let aliases = alias_line(engine);
-                let has_alias = !aliases.is_empty();
-                let name_height = px(scale, 22);
-                let total = if has_alias {
-                    px(scale, 18) + px(scale, 15)
-                } else {
-                    name_height
-                };
-                let mut top = rect.top + (rect.bottom - rect.top - total) / 2;
                 draw_text(
-                    graphics, &face, px(scale, 15), true, &engine.name,
-                    RECT { left: text_left, top, right: text_right, bottom: top + name_height },
+                    graphics, &face, px(scale, 20), false, &engine.name,
+                    RECT { left: text_left, top: rect.top, right: text_right, bottom: rect.bottom },
                     palette.fg, StringAlignmentNear, StringAlignmentCenter, true,
-                );
-                if has_alias {
-                    top += px(scale, 19);
-                    draw_text(
-                        graphics, &face, px(scale, 11), false, &aliases,
-                        RECT { left: text_left, top, right: text_right, bottom: top + px(scale, 16) },
-                        palette.muted, StringAlignmentNear, StringAlignmentCenter, true,
-                    );
-                }
-            }
-
-            if is_current && !is_selected {
-                draw_text(
-                    graphics, &face, px(scale, 13), true, "↵",
-                    RECT {
-                        left: rect.right - px(scale, 26),
-                        top: rect.top,
-                        right: rect.right - px(scale, 10),
-                        bottom: rect.bottom,
-                    },
-                    palette.accent, StringAlignmentFar, StringAlignmentCenter, false,
-                );
-            }
-            if is_selected {
-                let badge = px(scale, 10);
-                let cx = rect.right - badge - px(scale, 4);
-                let cy = rect.top + badge + px(scale, 4);
-                ui::fill_round_rect(
-                    graphics, cx - badge, cy - badge, cx + badge, cy + badge, badge,
-                    palette.accent,
-                );
-                draw_text(
-                    graphics, &face, px(scale, 11), true, "✓",
-                    RECT { left: cx - badge, top: cy - badge, right: cx + badge, bottom: cy + badge },
-                    palette.on_accent, StringAlignmentCenter, StringAlignmentCenter, false,
                 );
             }
         }
     }
     unsafe { GdipRestoreGraphics(graphics, saved); }
 
-    // Scrollbar
+    // Thin scrollbar on the right edge.
     let max_scroll = layout.max_scroll(data.visible.len());
     if max_scroll > 0 {
         let track_top = layout.grid.top;
         let track_height = (layout.grid.bottom - layout.grid.top).max(1);
         let content_height = track_height + max_scroll;
         let thumb_height = ((track_height * track_height) / content_height)
-            .max(px(scale, 28))
+            .max(px(scale, 30))
             .min(track_height);
         let progress = (data.scroll.clamp(0, max_scroll) as f32) / (max_scroll as f32);
         let thumb_top = track_top + ((track_height - thumb_height) as f32 * progress).round() as i32;
-        let x_right = layout.grid.right + px(scale, 8);
-        let x_left = x_right - px(scale, 4);
+        let x_right = layout.grid.right - px(scale, 2);
+        let x_left = x_right - px(scale, 8);
         ui::fill_round_rect(
-            graphics, x_left, thumb_top, x_right, thumb_top + thumb_height, px(scale, 2),
-            palette.scroll_thumb,
+            graphics, x_left, thumb_top, x_right, thumb_top + thumb_height, px(scale, 4),
+            0x4000_0000,
         );
     }
-
-    // Footer hint strip
-    let footer_radius = ((layout.footer.bottom - layout.footer.top) / 2).max(1);
-    ui::fill_round_rect(
-        graphics, layout.footer.left, layout.footer.top, layout.footer.right, layout.footer.bottom,
-        footer_radius, palette.footer_bg,
-    );
-    let hint_rect = RECT {
-        left: layout.footer.left + px(scale, 14),
-        right: layout.footer.right - px(scale, 84),
-        ..layout.footer
-    };
-    draw_text(
-        graphics, &face, px(scale, 11), false,
-        "↑↓ 选择 · Ctrl+点击 多选 · Enter 搜索 · Esc 关闭", hint_rect,
-        palette.footer_fg, StringAlignmentNear, StringAlignmentCenter, true,
-    );
-    let count = format!(
-        "{} / {}",
-        if data.visible.is_empty() { 0 } else { data.current.min(data.visible.len() - 1) + 1 },
-        data.visible.len()
-    );
-    draw_text(
-        graphics, &mono, px(scale, 11), false, &count,
-        RECT { left: layout.footer.right - px(scale, 80), right: layout.footer.right - px(scale, 14), ..layout.footer },
-        palette.footer_fg, StringAlignmentFar, StringAlignmentCenter, false,
-    );
 }
 
 /// Fills the canvas with the built-in diagonal gradient. Done in software so
@@ -757,7 +598,7 @@ mod tests {
     }
 
     #[test]
-    fn panel_painting_draws_bar_tiles_and_rounded_tile_corners() {
+    fn panel_painting_draws_divider_rows_overlays_and_icons() {
         let token = start_gdiplus();
         let settings = SearchSettings::default();
         let engines = default_engines();
@@ -787,7 +628,7 @@ mod tests {
             visible: &visible,
             current: 0,
             selected: &selected,
-            hover: None,
+            hover: Some(2),
             scroll: 0,
             draw_input_text: true,
         };
@@ -800,23 +641,37 @@ mod tests {
             let index = ((y * width + x) * 4) as usize;
             [pixels[index], pixels[index + 1], pixels[index + 2], pixels[index + 3]]
         };
-        // Opaque white input bar in the light palette.
-        let bar = pixel(layout.bar.left + 20, layout.bar.top + 6);
-        assert_eq!(bar[3], 255);
-        assert!(bar[0] > 240 && bar[1] > 240 && bar[2] > 240, "bar should be white: {bar:?}");
 
-        // Tile 0 is rounded: its very corner stays transparent, its body is painted.
-        let tile = layout.tile_rect(0, 0);
-        assert_eq!(pixel(tile.left, tile.top)[3], 0);
-        let body = pixel(tile.left + 4, (tile.top + tile.bottom) / 2);
-        assert!(body[3] > 200, "tile body should be mostly opaque: {body:?}");
-        // Multi-selected tile 1 uses the accent wash and a check badge.
-        let selected_tile = layout.tile_rect(1, 0);
-        let selected_body = pixel(selected_tile.left + 4, (selected_tile.top + selected_tile.bottom) / 2);
-        assert!(selected_body[3] > 200);
-        // Footer strip is drawn.
-        let footer = pixel((layout.footer.left + layout.footer.right) / 2, (layout.footer.top + layout.footer.bottom) / 2);
-        assert!(footer[3] > 0);
+        // Divider under the search box: 1 px rgba(0,0,0,0.2) line.
+        let divider = pixel(layout.grid.left + 5, layout.divider_y);
+        assert!((45..=60).contains(&(divider[3] as i32)), "divider alpha {}", divider[3]);
+
+        // Row 0 (current): soft overlay; row 1 (selected): stronger overlay;
+        // row 2 (hover): light overlay; row 3: untouched background.
+        let row_alpha = |index: usize| {
+            let row = layout.tile_rect(index, 0);
+            pixel(row.left + 8, (row.top + row.bottom) / 2)[3]
+        };
+        assert!(row_alpha(0) > row_alpha(2) && row_alpha(2) > row_alpha(3));
+        assert_eq!(row_alpha(3), 0);
+        assert!(row_alpha(1) > row_alpha(0));
+
+        // Missing icon files fall back to the coloured letter placeholder, so
+        // the icon centre stays opaque.
+        let row0 = layout.tile_rect(0, 0);
+        let icon_center = pixel(row0.left + 50 + 20, (row0.top + row0.bottom) / 2);
+        assert_eq!(icon_center[3], 255);
+
+        // Engine names are painted to the right of the icon.
+        let mut text_pixels = 0;
+        for y in row0.top..row0.bottom {
+            for x in row0.left + 105..row0.right - 50 {
+                if pixel(x, y)[3] > 200 {
+                    text_pixels += 1;
+                }
+            }
+        }
+        assert!(text_pixels > 20, "engine name should be drawn, saw {text_pixels} opaque pixels");
         stop_gdiplus(token);
     }
 
@@ -858,8 +713,18 @@ mod tests {
             GdipDeleteGraphics(graphics);
             GdipDisposeImage(image);
         }
-        let bar = ((layout.bar.top + layout.bar.bottom) / 2 * width + layout.bar.left + 4) as usize * 4;
-        assert_eq!(pixels[bar + 3], 255);
+        let divider = ((layout.divider_y * width + layout.grid.left + 5) as usize) * 4;
+        assert!((45..=60).contains(&(pixels[divider + 3] as i32)));
+        let mut message_pixels = 0;
+        for y in layout.grid.top..layout.grid.bottom.min(layout.grid.top + 80) {
+            for x in layout.grid.left + 50..layout.grid.right - 50 {
+                let index = ((y * width + x) as usize) * 4;
+                if pixels[index + 3] > 100 {
+                    message_pixels += 1;
+                }
+            }
+        }
+        assert!(message_pixels > 20, "empty state message should be drawn");
         stop_gdiplus(token);
     }
 }

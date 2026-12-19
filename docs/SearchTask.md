@@ -493,9 +493,9 @@ impl SearchModule {
 | --- | --- | --- |
 | 搜索配置落点 | 独立 `search.json`（Roaming）+ `assets/search/`（Local），不写进 `settings.json` | 搜索配置损坏不阻塞启动器启动；导入/导出启动器设置时不包含搜索配置 |
 | 面板窗口形态 | 分层窗口（`UpdateLayeredWindow`）+ 拥有者弹出式原生 EDIT | 兼顾像素级圆角/阴影与原生 IME；风险是 EDIT 与面板的焦点/层级在个别输入法下异常，回退方案为窗口内自绘输入 + IMM32 |
-| 面板布局 | 引擎网格（2–6 列）替代旧版单列列表 | 宽壁纸画布不再右侧空置；`↑↓` 按阅读顺序线性切换引擎（`←→` 留给输入框光标），需在验收时确认手感 |
+| 面板布局 | 与旧版 `search.py` 一致：壁纸铺满圆角面板，无边框搜索框（上 20 / 左 50），1 px 分割线，单列引擎列表（行高 70、图标 40、名称 20 px、悬停/多选半透明遮罩、右侧细滚动条） | 原生 EDIT 用壁纸裁剪生成的图案画刷作背景，视觉上透明；`↑↓` 线性切换引擎，`←→` 留给输入框光标 |
 | 热键默认值 | `Ctrl + \``（`modifiers=2, key=0xC0`） | `VK_OEM_3` 在常见中文键盘布局可用；`SearchHotkey` 独立校验，不影响启动器 `Alt+Q` |
-| 默认资源 | 内嵌 495 KB 默认壁纸；引擎图标不内嵌，按需从站点自动获取 | exe 体积增加约 0.5 MB；首次离线时默认引擎显示首字母占位块 |
+| 默认资源 | 内嵌默认壁纸与 24 个旧版引擎 `.ico` 图标（释放到 `assets/search/icons/{id}.ico`），旧配置中 `icon: null` 自动补齐 | exe 体积增加约 0.3 MB；图标缺失时仍显示首字母占位块 |
 | 主题 | 面板与设置窗口跟随启动器 `theme.mode` | 搜索设置窗口内不提供主题切换；舞台恒深色属于设计选择 |
 | 引擎标识 | 稳定 `id` + 显式 `icon` 路径 | 改名不丢图标；旧版按名称找图标的约定只在导入时使用 |
 | 图标抓取时机 | 仅设置页手动触发（单个/补全缺失），不在启动时联网 | 避免后台静默请求与离线等待 |
@@ -525,3 +525,15 @@ impl SearchModule {
 - **CI 修复记录**：首轮提交 df9123c 后经 8 次运行（#91–#98）迭代修正：windows-sys 模块归属（Monitor*/ClientToScreen/InvalidateRect/UpdateWindow 在 Gdi，SetFocus/SetCapture/ReleaseCapture/TrackMouseEvent 在 KeyboardAndMouse，WM_MOUSELEAVE 在 Controls，GetClipboardSequenceNumber 在 DataExchange）；`ES_AUTOHSCROLL` 在 windows-sys 为 i32，改为本地 `const u32`；`PanelLayout` 不能 derive `Debug`（RECT 无 Debug）；`RECT` 无 `PartialEq` 改手写 `rect_eq`；`EM_SETSEL` 的 lParam 需 `LPARAM`；`settings::actions::sync_edits` 改为 `pub`；子 EDIT 创建补全 12 个参数；无壁纸时的渐变与压暗改为软件像素填充（避免 GDI+ 渐变在 PARGB 画布上的 alpha 不确定性）；两处单测期望修正（`@bd` 同时命中「豆瓣读书 dbds」改用 `@百度`；圆角测试分别断言画布遮罩 alpha 0 与窗口缓冲中透出的阴影）。
 - **CI 可观测性**：`.github/workflows/windows-build.yml` 的测试步骤改用 `--message-format=short`，失败注解直接带 `文件:行:列`。
 - **待验证**：本地无 Rust 工具链，未执行 `cargo test`；CI 运行 #98 已全绿，仍需用新版 EXE 完成第 13 节实机验收。
+
+## 15. 界面回归旧版 `search.py` 与白框修复（2026-12-19 下午）
+
+- **问题**：修复 EDIT 创建后，面板只弹出一个白色输入框，分层窗口内容不可见；同时新界面为「白色输入条 + 引擎网格卡片 + 底部提示」的改版，与旧版 `search.py` 差异过大。
+- **白框原因**：`repaint_panel` 在隐藏窗口上用 `UpdateLayeredWindow(..., NULL, NULL, ...)` 更新分层表面，且 `bring_to_foreground` 在更新后又调用 `SetWindowPos(..., SWP_SHOWWINDOW)`；现改为先 `SWP_SHOWWINDOW` + 置前，再用显式目标位置/尺寸调用 `UpdateLayeredWindow`，并在失败时写 ERROR 日志；`hide_panel`/`show_panel` 增加几何与隐藏日志便于排查。
+- **界面改回旧版风格**：
+  - `panel.rs`：`layout_at` 改为单列布局（搜索框 top 20/left 50、高 40，分割线在 y=70，列表行高 70，图标 40，左右边距 50）；`content_size` 改为按壁纸原尺寸铺满并仅在超出工作区时等比缩小（不再留 15% 边距）。
+  - `render.rs`：`paint_panel` 移除输入条、网格卡片、底部提示，改为无边框输入文字 + 1 px 分割线（rgba(0,0,0,0.2)）+ 单列引擎行（40 px 图标、微软雅黑 20 px 黑色名称、悬停 0.10 / 当前 0.18 / 多选 0.30 黑色遮罩、右侧 8 px 细滚动条）。
+  - `window.rs`：原生 EDIT 字体改为微软雅黑 27 px（20 pt）黑色文字；用 `bg_pixels` 中输入框区域生成 DDB 图案画刷，经 `WM_CTLCOLOREDIT` 返回并 `SetBrushOrgEx(0,0)`，使 EDIT 背景与壁纸无缝衔接（视觉透明）。
+  - 默认资源：内嵌旧版 24 个 `.ico` 图标到 `assets/search/icons/{id}.ico`，`load_search_settings` 释放并给 `icon: null` 的默认引擎自动补路径；`default_engines()` 直接带图标。
+  - 配置迁移：`schemaVersion` 1→2，旧默认值 `dim=35→0`、`cornerRadius=16→10`，默认面板恢复旧版无压暗、10 px 圆角。
+- **待验证**：推送后等 CI 结果；实机按 `Ctrl+\`` 检查壁纸、搜索框透明背景、分割线、24 个引擎图标与列表滚动，并查看日志中 `show ...` / `UpdateLayeredWindow 失败` 行。

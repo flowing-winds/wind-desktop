@@ -14,6 +14,36 @@ const DEFAULT_WALLPAPER_BYTES: &[u8] =
     include_bytes!("../../assets/search/default-wallpaper.jpg");
 const DEFAULT_WALLPAPER_FILE: &str = "default.jpg";
 
+/// Icons shipped with the legacy PyQt search panel, keyed by engine id and
+/// seeded into `assets/search/icons/{id}.ico` so the default engines look the
+/// same out of the box.
+const DEFAULT_ICONS: [(&str, &[u8]); 24] = [
+    ("google", include_bytes!("../../assets/search/icons/google.ico")),
+    ("baidu", include_bytes!("../../assets/search/icons/baidu.ico")),
+    ("bilibili", include_bytes!("../../assets/search/icons/bilibili.ico")),
+    ("zhihu", include_bytes!("../../assets/search/icons/zhihu.ico")),
+    ("xiaohongshu", include_bytes!("../../assets/search/icons/xiaohongshu.ico")),
+    ("bing", include_bytes!("../../assets/search/icons/bing.ico")),
+    ("google-images", include_bytes!("../../assets/search/icons/google-images.ico")),
+    ("aliyundrive", include_bytes!("../../assets/search/icons/aliyundrive.ico")),
+    ("github", include_bytes!("../../assets/search/icons/github.ico")),
+    ("gitee", include_bytes!("../../assets/search/icons/gitee.ico")),
+    ("civitai", include_bytes!("../../assets/search/icons/civitai.ico")),
+    ("liblib", include_bytes!("../../assets/search/icons/liblib.ico")),
+    ("shakker", include_bytes!("../../assets/search/icons/shakker.ico")),
+    ("pinterest", include_bytes!("../../assets/search/icons/pinterest.ico")),
+    ("sogou", include_bytes!("../../assets/search/icons/sogou.ico")),
+    ("linux-do", include_bytes!("../../assets/search/icons/linux-do.ico")),
+    ("douban", include_bytes!("../../assets/search/icons/douban.ico")),
+    ("douban-book", include_bytes!("../../assets/search/icons/douban-book.ico")),
+    ("stackoverflow", include_bytes!("../../assets/search/icons/stackoverflow.ico")),
+    ("csdn", include_bytes!("../../assets/search/icons/csdn.ico")),
+    ("zlibrary", include_bytes!("../../assets/search/icons/zlibrary.ico")),
+    ("wechat", include_bytes!("../../assets/search/icons/wechat.ico")),
+    ("wikipedia", include_bytes!("../../assets/search/icons/wikipedia.ico")),
+    ("youtube", include_bytes!("../../assets/search/icons/youtube.ico")),
+];
+
 pub struct SearchLoad {
     pub settings: SearchSettings,
     pub recovered: bool,
@@ -27,6 +57,9 @@ pub fn load_search_settings(paths: &StoragePaths) -> SearchLoad {
     if let Err(error) = seed_default_wallpaper(paths) {
         crate::logging::warn("search", &format!("无法释放默认壁纸：{error}"));
     }
+    if let Err(error) = seed_default_icons(paths) {
+        crate::logging::warn("search", &format!("无法释放默认图标：{error}"));
+    }
     match storage::load_json_with_backups::<SearchSettings>(
         &paths.search_file,
         &paths.backups_dir,
@@ -36,6 +69,7 @@ pub fn load_search_settings(paths: &StoragePaths) -> SearchLoad {
             let mut settings = loaded.value;
             settings.normalize();
             repair_wallpaper_reference(&mut settings, paths);
+            repair_engine_icons(&mut settings, paths);
             if loaded.from_backup {
                 if let Err(error) = save_search_settings(paths, &settings) {
                     crate::logging::warn("search", &format!("恢复后的搜索配置保存失败：{error}"));
@@ -51,6 +85,7 @@ pub fn load_search_settings(paths: &StoragePaths) -> SearchLoad {
             let mut settings = SearchSettings::default();
             settings.normalize();
             repair_wallpaper_reference(&mut settings, paths);
+            repair_engine_icons(&mut settings, paths);
             if let Err(error) = save_search_settings(paths, &settings) {
                 crate::logging::warn("search", &format!("无法写入默认搜索配置：{error}"));
             }
@@ -65,6 +100,7 @@ pub fn load_search_settings(paths: &StoragePaths) -> SearchLoad {
             let mut settings = SearchSettings::default();
             settings.normalize();
             repair_wallpaper_reference(&mut settings, paths);
+            repair_engine_icons(&mut settings, paths);
             SearchLoad {
                 settings,
                 recovered: false,
@@ -72,6 +108,37 @@ pub fn load_search_settings(paths: &StoragePaths) -> SearchLoad {
             }
         }
     }
+}
+
+fn repair_engine_icons(settings: &mut SearchSettings, paths: &StoragePaths) {
+    for engine in &mut settings.engines {
+        if engine.icon.is_some() {
+            continue;
+        }
+        if !DEFAULT_ICONS.iter().any(|(id, _)| *id == engine.id.as_str()) {
+            continue;
+        }
+        let reference = format!("search/icons/{}.ico", engine.id);
+        if resolve_asset(paths, &reference).is_file() {
+            engine.icon = Some(reference);
+        }
+    }
+}
+
+pub fn seed_default_icons(paths: &StoragePaths) -> Result<bool, String> {
+    fs::create_dir_all(&paths.search_icons_dir)
+        .map_err(|error| format!("创建图标目录失败：{error}"))?;
+    let mut wrote = false;
+    for (id, bytes) in DEFAULT_ICONS {
+        let target = paths.search_icons_dir.join(format!("{id}.ico"));
+        if target.is_file() {
+            continue;
+        }
+        fs::write(&target, bytes)
+            .map_err(|error| format!("写入默认图标失败：{error}"))?;
+        wrote = true;
+    }
+    Ok(wrote)
 }
 
 fn repair_wallpaper_reference(settings: &mut SearchSettings, paths: &StoragePaths) {
@@ -362,7 +429,13 @@ mod tests {
         fs::write(&paths.search_file, b"{ broken json").unwrap();
         let loaded = load_search_settings(&paths);
         assert!(loaded.error.is_some());
-        assert_eq!(loaded.settings.panel.corner_radius, 16);
+        assert_eq!(loaded.settings.panel.corner_radius, 10);
+        assert_eq!(loaded.settings.engines.len(), 24);
+        assert_eq!(
+            loaded.settings.engines[0].icon.as_deref(),
+            Some("search/icons/google.ico")
+        );
+        assert!(paths.search_icons_dir.join("google.ico").is_file());
         let _ = fs::remove_dir_all(root);
     }
 

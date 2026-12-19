@@ -211,10 +211,16 @@ pub struct PanelLayout {
     pub width: i32,
     pub height: i32,
     pub scale: f32,
+    /// Search box rectangle (the native EDIT overlays it; the preview paints
+    /// the text into it directly).
     pub bar: RECT,
+    /// Native EDIT rectangle in window client coordinates.
     pub edit: RECT,
+    /// Y coordinate of the 1 px divider under the search box.
+    pub divider_y: i32,
+    /// Engine list viewport.
     pub grid: RECT,
-    pub footer: RECT,
+    /// Always 1: the legacy search window uses a single column list.
     pub columns: usize,
     pub tile_w: i32,
     pub tile_h: i32,
@@ -247,10 +253,10 @@ impl PanelLayout {
     }
 }
 
-/// Computes the panel layout in target pixel coordinates. `left`/`top` are the
-/// top-left corner of the panel content inside the target surface (the window
-/// adds a transparent shadow margin around it; the settings preview places it
-/// inside the stage).
+/// Computes the panel layout in target pixel coordinates, mirroring the legacy
+/// `search.py` window: a borderless search box 20 px from the top and 50 px
+/// from the left, a thin divider 10 px below it, then a single-column list of
+/// 70 px engine rows with a 40 px icon and 50 px horizontal margins.
 pub fn layout_at(
     left: i32,
     top: i32,
@@ -261,53 +267,37 @@ pub fn layout_at(
 ) -> PanelLayout {
     let width = width.max(160);
     let height = height.max(120);
-    let margin = px(scale, 20);
-    let bar_height = px(scale, 64);
-    let bar = RECT {
-        left: left + margin,
-        top: top + margin,
-        right: left + width - margin,
-        bottom: top + margin + bar_height,
-    };
+    let margin_x = px(scale, 50);
+    let top_margin = px(scale, 20);
+    let input_height = px(scale, 40);
     let edit = RECT {
-        left: bar.left + px(scale, 54),
-        top: bar.top + px(scale, 12),
-        right: (bar.right - px(scale, 92)).max(bar.left + px(scale, 120)),
-        bottom: bar.bottom - px(scale, 12),
+        left: left + margin_x,
+        top: top + top_margin,
+        right: (left + width - px(scale, 20)).max(left + margin_x + px(scale, 120)),
+        bottom: top + top_margin + input_height,
     };
-    let footer_height = px(scale, 30);
-    let footer = RECT {
-        left: left + margin,
-        top: top + height - margin - footer_height,
-        right: left + width - margin,
-        bottom: top + height - margin,
-    };
+    let divider_y = edit.bottom + px(scale, 10);
+    let divider_height = px(scale, 1).max(1);
     let grid = RECT {
-        left: left + margin,
-        top: bar.bottom + px(scale, 14),
-        right: left + width - margin,
-        bottom: footer.top - px(scale, 8),
+        left,
+        top: divider_y + divider_height,
+        right: left + width,
+        bottom: top + height,
     };
-    let gap = px(scale, 10);
-    let grid_width = (grid.right - grid.left).max(1);
-    let min_tile = px(scale, 188).max(80);
-    let columns = (((grid_width + gap) / (min_tile + gap)).clamp(2, 6)) as usize;
-    let tile_w = ((grid_width - gap * (columns as i32 - 1)) / columns as i32).max(1);
-    let icon_px = ((settings.icon.size.max(12) as f32) * scale).round().max(12.0) as i32;
+    let icon_px = ((settings.icon.size.max(12) as f32) * scale).round().max(4.0) as i32;
     let icon_radius = ((settings.icon.radius.max(0) as f32) * scale).round() as i32;
-    let tile_h = (icon_px + px(scale, 26)).max(px(scale, 66));
     PanelLayout {
         width,
         height,
         scale,
-        bar,
+        bar: edit,
         edit,
+        divider_y,
         grid,
-        footer,
-        columns,
-        tile_w,
-        tile_h,
-        gap,
+        columns: 1,
+        tile_w: width,
+        tile_h: px(scale, 70),
+        gap: 0,
         icon_px,
         icon_radius,
     }
@@ -334,9 +324,9 @@ pub fn content_size(
     } else {
         (px(scale, 1096).max(1) as f32, px(scale, 728).max(1) as f32)
     };
-    let factor = ((work_w * 0.85) / base_w)
-        .min((work_h * 0.85) / base_h)
-        .min(1.0);
+    // Like the legacy window, the panel follows the wallpaper's native size
+    // and only shrinks when it would not fit inside the work area.
+    let factor = ((work_w / base_w).min(work_h / base_h)).min(1.0);
     let width = (base_w * factor).round().max(160.0) as i32;
     let height = (base_h * factor).round().max(120.0) as i32;
     (width.min(work_w as i32), height.min(work_h as i32), scale)
@@ -403,9 +393,15 @@ mod tests {
         let settings = SearchSettings::default();
         let engines = default_engines();
         let wide = layout_at(0, 0, 1096, 728, 1.0, &settings);
-        assert_eq!(wide.columns, 5, "wide panel uses five columns");
+        assert_eq!(wide.columns, 1, "legacy search window uses a single column list");
+        assert_eq!(wide.tile_h, 70);
+        assert_eq!(wide.divider_y, 70);
+        assert_eq!(wide.grid.top, 71);
         let layout = layout_at(0, 0, 620, 420, 1.0, &settings);
-        assert_eq!(layout.columns, 2);
+        assert_eq!(layout.columns, 1);
+        assert_eq!(layout.edit.left, 50);
+        assert_eq!(layout.edit.top, 20);
+        assert_eq!(layout.edit.right, 600);
         let mut state = PanelState::default();
         state.reset(&engines);
         assert_eq!(state.current, 0);
@@ -418,7 +414,7 @@ mod tests {
         state.move_selection(MoveDir::Next, &layout);
         assert_eq!(state.current, 0);
         assert_eq!(state.scroll, 0);
-        // Mouse hit testing agrees with the drawn tiles.
+        // Mouse hit testing agrees with the drawn rows.
         let tile = layout.tile_rect(3, state.scroll);
         let (x, y) = ((tile.left + tile.right) / 2, (tile.top + tile.bottom) / 2);
         assert_eq!(state.hit_test(x, y, &layout), Some(3));
@@ -491,14 +487,14 @@ mod tests {
                 assert!(layout.bar.left >= 20 && layout.bar.right <= 20 + width);
                 assert!(layout.edit.left >= layout.bar.left && layout.edit.right <= layout.bar.right);
                 assert!(layout.edit.top >= layout.bar.top && layout.edit.bottom <= layout.bar.bottom);
-                assert!(layout.grid.top > layout.bar.bottom);
+                assert!(layout.grid.top > layout.divider_y);
                 assert!(layout.grid.bottom > layout.grid.top, "grid keeps a positive viewport");
-                assert!(layout.grid.bottom <= layout.footer.top);
-                assert!(layout.footer.bottom <= 20 + height);
-                assert!(layout.columns >= 2 && layout.columns <= 6);
-                let tile = layout.tile_rect(layout.columns - 1, 0);
-                assert!(tile.right <= layout.grid.right + 1);
-                assert!(tile.left >= layout.grid.left);
+                assert_eq!(layout.columns, 1);
+                assert_eq!(layout.tile_w, width);
+                assert_eq!(layout.grid.bottom, 20 + height);
+                let row = layout.tile_rect(layout.columns - 1, 0);
+                assert!(row.right <= layout.grid.right + 1);
+                assert!(row.left >= layout.grid.left);
             }
         }
     }
@@ -512,7 +508,7 @@ mod tests {
         assert_eq!(scale, 1.0);
 
         let (w, h, _) = content_size(&settings, Some((4000, 2000)), work, 96);
-        assert!(w <= 1632 && h <= 884);
+        assert!(w <= 1920 && h <= 1040);
         assert!((w as f32 / h as f32 - 2.0).abs() < 0.02);
 
         let mut fixed = settings.clone();
