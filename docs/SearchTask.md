@@ -555,4 +555,4 @@ impl SearchModule {
 - **快捷键页**：键帽舞台（录制时显示提示）、修改快捷键按钮、自动带入选中文本开关与桌面端说明。
 - **数据管理页**：本地存储卡片显示真实 `search.json` 路径与体积、`assets/search` 路径与资源数量（忽略原型中的浏览器本地存储文案）；备份与迁移卡片提供导出配置 JSON 与打开数据目录；重置设置卡片提供恢复全部默认。
 - **其他**：底栏实时显示「暂无未保存的更改 / 有尚未保存的更改」；页头新增页面级「恢复默认」；`FieldId` 新增 `EngineSearch`（原生 EDIT 实时过滤引擎列表）；`store::delete_wallpaper` 新增；`main.rs` 的 `pick_save_file` 提升为 `pub(crate)` 供导出配置使用；`layout.rs` 单测同步更新并新增壁纸删除命中测试。
-- **待验证**：推送后由 GitHub Actions 执行 `cargo test` 与 release 构建；实机检查设置窗口各页视觉、原生输入框位置、壁纸删除与导出。
+- **验证**：提交 015e219 已推送，GitHub Actions 运行 50473483976（Run tests / Build release / 三项基准 / EXE 上传）全部通过；实机检查设置窗口各页视觉、原生输入框位置、壁纸删除与导出。
