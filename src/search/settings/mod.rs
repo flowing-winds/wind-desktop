@@ -143,7 +143,7 @@ fn create_edits(state: &mut SettingsState) -> bool {
                 0,
                 class_name.as_ptr(),
                 empty.as_ptr(),
-                WS_CHILD | WS_TABSTOP | WS_CLIPSIBLINGS | 
+                WS_CHILD | WS_TABSTOP | WS_CLIPSIBLINGS | ES_AUTOHSCROLL,
                 0,
                 0,
                 10,

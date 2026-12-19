@@ -37,11 +37,11 @@ jobs:
       - name: Run tests
         shell: pwsh
         run: |
-          cargo test --target x86_64-pc-windows-msvc 2>&1 | Tee-Object -FilePath test-output.txt
+          cargo test --target x86_64-pc-windows-msvc --message-format=short 2>&1 | Tee-Object -FilePath test-output.txt
           $exitCode = $LASTEXITCODE
           if ($exitCode -ne 0) {
             Get-Content test-output.txt |
-              Where-Object { $_ -match '^(error|failures:|----|thread .* panicked|assertion|\s*-->|\s*\d+ \|)' } |
+              Where-Object { $_ -match '^(error|failures:|----|thread .* panicked|assertion|.*:\d+:\d+: error)' } |
               ForEach-Object { Write-Output "::error::$_" }
             exit $exitCode
           }
