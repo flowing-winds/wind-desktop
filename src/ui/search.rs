@@ -658,7 +658,7 @@ mod tests {
     use crate::storage::StoragePaths;
     use std::time::Instant;
     use windows_sys::Win32::Graphics::Gdi::GdiFlush;
-    use windows_sys::Win32::Graphics::GdiPlus::GdipCreateFromHDC;
+    use windows_sys::Win32::Graphics::GdiPlus::{GdipCreateFromHDC, GdipDeleteGraphics};
 
     fn launcher_with(library: Library, dpi: u32) -> LauncherUi {
         let data = AppData {
