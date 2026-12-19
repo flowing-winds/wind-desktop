@@ -2358,12 +2358,11 @@ mod tests {
                 assert!(model.max_scroll >= 0);
             }
         }
-        let (state, layout) =
+        let (mut state, layout) =
             state_route(Section::Desktop, 0, 1.0, WINDOW_LOGICAL_W, WINDOW_LOGICAL_H);
         let appearance = build_page(&state, &layout);
         assert!(appearance.hits.iter().any(|(target, _)| *target == Target::Toggle(ToggleId::ThemeDark)));
         assert!(appearance.hits.iter().any(|(target, _)| *target == Target::Button(ButtonId::PickBackground)));
-        assert!(appearance.hits.iter().any(|(target, _)| *target == Target::Slider(SliderId::SidebarWidth)));
         assert!(appearance
             .widgets
             .iter()
@@ -2374,6 +2373,13 @@ mod tests {
             .iter()
             .any(|(target, _)| *target == Target::Button(ButtonId::CaptureDesktopHotkey)));
         assert_eq!(appearance.scroll_rect.right, layout.content.right);
+        // The background preview pushes the sidebar width slider below the fold.
+        state.scroll = appearance.max_scroll;
+        let scrolled = build_page(&state, &layout);
+        assert!(scrolled
+            .hits
+            .iter()
+            .any(|(target, _)| *target == Target::Slider(SliderId::SidebarWidth)));
         let (state, layout) =
             state_route(Section::Desktop, 3, 1.0, WINDOW_LOGICAL_W, WINDOW_LOGICAL_H);
         let hotkeys = build_page(&state, &layout);
