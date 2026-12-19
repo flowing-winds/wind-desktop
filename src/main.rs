@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, SetLastError, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, HANDLE, HWND,
-    LPARAM, LRESULT, POINT, RECT, WPARAM,
+    LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM,
 };
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{
@@ -37,7 +37,9 @@ use windows_sys::Win32::System::Com::{
     CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentThreadId};
+use windows_sys::Win32::System::Threading::{
+    CreateMutexW, GetCurrentThreadId, OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+};
 use windows_sys::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
@@ -181,6 +183,12 @@ const VK_MENU_KEY: u16 = 0x12;
 const ID_TRAY_TOGGLE: usize = 1001;
 const ID_TRAY_EXIT: usize = 1002;
 const ID_SETTINGS: usize = 1003;
+const ID_TRAY_RESTART: usize = 1004;
+// Passed to the replacement process started from the tray menu. The new
+// instance waits for this process to exit before claiming the single-instance
+// mutex, so the hand-off never falls back to waking the dying instance.
+const RESTART_WAIT_ARG_PREFIX: &str = "--restart-wait-pid=";
+const RESTART_WAIT_TIMEOUT_MS: u32 = 10_000;
 const ID_MENU_ADD_FILE: usize = 2001;
 const ID_MENU_ADD_FOLDER: usize = 2002;
 const ID_MENU_ADD_URL: usize = 2003;
@@ -840,6 +848,7 @@ unsafe fn show_tray_menu(state: *mut AppState) {
     AppendMenuW(menu, MF_STRING, ID_TRAY_TOGGLE, toggle_label.as_ptr());
     AppendMenuW(menu, MF_STRING, ID_SETTINGS, wide("设置").as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
+    AppendMenuW(menu, MF_STRING, ID_TRAY_RESTART, wide("重启").as_ptr());
     AppendMenuW(menu, MF_STRING, ID_TRAY_EXIT, exit_label.as_ptr());
 
     SetForegroundWindow(hwnd);
@@ -858,10 +867,64 @@ unsafe fn show_tray_menu(state: *mut AppState) {
     match command as usize {
         ID_TRAY_TOGGLE => toggle_window(hwnd),
         ID_SETTINGS => open_settings_window(state),
+        ID_TRAY_RESTART => request_restart(state),
         ID_TRAY_EXIT => {
             DestroyWindow(hwnd);
         }
         _ => {}
+    }
+}
+
+/// Starts a fresh instance of the current executable, telling it to wait for
+/// this process to exit before taking over the single-instance mutex. Only
+/// once the replacement is running do we tear down the current window.
+unsafe fn request_restart(state: *mut AppState) {
+    let hwnd = (*state).hwnd;
+    match spawn_restart_instance() {
+        Ok(()) => {
+            logging::info("app", "restarting from tray menu");
+            DestroyWindow(hwnd);
+        }
+        Err(error) => {
+            logging::error("restart", &format!("重启失败：{error}"));
+            show_error(hwnd, "重启失败", &format!("无法启动新的 Wind Desktop 实例。\n\n{error}"));
+        }
+    }
+}
+
+fn spawn_restart_instance() -> Result<(), String> {
+    let executable =
+        std::env::current_exe().map_err(|error| format!("无法获取程序路径：{error}"))?;
+    let wait_arg = format!("{RESTART_WAIT_ARG_PREFIX}{}", std::process::id());
+    std::process::Command::new(executable)
+        .arg(wait_arg)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("无法启动新进程：{error}"))
+}
+
+fn parse_restart_wait_pid<I: IntoIterator<Item = String>>(args: I) -> Option<u32> {
+    args.into_iter().find_map(|arg| {
+        arg.strip_prefix(RESTART_WAIT_ARG_PREFIX)?
+            .parse::<u32>()
+            .ok()
+    })
+}
+
+/// Blocks until the given process exits. Returns `false` when the wait timed
+/// out; a process that is already gone counts as exited.
+fn wait_for_process_exit(pid: u32, timeout_ms: u32) -> bool {
+    unsafe {
+        let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if process.is_null() {
+            return true;
+        }
+        let result = WaitForSingleObject(process, timeout_ms);
+        CloseHandle(process);
+        result == WAIT_OBJECT_0
     }
 }
 
@@ -2624,6 +2687,15 @@ fn run() -> Result<(), String> {
 
         let _com = ComApartment::init();
 
+        // A restarted instance is launched before the previous process has
+        // finished shutting down. Wait for it to exit so the single-instance
+        // mutex below is free instead of waking the instance being replaced.
+        if let Some(pid) = parse_restart_wait_pid(std::env::args()) {
+            if !wait_for_process_exit(pid, RESTART_WAIT_TIMEOUT_MS) {
+                logging::warn("restart", &format!("等待旧实例退出超时（pid={pid}）"));
+            }
+        }
+
         let class_name = wide(WINDOW_CLASS);
         let mutex_name = wide(MUTEX_NAME);
         SetLastError(ERROR_SUCCESS);
@@ -2846,5 +2918,29 @@ mod tests {
             !super::app_icon::small().is_null(),
             "small app icon resource is missing"
         );
+    }
+
+    #[test]
+    fn restart_wait_pid_is_parsed_from_the_command_line() {
+        let args = ["wind-desktop.exe", "--restart-wait-pid=4242"].map(String::from);
+        assert_eq!(super::parse_restart_wait_pid(args), Some(4242));
+
+        let args = ["wind-desktop.exe", "--restart-wait-pid=not-a-pid"].map(String::from);
+        assert_eq!(super::parse_restart_wait_pid(args), None);
+
+        let args = ["wind-desktop.exe"].map(String::from);
+        assert_eq!(super::parse_restart_wait_pid(args), None);
+    }
+
+    #[test]
+    fn restart_waits_for_the_previous_process_to_exit() {
+        assert!(!super::wait_for_process_exit(std::process::id(), 10));
+        let mut child = std::process::Command::new("cmd")
+            .args(["/C", "exit", "0"])
+            .spawn()
+            .expect("spawn cmd");
+        let pid = child.id();
+        assert!(super::wait_for_process_exit(pid, 5_000));
+        let _ = child.wait();
     }
 }
