@@ -1,7 +1,8 @@
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::ptr::null_mut;
+use std::sync::{Arc, Mutex};
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::InvalidateRect;
 use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -490,46 +491,56 @@ pub fn on_edit_done(module: &mut SearchModule) {
     invalidate(module);
 }
 
-pub fn on_icon_fetched(module: &mut SearchModule, lparam: LPARAM) {
-    if lparam == 0 {
-        return;
-    }
-    let result = unsafe { Box::from_raw(lparam as *mut FetchResult) };
+pub fn on_icon_fetched(module: &mut SearchModule) {
     let Some(state) = module.settings_state.as_mut() else {
         return;
     };
-    if state.fetch_generation != result.generation {
-        return;
-    }
-    if result.done {
-        state.fetch_busy = None;
-        if !state.message_error {
-            state.set_message("图标补全完成，保存后生效。", false);
+    let hwnd = state.hwnd;
+    // Results live in a shared queue instead of a pointer smuggled through
+    // the posted message. Draining here frees every entry, including stale
+    // generations and anything whose notification was delivered late.
+    let results: Vec<FetchResult> = match state.fetch_queue.lock() {
+        Ok(mut queue) => queue.drain(..).collect(),
+        Err(_) => return,
+    };
+    let mut changed = false;
+    for result in results {
+        if state.fetch_generation != result.generation {
+            continue;
         }
-        invalidate(module);
-        return;
-    }
-    if state.fetch_busy.as_deref() != Some("batch") {
-        state.fetch_busy = None;
-    }
-    let mut error_message: Option<String> = None;
-    if let Some(engine) = state
-        .draft
-        .engines
-        .iter_mut()
-        .find(|engine| engine.id == result.engine_id)
-    {
-        match &result.result {
-            Ok(reference) => engine.icon = Some(reference.clone()),
-            Err(error) => error_message = Some(format!("获取图标失败：{error}")),
+        if result.done {
+            state.fetch_busy = None;
+            if !state.message_error {
+                state.set_message("图标补全完成，保存后生效。", false);
+            }
+            changed = true;
+            continue;
         }
+        if state.fetch_busy.as_deref() != Some("batch") {
+            state.fetch_busy = None;
+        }
+        let mut error_message: Option<String> = None;
+        if let Some(engine) = state
+            .draft
+            .engines
+            .iter_mut()
+            .find(|engine| engine.id == result.engine_id)
+        {
+            match &result.result {
+                Ok(reference) => engine.icon = Some(reference.clone()),
+                Err(error) => error_message = Some(format!("获取图标失败：{error}")),
+            }
+        }
+        if let Some(message) = error_message {
+            state.set_message(message, true);
+        } else {
+            state.clear_message();
+        }
+        changed = true;
     }
-    if let Some(message) = error_message {
-        state.set_message(message, true);
-    } else {
-        state.clear_message();
+    if changed {
+        unsafe { InvalidateRect(hwnd, null_mut(), 0) };
     }
-    invalidate(module);
 }
 
 fn invalidate(module: &mut SearchModule) {
@@ -709,6 +720,7 @@ fn handle_button(module: &mut SearchModule, id: ButtonId) {
             let hwnd_value = state.hwnd as usize;
             let paths_clone = paths.clone();
             let dest_dir = paths.search_icons_dir.clone();
+            let queue = state.fetch_queue.clone();
             std::thread::spawn(move || {
                 let hr = unsafe { CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED as u32) };
                 let result = crate::web_icons::fetch_website_icon_into(
@@ -723,6 +735,7 @@ fn handle_button(module: &mut SearchModule, id: ButtonId) {
                     unsafe { CoUninitialize() };
                 }
                 post_fetch_result(
+                    &queue,
                     hwnd_value as HWND,
                     FetchResult { generation, engine_id, result, done: false },
                 );
@@ -774,6 +787,7 @@ fn handle_button(module: &mut SearchModule, id: ButtonId) {
             let hwnd_value = state.hwnd as usize;
             let paths_clone = paths.clone();
             let dest_dir = paths.search_icons_dir.clone();
+            let queue = state.fetch_queue.clone();
             std::thread::spawn(move || {
                 let hr = unsafe { CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED as u32) };
                 let hwnd = hwnd_value as HWND;
@@ -788,11 +802,13 @@ fn handle_button(module: &mut SearchModule, id: ButtonId) {
                     )
                     .map(|icon| icon.relative_path);
                     post_fetch_result(
+                        &queue,
                         hwnd,
                         FetchResult { generation, engine_id: engine_id.clone(), result, done: false },
                     );
                     if index + 1 == total {
                         post_fetch_result(
+                            &queue,
                             hwnd,
                             FetchResult {
                                 generation,
@@ -842,15 +858,18 @@ fn handle_button(module: &mut SearchModule, id: ButtonId) {
     }
 }
 
-fn post_fetch_result(hwnd: HWND, result: FetchResult) {
-    let payload = Box::new(result);
-    let pointer = Box::into_raw(payload);
-    let posted = unsafe { PostMessageW(hwnd, WM_APP_ICON_FETCHED, 0, pointer as LPARAM) };
-    if posted == 0 {
-        unsafe {
-            let _ = Box::from_raw(pointer);
-        }
+fn post_fetch_result(
+    queue: &Arc<Mutex<VecDeque<FetchResult>>>,
+    hwnd: HWND,
+    result: FetchResult,
+) {
+    match queue.lock() {
+        Ok(mut pending) => pending.push_back(result),
+        Err(_) => return,
     }
+    // The message is only a wake-up hint; it carries no heap pointer, so a
+    // destroyed window discarding it cannot strand a queued result.
+    unsafe { PostMessageW(hwnd, WM_APP_ICON_FETCHED, 0, 0) };
 }
 
 fn validate(draft: &mut SearchSettings, paths: &StoragePaths) -> Result<(), String> {

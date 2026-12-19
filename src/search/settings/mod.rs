@@ -319,7 +319,7 @@ unsafe extern "system" fn settings_proc(
     match message {
         WM_APP_ICON_FETCHED => {
             if !module.is_null() {
-                actions::on_icon_fetched(&mut *module, lparam);
+                actions::on_icon_fetched(&mut *module);
             }
             0
         }

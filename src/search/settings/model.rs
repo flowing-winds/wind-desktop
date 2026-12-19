@@ -1,12 +1,14 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::ptr::null_mut;
+use std::sync::{Arc, Mutex};
 
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::GdiPlus::{GdipDisposeImage, GpImage};
 
 use crate::search::icons::EngineIcons;
+use crate::search::settings::FetchResult;
 use crate::search::model::{SearchEngine, SearchSettings};
 use crate::search::settings::layout::Target;
 
@@ -119,6 +121,11 @@ pub struct SettingsState {
     pub assets_dir_text: String,
     pub fetch_generation: u64,
     pub fetch_busy: Option<String>,
+    /// Icon-fetch results waiting to be drained on the UI thread. Shared with
+    /// worker threads so a posted message never has to carry a raw pointer:
+    /// if the window is destroyed before delivery, the remaining results are
+    /// freed when both Arc owners go away instead of leaking in the queue.
+    pub fetch_queue: Arc<Mutex<VecDeque<FetchResult>>>,
     pub icons: EngineIcons,
 }
 
@@ -167,6 +174,7 @@ impl SettingsState {
             assets_dir_text,
             fetch_generation: 0,
             fetch_busy: None,
+            fetch_queue: Arc::new(Mutex::new(VecDeque::new())),
             icons: EngineIcons::default(),
         }
     }
