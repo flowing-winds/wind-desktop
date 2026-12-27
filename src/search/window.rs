@@ -818,11 +818,6 @@ fn handle_key(module: &mut SearchModule, vk: u16) {
             module.panel.state.apply_filter(&module.settings.engines);
             repaint_panel(module);
         }
-        VK_A if ctrl => {
-            if module.panel.state.select_all() {
-                repaint_panel(module);
-            }
-        }
         _ => {}
     }
 }
@@ -1062,11 +1057,16 @@ unsafe extern "system" fn panel_edit_proc(
     if message == WM_KEYDOWN {
         let key = wparam as u16;
         let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+        if ctrl && key == VK_A {
+            // Ctrl+A in the search box selects all of the input text.
+            SendMessageW(hwnd, EM_SETSEL, 0, -1);
+            return 0;
+        }
         if key == VK_ESCAPE
             || key == VK_RETURN
             || key == VK_UP
             || key == VK_DOWN
-            || (ctrl && (key == VK_F || key == VK_A))
+            || (ctrl && key == VK_F)
         {
             PostMessageW(panel as HWND, WM_KEYDOWN, wparam, 0);
             return 0;

@@ -179,18 +179,6 @@ impl PanelState {
         true
     }
 
-    /// Selects every visible engine (Ctrl+A). Returns true when the selection
-    /// actually changed so the caller can avoid a needless repaint.
-    pub fn select_all(&mut self) -> bool {
-        let all: Vec<usize> = (0..self.visible.len()).collect();
-        if self.selected == all {
-            return false;
-        }
-        self.selected = all;
-        self.nav_active = true;
-        true
-    }
-
     pub fn hit_test(&self, x: i32, y: i32, layout: &PanelLayout) -> Option<usize> {
         if !point_in_rect(x, y, layout.grid) {
             return None;
@@ -514,7 +502,7 @@ mod tests {
     }
 
     #[test]
-    fn navigation_and_select_all_drive_highlight_state() {
+    fn navigation_activates_highlight_and_filter_resets_it() {
         let engines = default_engines();
         let mut state = PanelState::default();
         state.reset(&engines);
@@ -530,14 +518,11 @@ mod tests {
         state.apply_filter(&engines);
         assert!(!state.nav_active);
         assert_eq!(state.current, 0);
-        // Ctrl+A selects every visible engine; a second call is a no-op.
-        // selected stores indices into visible (here: Google, 谷歌图片),
-        // not into the full engine list.
         assert_eq!(state.visible, vec![0, 6]);
-        assert!(state.select_all());
-        assert_eq!(state.selected, vec![0, 1]);
+        // Arrow keys work on the filtered list as well.
+        assert!(state.move_selection(MoveDir::Next, &layout));
         assert!(state.nav_active);
-        assert!(!state.select_all(), "already fully selected");
+        assert_eq!(state.current, 1);
     }
 
     #[test]
