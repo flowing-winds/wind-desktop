@@ -531,8 +531,11 @@ mod tests {
         assert!(!state.nav_active);
         assert_eq!(state.current, 0);
         // Ctrl+A selects every visible engine; a second call is a no-op.
+        // selected stores indices into visible (here: Google, 谷歌图片),
+        // not into the full engine list.
+        assert_eq!(state.visible, vec![0, 6]);
         assert!(state.select_all());
-        assert_eq!(state.selected, vec![0, 6]);
+        assert_eq!(state.selected, vec![0, 1]);
         assert!(state.nav_active);
         assert!(!state.select_all(), "already fully selected");
     }
