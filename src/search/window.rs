@@ -564,7 +564,7 @@ pub fn repaint_panel(module: &mut SearchModule) {
         let image = bitmap as *mut GpImage;
         let mut graphics: *mut GpGraphics = null_mut();
         if unsafe { GdipGetImageGraphicsContext(image, &mut graphics) } == 0 && !graphics.is_null() {
-            unsafe { set_graphics_quality(graphics) };
+            set_graphics_quality(graphics);
             let state = &panel.state;
             let icons = &mut panel.icons;
             let mut data = PanelPaintData {

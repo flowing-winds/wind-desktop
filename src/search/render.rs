@@ -264,16 +264,18 @@ pub fn paint_panel(graphics: *mut GpGraphics, layout: &PanelLayout, data: &mut P
                 // band. GDI+'s plain vertical centring uses the font line box,
                 // which puts Latin lower-case, capitals and CJK on different
                 // axes; measuring the ink keeps every name on the icon centre.
-                ui::draw_text_ink_center(
-                    graphics, &face, px(scale, 20), false, &engine.name,
-                    RectF {
-                        X: text_left as f32,
-                        Y: icon_rect.top as f32,
-                        Width: (text_right - text_left).max(1) as f32,
-                        Height: (icon_rect.bottom - icon_rect.top).max(1) as f32,
-                    },
-                    palette.fg, true,
-                );
+                unsafe {
+                    ui::draw_text_ink_center(
+                        graphics, &face, px(scale, 20), false, &engine.name,
+                        RectF {
+                            X: text_left as f32,
+                            Y: icon_rect.top as f32,
+                            Width: (text_right - text_left).max(1) as f32,
+                            Height: (icon_rect.bottom - icon_rect.top).max(1) as f32,
+                        },
+                        palette.fg, true,
+                    );
+                }
             }
         }
     }
@@ -368,7 +370,7 @@ pub fn render_wallpaper_canvas(
                     if unsafe { GdipGetImageGraphicsContext(image, &mut graphics) } == 0
                         && !graphics.is_null()
                     {
-                        unsafe { set_quality(graphics) };
+                        set_quality(graphics);
                         match settings.wallpaper.fit.as_str() {
                             "stretch" => {
                                 unsafe {

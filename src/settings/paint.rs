@@ -2000,6 +2000,7 @@ fn paint_preview_card(
                         query: "",
                         visible: &visible,
                         current: 0,
+                        nav_active: false,
                         selected: &selected,
                         hover: None,
                         scroll: 0,
