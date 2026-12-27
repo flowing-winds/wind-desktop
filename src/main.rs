@@ -209,6 +209,7 @@ const EDIT_ICON_TEXT_ID: usize = 3003;
 const SEARCH_EDIT_ID: usize = 3101;
 const EN_CHANGE: u16 = 0x0300;
 const EM_SETCUEBANNER: u32 = 0x1501;
+const EM_SETSEL: u32 = 0x00B1;
 const EN_KILLFOCUS: u16 = 0x0200;
 const ES_AUTOHSCROLL: u32 = 0x0080;
 const BIF_RETURNONLYFSDIRS: u32 = 0x0000_0001;
@@ -514,6 +515,11 @@ unsafe extern "system" fn edit_subclass_proc(
 ) -> LRESULT {
     if message == WM_KEYDOWN {
         let key = wparam as u16;
+        if key == VK_A && GetKeyState(VK_CONTROL as i32) < 0 {
+            // Ctrl+A selects all of the input text.
+            SendMessageW(hwnd, EM_SETSEL, 0, -1);
+            return 0;
+        }
         if key == VK_ESCAPE || key == VK_RETURN {
             PostMessageW(parent as HWND, WM_KEYDOWN, wparam, 0);
             return 0;
@@ -602,6 +608,11 @@ unsafe extern "system" fn search_edit_subclass_proc(
     if message == WM_KEYDOWN {
         let key = wparam as u16;
         let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+        if ctrl && key == VK_A {
+            // Ctrl+A in the launcher search box selects all of the input text.
+            SendMessageW(hwnd, EM_SETSEL, 0, -1);
+            return 0;
+        }
         if key == VK_ESCAPE || key == VK_RETURN || key == VK_UP || key == VK_DOWN || (ctrl && key == VK_F) {
             PostMessageW(parent as HWND, WM_KEYDOWN, wparam, 0);
             return 0;

@@ -23,7 +23,7 @@ use windows_sys::Win32::Graphics::GdiPlus::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_ESCAPE, VK_RETURN};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_A, VK_CONTROL, VK_ESCAPE, VK_RETURN};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos,
     GetSystemMetrics, GetWindowLongPtrW, IsIconic, IsWindowVisible, LoadCursorW, PostMessageW,
@@ -52,6 +52,7 @@ const ES_AUTOHSCROLL: u32 = 0x0080;
 const ES_CENTER: u32 = 0x0001;
 const EN_CHANGE: u16 = 0x0300;
 const EM_SETCUEBANNER: u32 = 0x1501;
+const EM_SETSEL: u32 = 0x00B1;
 
 type SubclassProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM, usize, usize) -> LRESULT;
 
@@ -524,6 +525,11 @@ unsafe extern "system" fn settings_edit_proc(
 ) -> LRESULT {
     if message == WM_KEYDOWN {
         let key = wparam as u16;
+        if key == VK_A && GetKeyState(VK_CONTROL as i32) < 0 {
+            // Ctrl+A selects all of the input text.
+            SendMessageW(hwnd, EM_SETSEL, 0, -1);
+            return 0;
+        }
         if key == VK_ESCAPE {
             PostMessageW(owner as HWND, WM_KEYDOWN, VK_ESCAPE as usize, 0);
             return 0;
