@@ -20,6 +20,7 @@ use windows_sys::Win32::Graphics::GdiPlus::{
     GdipDeleteFontFamily, GdipDeleteGraphics, GdipDeletePath, GdipDeletePen,
     GdipDeleteStringFormat, GdipDisposeImage, GdipDrawImageRectRectI, GdipDrawLine, GdipDrawPath,
     GdipDrawString, GdipFillPath, GdipFillRectangleI, GdipGetDC, GdipGetImageHeight, GdipGetImageWidth,
+    GdipMeasureString,
     GdipCreateBitmapFromScan0, GdipGetImageGraphicsContext, GdipDrawImageRectI, GdipReleaseDC,
     GdipRestoreGraphics, GdipSaveGraphics, GdipSetClipRectI, GdipSetCompositingQuality, GdipSetInterpolationMode,
     GdipSetPixelOffsetMode, GdipSetSmoothingMode, GdipSetPenDashStyle, GdipSetStringFormatAlign,
@@ -30,7 +31,7 @@ use windows_sys::Win32::Graphics::GdiPlus::{
     CompositingQualityHighQuality, DashStyleDash, FillModeWinding, FontStyleBold, FontStyleRegular,
     InterpolationModeHighQualityBicubic, LinearGradientModeForwardDiagonal,
     MatrixOrderAppend, MatrixOrderPrepend, PixelOffsetModeNone, SmoothingModeAntiAlias, StringAlignmentCenter,
-    StringAlignmentFar, StringAlignmentNear, StringFormatFlagsNoWrap, StringTrimmingEllipsisCharacter,
+    StringAlignmentFar, StringAlignmentNear,     StringFormatFlagsMeasureTrailingSpaces, StringFormatFlagsNoWrap, StringTrimmingEllipsisCharacter,
     TextRenderingHintAntiAliasGridFit, TextRenderingHintClearTypeGridFit, UnitPixel, WrapModeClamp,
 };
 
@@ -3416,6 +3417,58 @@ pub(crate) unsafe fn draw_text_plus(graphics: *mut GpGraphics, face_wide: &[u16]
     if !brush.is_null() {
         let buffer: Vec<u16> = text.encode_utf16().collect();
         GdipDrawString(graphics, buffer.as_ptr(), buffer.len() as i32, font, &rect, format, brush as *const GpBrush);
+        GdipDeleteBrush(brush as *mut GpBrush);
+    }
+    GdipDeleteStringFormat(format);
+    GdipDeleteFont(font);
+    GdipDeleteFontFamily(family);
+}
+
+/// Draws a single line of text with its *ink* (visible glyph bounds) vertically
+/// centred in `rect`. GDI+'s StringAlignmentCenter centres the font's line box
+/// (ascent + descent + line gap), which is the same for every glyph, so Latin
+/// lower-case letters (x-height only), capitals and CJK squares end up on
+/// different visual centres. Measuring the real ink box removes that bias so
+/// names of any script line up on the same axis as their icons.
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn draw_text_ink_center(
+    graphics: *mut GpGraphics, face_wide: &[u16], size: i32, bold: bool, text: &str,
+    rect: RectF, color: u32, ellipsis: bool) {
+    GdipSetTextRenderingHint(graphics, TextRenderingHintAntiAliasGridFit);
+    let mut family: *mut GpFontFamily = null_mut();
+    if GdipCreateFontFamilyFromName(face_wide.as_ptr(), null_mut(), &mut family) != 0 || family.is_null() { return; }
+    let mut font: *mut GpFont = null_mut();
+    let style = if bold { FontStyleBold } else { FontStyleRegular };
+    if GdipCreateFont(family, size.max(1) as f32, style, UnitPixel, &mut font) != 0 || font.is_null() {
+        GdipDeleteFontFamily(family); return;
+    }
+    let mut format: *mut GpStringFormat = null_mut();
+    if GdipCreateStringFormat(0, 0, &mut format) != 0 || format.is_null() {
+        GdipDeleteFont(font); GdipDeleteFontFamily(family); return;
+    }
+    // Top-aligned layout: the measured ink rect then reports its offset from
+    // the text's top, which we use to nudge the ink centre onto rect's centre.
+    GdipSetStringFormatAlign(format, StringAlignmentNear);
+    GdipSetStringFormatLineAlign(format, StringAlignmentNear);
+    GdipSetStringFormatFlags(format, StringFormatFlagsNoWrap | StringFormatFlagsMeasureTrailingSpaces);
+    if ellipsis { GdipSetStringFormatTrimming(format, StringTrimmingEllipsisCharacter); }
+
+    let buffer: Vec<u16> = text.encode_utf16().collect();
+    let mut ink: RectF = std::mem::zeroed();
+    let measured = GdipMeasureString(
+        graphics, buffer.as_ptr(), buffer.len() as i32, font, &rect, format,
+        &mut ink, null_mut(), null_mut(),
+    ) == 0 && ink.Height > 0.0;
+    let dy = if measured {
+        let rect_center = rect.Y + rect.Height / 2.0;
+        rect_center - (ink.Y + ink.Height / 2.0)
+    } else {
+        0.0
+    };
+    let layout = RectF { Y: rect.Y + dy, ..rect };
+    let brush = solid_brush(color);
+    if !brush.is_null() {
+        GdipDrawString(graphics, buffer.as_ptr(), buffer.len() as i32, font, &layout, format, brush as *const GpBrush);
         GdipDeleteBrush(brush as *mut GpBrush);
     }
     GdipDeleteStringFormat(format);

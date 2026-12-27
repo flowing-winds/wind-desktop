@@ -53,6 +53,10 @@ pub struct PanelState {
     pub selected: Vec<usize>,
     pub scroll: i32,
     pub hover: Option<usize>,
+    /// Whether the user has moved the keyboard cursor. `current` starts at 0
+    /// so Enter still opens the first engine, but it is only highlighted once
+    /// the user actually navigates with the arrow keys.
+    pub nav_active: bool,
     pub filter_pending: bool,
     pub filtered: bool,
 }
@@ -74,6 +78,7 @@ impl PanelState {
         self.scroll = 0;
         self.hover = None;
         self.current = 0;
+        self.nav_active = false;
         self.selected.clear();
         self.visible = enabled_indices(engines);
     }
@@ -103,6 +108,7 @@ impl PanelState {
                     .map(|(index, _)| index)
                     .collect();
                 self.current = 0;
+                self.nav_active = false;
                 self.scroll = 0;
                 self.hover = None;
                 self.filtered = true;
@@ -114,6 +120,7 @@ impl PanelState {
         self.selected.clear();
         self.visible = enabled_indices(engines);
         self.current = 0;
+        self.nav_active = false;
         self.scroll = 0;
         self.hover = None;
         self.filtered = false;
@@ -128,6 +135,7 @@ impl PanelState {
             MoveDir::Next => (self.current + 1) % len,
             MoveDir::Prev => (self.current + len - 1) % len,
         };
+        self.nav_active = true;
         self.scroll_into_view(layout);
         true
     }
@@ -168,6 +176,18 @@ impl PanelState {
             self.selected.push(visible_index);
             self.selected.sort_unstable();
         }
+        true
+    }
+
+    /// Selects every visible engine (Ctrl+A). Returns true when the selection
+    /// actually changed so the caller can avoid a needless repaint.
+    pub fn select_all(&mut self) -> bool {
+        let all: Vec<usize> = (0..self.visible.len()).collect();
+        if self.selected == all {
+            return false;
+        }
+        self.selected = all;
+        self.nav_active = true;
         true
     }
 
@@ -491,6 +511,30 @@ mod tests {
             }
             SubmitOutcome::KeepOpen => panic!("expected baidu url"),
         }
+    }
+
+    #[test]
+    fn navigation_and_select_all_drive_highlight_state() {
+        let engines = default_engines();
+        let mut state = PanelState::default();
+        state.reset(&engines);
+        let layout = layout_at(0, 0, 620, 420, 1.0, &SearchSettings::default());
+        // The first row is the submit target but is not highlighted initially.
+        assert_eq!(state.current, 0);
+        assert!(!state.nav_active);
+        assert!(state.move_selection(MoveDir::Next, &layout));
+        assert!(state.nav_active, "arrow keys activate the highlight");
+        assert_eq!(state.current, 1);
+        // Filtering rebuilds the list and drops the keyboard highlight.
+        state.set_query("wind @gg");
+        state.apply_filter(&engines);
+        assert!(!state.nav_active);
+        assert_eq!(state.current, 0);
+        // Ctrl+A selects every visible engine; a second call is a no-op.
+        assert!(state.select_all());
+        assert_eq!(state.selected, vec![0, 6]);
+        assert!(state.nav_active);
+        assert!(!state.select_all(), "already fully selected");
     }
 
     #[test]

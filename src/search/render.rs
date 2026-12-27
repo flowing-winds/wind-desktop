@@ -51,6 +51,8 @@ pub struct PanelPaintData<'a> {
     pub query: &'a str,
     pub visible: &'a [usize],
     pub current: usize,
+    /// Only highlight `current` after the user actually moved with arrow keys.
+    pub nav_active: bool,
     pub selected: &'a [usize],
     pub hover: Option<usize>,
     pub scroll: i32,
@@ -207,7 +209,7 @@ pub fn paint_panel(graphics: *mut GpGraphics, layout: &PanelLayout, data: &mut P
                 continue;
             };
             let is_selected = data.selected.contains(&vis);
-            let is_current = vis == data.current;
+            let is_current = data.nav_active && vis == data.current;
             let is_hover = data.hover == Some(vis);
             // Same overlays as the legacy window: hover rgba(0,0,0,0.1),
             // multi-select rgba(0,0,0,0.3); the current row gets a softer
@@ -258,17 +260,19 @@ pub fn paint_panel(graphics: *mut GpGraphics, layout: &PanelLayout, data: &mut P
             let text_left = icon_left + layout.icon_px + px(scale, 10);
             let text_right = rect.right - px(scale, 50);
             if text_right > text_left + px(scale, 16) {
-                // Centre the label on the icon's own vertical band rather than
-                // the whole row, so the two share the same horizontal axis.
-                draw_text(
+                // Centre the label's visible ink on the icon's own vertical
+                // band. GDI+'s plain vertical centring uses the font line box,
+                // which puts Latin lower-case, capitals and CJK on different
+                // axes; measuring the ink keeps every name on the icon centre.
+                ui::draw_text_ink_center(
                     graphics, &face, px(scale, 20), false, &engine.name,
-                    RECT {
-                        left: text_left,
-                        top: icon_rect.top,
-                        right: text_right,
-                        bottom: icon_rect.bottom,
+                    RectF {
+                        X: text_left as f32,
+                        Y: icon_rect.top as f32,
+                        Width: (text_right - text_left).max(1) as f32,
+                        Height: (icon_rect.bottom - icon_rect.top).max(1) as f32,
                     },
-                    palette.fg, StringAlignmentNear, StringAlignmentCenter, true,
+                    palette.fg, true,
                 );
             }
         }
@@ -657,6 +661,7 @@ mod tests {
             query: "",
             visible: &visible,
             current: 0,
+            nav_active: true,
             selected: &selected,
             hover: Some(2),
             scroll: 0,
@@ -733,6 +738,7 @@ mod tests {
             query: "",
             visible: &[],
             current: 0,
+            nav_active: false,
             selected: &[],
             hover: None,
             scroll: 0,
@@ -755,6 +761,56 @@ mod tests {
             }
         }
         assert!(message_pixels > 20, "empty state message should be drawn");
+        stop_gdiplus(token);
+    }
+
+    #[test]
+    fn ink_centred_text_aligns_cjk_and_latin_on_the_same_axis() {
+        let token = start_gdiplus();
+        let (width, height) = (320, 120);
+        let face = face_ui();
+        let band_top = 40i32;
+        let band_h = 40i32;
+        let target_center = band_top + band_h / 2;
+        let ink_center_for = |text: &str| -> f32 {
+            let pixels = vec![0u8; (width as usize) * (height as usize) * 4];
+            let mut bitmap: *mut GpBitmap = null_mut();
+            assert_eq!(
+                unsafe { GdipCreateBitmapFromScan0(width, height, width * 4, PIXEL_FORMAT_PARGB, pixels.as_ptr(), &mut bitmap) },
+                0
+            );
+            let image = bitmap as *mut GpImage;
+            let mut graphics: *mut GpGraphics = null_mut();
+            assert_eq!(unsafe { GdipGetImageGraphicsContext(image, &mut graphics) }, 0);
+            unsafe {
+                ui::draw_text_ink_center(
+                    graphics, &face, 20, false, text,
+                    RectF { X: 10.0, Y: band_top as f32, Width: 280.0, Height: band_h as f32 },
+                    0xFF00_0000, false,
+                );
+                GdipDeleteGraphics(graphics);
+                GdipDisposeImage(image);
+            }
+            let mut min_y = height;
+            let mut max_y = -1i32;
+            for y in 0..height {
+                for x in 0..width {
+                    if pixels[((y * width + x) as usize) * 4 + 3] > 100 {
+                        min_y = min_y.min(y);
+                        max_y = max_y.max(y);
+                    }
+                }
+            }
+            assert!(max_y >= min_y, "text '{text}' produced no pixels");
+            (min_y + max_y) as f32 / 2.0
+        };
+        // CJK glyphs and Latin lower-case have very different ink boxes; after
+        // ink centring both must sit on the same axis, near the band centre.
+        let cjk = ink_center_for("知乎");
+        let latin = ink_center_for("bilibili");
+        assert!((cjk - target_center as f32).abs() <= 2.0, "CJK ink centre {cjk} off {target_center}");
+        assert!((latin - target_center as f32).abs() <= 2.0, "Latin ink centre {latin} off {target_center}");
+        assert!((cjk - latin).abs() <= 2.0, "CJK {cjk} and Latin {latin} not aligned");
         stop_gdiplus(token);
     }
 }

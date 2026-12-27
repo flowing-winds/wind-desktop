@@ -20,8 +20,8 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, SetFocus, TrackMouseEvent, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F, VK_RETURN, VK_UP,
-    TME_LEAVE, TRACKMOUSEEVENT,
+    GetKeyState, SetFocus, TrackMouseEvent, VK_A, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F, VK_RETURN,
+    VK_UP, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetForegroundWindow,
@@ -575,6 +575,7 @@ pub fn repaint_panel(module: &mut SearchModule) {
                 query: &state.query,
                 visible: &state.visible,
                 current: state.current,
+                nav_active: state.nav_active,
                 selected: &state.selected,
                 hover: state.hover,
                 scroll: state.scroll,
@@ -738,10 +739,11 @@ fn on_edit_changed(module: &mut SearchModule) {
 /// leaves the engine list untouched.
 fn panel_visual_key(
     state: &PanelState,
-) -> (Vec<usize>, usize, Vec<usize>, i32, Option<usize>, bool) {
+) -> (Vec<usize>, usize, bool, Vec<usize>, i32, Option<usize>, bool) {
     (
         state.visible.clone(),
         state.current,
+        state.nav_active,
         state.selected.clone(),
         state.scroll,
         state.hover,
@@ -815,6 +817,11 @@ fn handle_key(module: &mut SearchModule, vk: u16) {
             }
             module.panel.state.apply_filter(&module.settings.engines);
             repaint_panel(module);
+        }
+        VK_A if ctrl => {
+            if module.panel.state.select_all() {
+                repaint_panel(module);
+            }
         }
         _ => {}
     }
@@ -1059,13 +1066,13 @@ unsafe extern "system" fn panel_edit_proc(
             || key == VK_RETURN
             || key == VK_UP
             || key == VK_DOWN
-            || (ctrl && key == VK_F)
+            || (ctrl && (key == VK_F || key == VK_A))
         {
             PostMessageW(panel as HWND, WM_KEYDOWN, wparam, 0);
             return 0;
         }
     }
-    if message == WM_CHAR && matches!(wparam as u16, 13 | 27) {
+    if message == WM_CHAR && matches!(wparam as u16, 1 | 13 | 27) {
         return 0;
     }
     if message == WM_MOUSEWHEEL {
