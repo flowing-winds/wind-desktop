@@ -86,7 +86,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SETFONT, WM_SETICON,
     WM_SIZE, WM_TIMER,
     WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX,
-    WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
+    WS_OVERLAPPEDWINDOW, WS_TABSTOP,
 };
 
 type SubclassProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM, usize, usize) -> LRESULT;
@@ -212,6 +212,7 @@ const EM_SETCUEBANNER: u32 = 0x1501;
 const EM_SETSEL: u32 = 0x00B1;
 const EN_KILLFOCUS: u16 = 0x0200;
 const ES_AUTOHSCROLL: u32 = 0x0080;
+const ES_CENTER: u32 = 0x0001;
 const BIF_RETURNONLYFSDIRS: u32 = 0x0000_0001;
 const BIF_NEWDIALOGSTYLE: u32 = 0x0000_0040;
 const MB_YES_NO_WARNING_DEFAULT_NO: u32 = 0x0000_0134;
@@ -219,6 +220,7 @@ const IDYES: i32 = 6;
 const CC_RGBINIT: u32 = 0x0000_0001;
 const CC_FULLOPEN: u32 = 0x0000_0002;
 const CC_ANYCOLOR: u32 = 0x0000_0100;
+const DEFAULT_CUSTOM_ICON_COLOR: &str = "#64748b";
 
 struct ComApartment(bool);
 
@@ -370,9 +372,9 @@ impl AddDialogControls {
             return None;
         }
 
-        let path = create_dialog_edit(parent, instance, EDIT_PATH_ID, font, false);
-        let name = create_dialog_edit(parent, instance, EDIT_NAME_ID, font, false);
-        let icon_text = create_dialog_edit(parent, instance, EDIT_ICON_TEXT_ID, font, true);
+        let path = create_dialog_edit(parent, instance, EDIT_PATH_ID, font);
+        let name = create_dialog_edit(parent, instance, EDIT_NAME_ID, font);
+        let icon_text = create_dialog_edit(parent, instance, EDIT_ICON_TEXT_ID, font);
         if path.is_null() || name.is_null() || icon_text.is_null() {
             if !path.is_null() { DestroyWindow(path); }
             if !name.is_null() { DestroyWindow(name); }
@@ -394,6 +396,12 @@ impl AddDialogControls {
         position_edit(self.path, rects.path, inset_x, inset_y);
         position_edit(self.name, rects.name, inset_x, inset_y);
         position_edit(self.icon_text, rects.icon_text, inset_x, inset_y);
+    }
+
+    unsafe fn show(&self) {
+        for edit in [self.path, self.name, self.icon_text] {
+            show_dialog_edit(edit);
+        }
     }
 }
 
@@ -422,7 +430,7 @@ impl CategoryDialogControls {
         let font = CreateFontW(-scale_px(15, dpi), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
         let brush = CreateSolidBrush(0x00FC_FAF8);
         let name = if font.is_null() || brush.is_null() { null_mut() } else {
-            create_dialog_edit(parent, GetModuleHandleW(null()), EDIT_CATEGORY_NAME_ID, font, false)
+            create_dialog_edit(parent, GetModuleHandleW(null()), EDIT_CATEGORY_NAME_ID, font)
         };
         if name.is_null() {
             if !font.is_null() { DeleteObject(font); }
@@ -450,6 +458,10 @@ impl CategoryDialogControls {
         position_edit(self.name, layout.name, (12.0 * layout.scale).round() as i32,
             (10.0 * layout.scale).round() as i32);
     }
+
+    unsafe fn show(&self) {
+        show_dialog_edit(self.name);
+    }
 }
 
 impl Drop for CategoryDialogControls {
@@ -469,14 +481,12 @@ unsafe fn create_dialog_edit(
     instance: *mut c_void,
     id: usize,
     font: *mut c_void,
-    centered: bool,
 ) -> HWND {
     let class = wide("EDIT");
     let empty = wide("");
-    let mut style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPSIBLINGS | ES_AUTOHSCROLL;
-    if centered {
-        style |= 0x0001;
-    }
+    // Paint the parent surface before showing native EDIT controls to avoid a
+    // one-frame flash of the control's default white background.
+    let style = WS_CHILD | WS_TABSTOP | WS_CLIPSIBLINGS | ES_AUTOHSCROLL | ES_CENTER;
     let hwnd = CreateWindowExW(
         0,
         class.as_ptr(),
@@ -495,6 +505,11 @@ unsafe fn create_dialog_edit(
         SendMessageW(hwnd, WM_SETFONT, font as usize, 1);
     }
     hwnd
+}
+
+unsafe fn show_dialog_edit(hwnd: HWND) {
+    SetWindowPos(hwnd, null_mut(), 0, 0, 0, 0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
 
 unsafe fn position_edit(hwnd: HWND, rect: RECT, inset_x: i32, inset_y: i32) {
@@ -557,7 +572,7 @@ impl SearchControls {
             if !brush.is_null() { DeleteObject(brush); }
             return None;
         }
-        let edit = create_dialog_edit(parent, GetModuleHandleW(null()), SEARCH_EDIT_ID, font, false);
+        let edit = create_dialog_edit(parent, GetModuleHandleW(null()), SEARCH_EDIT_ID, font);
         if edit.is_null() {
             DeleteObject(font);
             DeleteObject(brush);
@@ -585,6 +600,10 @@ impl SearchControls {
         let rect = layout.edit;
         MoveWindow(self.edit, rect.left, rect.top, (rect.right - rect.left).max(1),
             (rect.bottom - rect.top).max(1), 1);
+    }
+
+    unsafe fn show(&self) {
+        show_dialog_edit(self.edit);
     }
 }
 
@@ -1255,10 +1274,12 @@ unsafe fn open_search_window(state: *mut AppState) {
     };
     (*state).search_controls = Some(controls);
     sync_search_control_position(state);
+    invalidate_window(hwnd);
+    UpdateWindow(hwnd);
     if let Some(controls) = (*state).search_controls.as_ref() {
+        controls.show();
         SetFocus(controls.edit);
     }
-    invalidate_window(hwnd);
 }
 
 unsafe fn close_search_window(state: *mut AppState) {
@@ -1312,10 +1333,13 @@ unsafe fn open_item_dialog_window(
     sync_dialog_texts(state);
     sync_dialog_control_positions(state);
     (*state).ui.prepare_add_dialog_icon(&(*state).app_data);
+    // Paint the dialog surface before revealing the native EDIT controls.
+    invalidate_window((*state).hwnd);
+    UpdateWindow((*state).hwnd);
     if let Some(controls) = (*state).dialog_controls.as_ref() {
+        controls.show();
         SetFocus(controls.path);
     }
-    invalidate_window((*state).hwnd);
 }
 
 unsafe fn open_add_dialog_window(state: *mut AppState, kind: ui::AddItemKind) {
@@ -1361,11 +1385,13 @@ unsafe fn open_category_dialog_window(state: *mut AppState, mode: ui::CategoryDi
     }
     (*state).category_controls = controls;
     sync_dialog_control_positions(state);
+    invalidate_window((*state).hwnd);
+    UpdateWindow((*state).hwnd);
     if let Some(controls) = (*state).category_controls.as_ref() {
+        controls.show();
         SetFocus(controls.name);
         SendMessageW(controls.name, 0x00B1, 0, -1); // EM_SETSEL
     } else { SetFocus((*state).hwnd); }
-    invalidate_window((*state).hwnd);
 }
 
 unsafe fn close_category_dialog_window(state: *mut AppState) {
@@ -1661,7 +1687,8 @@ pub(crate) unsafe fn pick_icon_color(hwnd: HWND, current: Option<&str>) -> Optio
     let mut dialog: ChooseColorW = zeroed();
     dialog.struct_size = size_of::<ChooseColorW>() as u32;
     dialog.owner = hwnd;
-    dialog.result = current.and_then(colorref_from_hex).unwrap_or(0x00FF_0000);
+    dialog.result = current.and_then(colorref_from_hex)
+        .unwrap_or_else(|| colorref_from_hex(DEFAULT_CUSTOM_ICON_COLOR).unwrap_or(0));
     dialog.custom_colors = custom_colors.as_mut_ptr();
     dialog.flags = CC_RGBINIT | CC_FULLOPEN | CC_ANYCOLOR;
     if ChooseColorW(&mut dialog) == 0 {

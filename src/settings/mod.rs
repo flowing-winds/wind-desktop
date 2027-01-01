@@ -146,17 +146,7 @@ fn create_edits(state: &mut SettingsState) -> bool {
         let class_name = ui::wide("EDIT");
         let empty = ui::wide("");
         for field in FieldId::ALL {
-            // Every text field on the search-settings pages centres its text;
-            // the numeric panel-size fields keep normal left alignment.
-            let centered = matches!(
-                field,
-                FieldId::EngineName
-                    | FieldId::EngineUrl
-                    | FieldId::EngineFilters
-                    | FieldId::EngineSearch
-            );
-            let edit_style = WS_CHILD | WS_TABSTOP | WS_CLIPSIBLINGS
-                | (if centered { ES_CENTER } else { ES_AUTOHSCROLL });
+            let edit_style = WS_CHILD | WS_TABSTOP | WS_CLIPSIBLINGS | ES_CENTER | ES_AUTOHSCROLL;
             let edit = CreateWindowExW(
                 0,
                 class_name.as_ptr(),
