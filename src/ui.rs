@@ -3341,7 +3341,7 @@ pub(crate) fn argb(red: u8, green: u8, blue: u8, alpha: u8) -> u32 {
     (alpha as u32) << 24 | (red as u32) << 16 | (green as u32) << 8 | blue as u32
 }
 
-fn parse_hex_argb(value: &str) -> Option<u32> {
+pub(crate) fn parse_hex_argb(value: &str) -> Option<u32> {
     let value = value.trim().trim_start_matches('#');
     if value.len() != 6 { return None; }
     let number = u32::from_str_radix(value,16).ok()?;
