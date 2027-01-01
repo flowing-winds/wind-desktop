@@ -9,42 +9,44 @@ use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Dwm::{
-    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW,
-    DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
-};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateFontW, CreateSolidBrush,
-    DeleteObject, EndPaint, GdiFlush, GetMonitorInfoW, InvalidateRect, MonitorFromPoint,
+    DeleteObject, EndPaint, GdiFlush, GetMonitorInfoW, InvalidateRect, MonitorFromPoint, MonitorFromWindow,
+    ScreenToClient,
     SelectObject, SetBkColor, SetBkMode, SetTextColor, UpdateWindow, MONITORINFO,
     MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, SRCCOPY,
 };
 use windows_sys::Win32::Graphics::GdiPlus::{
-    GdipCreateBitmapFromScan0, GdipDeleteGraphics, GdipDisposeImage, GdipGetImageGraphicsContext,
-    GdipGraphicsClear, GdipSetCompositingQuality, GdipSetInterpolationMode,
+    GdipCreateFromHDC, GdipDeleteGraphics, GdipSetCompositingQuality, GdipSetInterpolationMode,
     GdipSetPixelOffsetMode, GdipSetSmoothingMode, GdipSetTextRenderingHint, GpGraphics,
     CompositingQualityHighQuality, InterpolationModeHighQualityBicubic, PixelOffsetModeNone,
-    SmoothingModeAntiAlias, TextRenderingHintClearTypeGridFit, GpImage,
+    SmoothingModeAntiAlias, TextRenderingHintClearTypeGridFit,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
-use windows_sys::Win32::UI::Controls::MARGINS;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_A, VK_CONTROL, VK_ESCAPE, VK_RETURN};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    VK_A, VK_CONTROL, VK_ESCAPE, VK_F4, VK_RETURN,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos,
-    GetSystemMetrics, GetWindowLongPtrW, IsIconic, IsWindowVisible, LoadCursorW, PostMessageW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos,
+    GetSystemMetrics, GetWindowLongPtrW, IsIconic, IsWindowVisible, IsZoomed, LoadCursorW, PostMessageW,
     RegisterClassW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    CREATESTRUCTW, GWLP_USERDATA, IDC_ARROW, MINMAXINFO, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE,
-    SWP_NOZORDER, SW_RESTORE, SW_SHOWNORMAL, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
-    WM_DESTROY, WM_DWMCOMPOSITIONCHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_SYSCHAR, WM_SYSKEYDOWN,
+    CREATESTRUCTW, CS_DBLCLKS, GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT,
+    HTLEFT, HTNOWHERE, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, MINMAXINFO,
+    SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE,
+    SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
+    WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
+    WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_SYSCHAR, WM_SYSKEYDOWN,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WM_SETFONT,
-    WM_SIZE, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_MAXIMIZEBOX,
-    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP,
+    WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCMOUSEMOVE, WM_SIZE, WNDCLASSW,
+    WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_MAXIMIZEBOX,
+    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_THICKFRAME,
 };
 
 use crate::search::panel;
 use crate::search::render;
-use crate::settings::layout::{Route, WINDOW_LOGICAL_H, WINDOW_LOGICAL_W};
+use crate::settings::layout::{CaptionButton, Route, WINDOW_LOGICAL_H, WINDOW_LOGICAL_W};
 use crate::settings::model::{FieldId, SettingsState};
 use crate::ui;
 use crate::AppState;
@@ -58,6 +60,7 @@ const ES_AUTOHSCROLL: u32 = 0x0080;
 const EN_CHANGE: u16 = 0x0300;
 const EM_SETCUEBANNER: u32 = 0x1501;
 const EM_SETSEL: u32 = 0x00B1;
+const WM_MOUSELEAVE: u32 = 0x02A3;
 
 type SubclassProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM, usize, usize) -> LRESULT;
 
@@ -77,7 +80,7 @@ pub struct FetchResult {
 }
 
 fn window_style() -> u32 {
-    WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN
+    WS_OVERLAPPED | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_THICKFRAME | WS_CLIPCHILDREN
 }
 
 fn register_class() -> Result<(), String> {
@@ -91,7 +94,7 @@ fn register_class() -> Result<(), String> {
         }
         let class_name = ui::wide(SETTINGS_CLASS);
         let mut window_class: WNDCLASSW = zeroed();
-        window_class.style = 0;
+        window_class.style = CS_DBLCLKS;
         window_class.lpfnWndProc = Some(settings_proc);
         window_class.hInstance = instance;
         window_class.hIcon = crate::app_icon::small();
@@ -231,19 +234,15 @@ pub fn open(app: *mut AppState, route: Route) {
         let dpi = GetDpiForWindow(hwnd).max(96);
         let work_w = (work.right - work.left).max(1) as f32;
         let work_h = (work.bottom - work.top).max(1) as f32;
-        // The requested size includes the native caption and window borders.
+        // The self-drawn frame uses the requested outer dimensions as its client area.
         let scale = (dpi as f32 / 96.0)
             .min(work_w / WINDOW_LOGICAL_W as f32)
             .min(work_h / WINDOW_LOGICAL_H as f32)
             .clamp(0.5, 3.0);
         let client_w = panel::px(scale, WINDOW_LOGICAL_W);
         let client_h = panel::px(scale, WINDOW_LOGICAL_H);
-        let mut rect = RECT { left: 0, top: 0, right: client_w, bottom: client_h };
-        AdjustWindowRectEx(&mut rect, style, 0, 0);
         let win_w = client_w;
         let win_h = client_h;
-        let client_w = (win_w - (rect.right - rect.left - client_w)).max(1);
-        let client_h = (win_h - (rect.bottom - rect.top - client_h)).max(1);
         let left = work.left + ((work.right - work.left) - win_w) / 2;
         let top = work.top + ((work.bottom - work.top) - win_h) / 2;
         SetWindowPos(hwnd, null_mut(), left, top, win_w, win_h, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -264,9 +263,6 @@ pub fn open(app: *mut AppState, route: Route) {
         };
         (*app).settings_state = Some(Box::new(state));
         (*app).settings_hwnd = hwnd;
-        if let Some(state) = (*app).settings_state.as_mut() {
-            state.backdrop_dark = enable_sidebar_backdrop(hwnd, state.dark).then_some(state.dark);
-        }
         let paths = (*app).app_data.paths.clone();
         let created = {
             let Some(state) = (*app).settings_state.as_mut() else {
@@ -323,58 +319,25 @@ pub fn navigate(app: *mut AppState, route: Route) {
     }
 }
 
-unsafe fn enable_sidebar_backdrop(hwnd: HWND, dark: bool) -> bool {
-    let dark_mode = i32::from(dark);
-    DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
-        &dark_mode as *const i32 as *const c_void, size_of::<i32>() as u32);
-    let material = DWMSBT_TRANSIENTWINDOW;
-    let margins = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
-    let enabled = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE as u32,
-        &material as *const i32 as *const c_void, size_of::<i32>() as u32) >= 0
-        && DwmExtendFrameIntoClientArea(hwnd, &margins) >= 0;
-    if !enabled {
-        let material = DWMSBT_NONE;
-        DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE as u32,
-            &material as *const i32 as *const c_void, size_of::<i32>() as u32);
-        DwmExtendFrameIntoClientArea(hwnd, &MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 0 });
-    }
-    enabled
-}
-
-unsafe fn paint_buffer(state: &mut SettingsState, buffer: &ui::bitmap::Bitmap) -> bool {
-    let width = buffer.width;
-    let height = buffer.height;
-    let mut bitmap = null_mut();
-    if GdipCreateBitmapFromScan0(width, height, width * 4, 0x000E_200B,
-        buffer.bits, &mut bitmap) != 0 || bitmap.is_null() {
+unsafe fn paint_buffer(state: &mut SettingsState, buffer: &ui::bitmap::Bitmap, caption_only: bool) -> bool {
+    let mut graphics: *mut GpGraphics = null_mut();
+    if GdipCreateFromHDC(buffer.hdc, &mut graphics) != 0 || graphics.is_null() {
         return false;
     }
-    let mut graphics: *mut GpGraphics = null_mut();
-    let drawn = GdipGetImageGraphicsContext(bitmap as *mut GpImage, &mut graphics) == 0 && !graphics.is_null();
-    if drawn {
-        GdipGraphicsClear(graphics, 0);
-        GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
-        GdipSetTextRenderingHint(graphics, TextRenderingHintClearTypeGridFit);
-        GdipSetPixelOffsetMode(graphics, PixelOffsetModeNone);
-        GdipSetCompositingQuality(graphics, CompositingQualityHighQuality);
-        GdipSetInterpolationMode(graphics, InterpolationModeHighQualityBicubic);
+    GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
+    GdipSetTextRenderingHint(graphics, TextRenderingHintClearTypeGridFit);
+    GdipSetPixelOffsetMode(graphics, PixelOffsetModeNone);
+    GdipSetCompositingQuality(graphics, CompositingQualityHighQuality);
+    GdipSetInterpolationMode(graphics, InterpolationModeHighQualityBicubic);
+    if caption_only {
+        let layout = layout::compute(state.client_w, state.client_h, state.scale);
+        paint::paint_titlebar(graphics, state, &layout);
+    } else {
         paint::paint_settings(graphics, state);
-        GdipDeleteGraphics(graphics);
     }
-    GdipDisposeImage(bitmap as *mut GpImage);
+    GdipDeleteGraphics(graphics);
     GdiFlush();
-    // GDI text can clear destination alpha. Keep the workspace opaque,
-    // including its native EDIT controls and footer.
-    let opaque_left = (if state.backdrop_dark.is_some() {
-        layout::compute(width, height, state.scale).sidebar_w
-    } else { 0 }).clamp(0, width) as usize;
-    let pixels = std::slice::from_raw_parts_mut(buffer.bits, width as usize * height as usize * 4);
-    for row in pixels.chunks_exact_mut(width as usize * 4) {
-        for pixel in row[opaque_left * 4..].chunks_exact_mut(4) {
-            pixel[3] = 255;
-        }
-    }
-    drawn
+    true
 }
 
 unsafe fn paint_window(hwnd: HWND, app: *mut AppState) {
@@ -386,19 +349,16 @@ unsafe fn paint_window(hwnd: HWND, app: *mut AppState) {
     let height = (client.bottom - client.top).max(1);
     if !app.is_null() {
         if let Some(state) = (*app).settings_state.as_mut() {
-            if let Some(previous_dark) = state.backdrop_dark {
-                if previous_dark != state.dark {
-                    state.backdrop_dark = enable_sidebar_backdrop(hwnd, state.dark).then_some(state.dark);
-                }
-            }
-            // Reuse the existing native BGRA surface so DWM receives sidebar
-            // alpha, while retaining the settings window's double buffering.
-            if state.buffer.as_ref().map_or(true, |buffer| buffer.width != width || buffer.height != height) {
+            let resized = state.buffer.as_ref().map_or(true, |buffer| buffer.width != width || buffer.height != height);
+            if resized {
                 state.buffer = ui::bitmap::Bitmap::new(width, height);
             }
             if let Some(buffer) = state.buffer.take() {
-                if paint_buffer(state, &buffer) {
-                    BitBlt(hdc, 0, 0, width, height, buffer.hdc, 0, 0, SRCCOPY);
+                let caption_only = !resized && paint_struct.rcPaint.bottom <= panel::px(state.scale, layout::TITLEBAR_LOGICAL_H);
+                if paint_buffer(state, &buffer, caption_only) {
+                    let rect = paint_struct.rcPaint;
+                    BitBlt(hdc, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
+                        buffer.hdc, rect.left, rect.top, SRCCOPY);
                 } else {
                     crate::logging::error("settings", "无法绘制设置窗口缓冲区");
                 }
@@ -416,6 +376,32 @@ fn point_from_lparam(lparam: LPARAM) -> (i32, i32) {
     (x, y)
 }
 
+fn frame_hit_test(layout: &layout::Layout, x: i32, y: i32, maximized: bool) -> u32 {
+    if x < 0 || y < 0 || x >= layout.client_w || y >= layout.client_h {
+        return HTNOWHERE;
+    }
+    if !maximized {
+        let border = layout.px(6);
+        let horizontal = if x < border { -1 } else if x >= layout.client_w - border { 1 } else { 0 };
+        let vertical = if y < border { -1 } else if y >= layout.client_h - border { 1 } else { 0 };
+        let edge = match (horizontal, vertical) {
+            (-1, -1) => HTTOPLEFT,
+            (1, -1) => HTTOPRIGHT,
+            (-1, 1) => HTBOTTOMLEFT,
+            (1, 1) => HTBOTTOMRIGHT,
+            (-1, 0) => HTLEFT,
+            (1, 0) => HTRIGHT,
+            (0, -1) => HTTOP,
+            (0, 1) => HTBOTTOM,
+            _ => HTCLIENT,
+        };
+        if edge != HTCLIENT { return edge; }
+    }
+    if y < layout.caption.bottom && layout.caption_button_at(x, y).is_none() {
+        HTCAPTION
+    } else { HTCLIENT }
+}
+
 unsafe extern "system" fn settings_proc(
     hwnd: HWND,
     message: u32,
@@ -429,6 +415,35 @@ unsafe extern "system" fn settings_proc(
     }
     let app = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState;
     match message {
+        WM_NCCALCSIZE => 0,
+        WM_NCHITTEST => {
+            if !app.is_null() {
+                if let Some(state) = (*app).settings_state.as_ref() {
+                    let (x, y) = point_from_lparam(lparam);
+                    let mut point = POINT { x, y };
+                    ScreenToClient(hwnd, &mut point);
+                    let layout = layout::compute(state.client_w, state.client_h, state.scale);
+                    return frame_hit_test(&layout, point.x, point.y, IsZoomed(hwnd) != 0) as LRESULT;
+                }
+            }
+            HTCLIENT as LRESULT
+        }
+        WM_NCLBUTTONDBLCLK if wparam == HTCAPTION as usize => {
+            ShowWindow(hwnd, if IsZoomed(hwnd) != 0 { SW_RESTORE } else { SW_MAXIMIZE });
+            0
+        }
+        WM_NCMOUSEMOVE => {
+            if !app.is_null() {
+                if let Some(state) = (*app).settings_state.as_mut() {
+                    let body_hover = state.hover.take().is_some();
+                    if state.caption_hover.take().is_some() || body_hover {
+                        let layout = layout::compute(state.client_w, state.client_h, state.scale);
+                        InvalidateRect(hwnd, if body_hover { null_mut() } else { &layout.caption }, 0);
+                    }
+                }
+            }
+            DefWindowProcW(hwnd, message, wparam, lparam)
+        }
         WM_APP_ICON_FETCHED => {
             if !app.is_null() {
                 actions::on_icon_fetched(app);
@@ -445,15 +460,16 @@ unsafe extern "system" fn settings_proc(
             if !app.is_null() {
                 if let Some(state) = (*app).settings_state.as_ref() {
                     let info = &mut *(lparam as *mut MINMAXINFO);
-                    let mut rect = RECT {
-                        left: 0,
-                        top: 0,
-                        right: panel::px(state.scale, 960),
-                        bottom: panel::px(state.scale, 600),
-                    };
-                    AdjustWindowRectEx(&mut rect, window_style(), 0, 0);
-                    info.ptMinTrackSize.x = rect.right - rect.left;
-                    info.ptMinTrackSize.y = rect.bottom - rect.top;
+                    info.ptMinTrackSize.x = panel::px(state.scale, 960);
+                    info.ptMinTrackSize.y = panel::px(state.scale, 600);
+                    let mut monitor_info: MONITORINFO = zeroed();
+                    monitor_info.cbSize = size_of::<MONITORINFO>() as u32;
+                    if GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut monitor_info) != 0 {
+                        info.ptMaxPosition.x = monitor_info.rcWork.left - monitor_info.rcMonitor.left;
+                        info.ptMaxPosition.y = monitor_info.rcWork.top - monitor_info.rcMonitor.top;
+                        info.ptMaxSize.x = monitor_info.rcWork.right - monitor_info.rcWork.left;
+                        info.ptMaxSize.y = monitor_info.rcWork.bottom - monitor_info.rcWork.top;
+                    }
                     return 0;
                 }
             }
@@ -466,6 +482,8 @@ unsafe extern "system" fn settings_proc(
                     GetClientRect(hwnd, &mut client);
                     state.client_w = (client.right - client.left).max(1);
                     state.client_h = (client.bottom - client.top).max(1);
+                    state.maximized = IsZoomed(hwnd) != 0;
+                    state.caption_hover = None;
                 }
                 actions::sync_edits(app);
                 InvalidateRect(hwnd, null_mut(), 0);
@@ -476,11 +494,15 @@ unsafe extern "system" fn settings_proc(
             paint_window(hwnd, app);
             0
         }
-        WM_DWMCOMPOSITIONCHANGED => {
+        WM_DPICHANGED => {
             if !app.is_null() {
                 if let Some(state) = (*app).settings_state.as_mut() {
-                    state.backdrop_dark = enable_sidebar_backdrop(hwnd, state.dark).then_some(state.dark);
+                    state.scale = ((wparam & 0xFFFF) as f32 / 96.0).clamp(0.5, 3.0);
                 }
+                let rect = &*(lparam as *const RECT);
+                SetWindowPos(hwnd, null_mut(), rect.left, rect.top, rect.right - rect.left,
+                    rect.bottom - rect.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                actions::sync_edits(app);
                 InvalidateRect(hwnd, null_mut(), 0);
             }
             0
@@ -513,6 +535,24 @@ unsafe extern "system" fn settings_proc(
         WM_MOUSEMOVE => {
             if !app.is_null() {
                 let (x, y) = point_from_lparam(lparam);
+                if let Some(state) = (*app).settings_state.as_mut() {
+                    let layout = layout::compute(state.client_w, state.client_h, state.scale);
+                    if y < layout.caption.bottom || state.caption_pressed.is_some() {
+                        let hover = layout.caption_button_at(x, y);
+                        let body_hover = state.hover.take().is_some();
+                        if state.caption_hover != hover || body_hover {
+                            state.caption_hover = hover;
+                            InvalidateRect(hwnd, if body_hover { null_mut() } else { &layout.caption }, 0);
+                        }
+                        let mut tracking = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                        TrackMouseEvent(&mut tracking);
+                        return 0;
+                    }
+                    if state.caption_hover.take().is_some() {
+                        InvalidateRect(hwnd, &layout.caption, 0);
+                    }
+                }
                 actions::on_mouse_move(app, x, y);
             }
             0
@@ -520,15 +560,66 @@ unsafe extern "system" fn settings_proc(
         WM_LBUTTONDOWN => {
             if !app.is_null() {
                 let (x, y) = point_from_lparam(lparam);
+                if let Some(state) = (*app).settings_state.as_mut() {
+                    let layout = layout::compute(state.client_w, state.client_h, state.scale);
+                    if let Some(button) = layout.caption_button_at(x, y) {
+                        state.caption_pressed = Some(button);
+                        state.caption_hover = Some(button);
+                        SetCapture(hwnd);
+                        InvalidateRect(hwnd, &layout.caption, 0);
+                        return 0;
+                    }
+                }
                 actions::on_click(app, x, y, wparam);
             }
             0
         }
         WM_LBUTTONUP => {
             if !app.is_null() {
+                if let Some(state) = (*app).settings_state.as_mut() {
+                    if let Some(pressed) = state.caption_pressed.take() {
+                        let (x, y) = point_from_lparam(lparam);
+                        let layout = layout::compute(state.client_w, state.client_h, state.scale);
+                        let activated = layout.caption_button_at(x, y) == Some(pressed);
+                        ReleaseCapture();
+                        InvalidateRect(hwnd, &layout.caption, 0);
+                        if activated {
+                            match pressed {
+                                CaptionButton::Minimize => { ShowWindow(hwnd, SW_MINIMIZE); }
+                                CaptionButton::Maximize => { ShowWindow(hwnd, if IsZoomed(hwnd) != 0 { SW_RESTORE } else { SW_MAXIMIZE }); }
+                                CaptionButton::Close => { PostMessageW(hwnd, WM_CLOSE, 0, 0); }
+                            }
+                        }
+                        return 0;
+                    }
+                }
                 actions::on_mouse_up(app);
             }
             0
+        }
+        WM_MOUSELEAVE => {
+            if !app.is_null() {
+                if let Some(state) = (*app).settings_state.as_mut() {
+                    let body_hover = state.hover.take().is_some();
+                    if state.caption_hover.take().is_some() || body_hover {
+                        let layout = layout::compute(state.client_w, state.client_h, state.scale);
+                        InvalidateRect(hwnd, if body_hover { null_mut() } else { &layout.caption }, 0);
+                    }
+                }
+            }
+            0
+        }
+        WM_CANCELMODE | WM_CAPTURECHANGED => {
+            if !app.is_null() {
+                if let Some(state) = (*app).settings_state.as_mut() {
+                    if state.caption_pressed.take().is_some() {
+                        let layout = layout::compute(state.client_w, state.client_h, state.scale);
+                        InvalidateRect(hwnd, &layout.caption, 0);
+                    }
+                }
+            }
+            if message == WM_CANCELMODE { ReleaseCapture(); }
+            DefWindowProcW(hwnd, message, wparam, lparam)
         }
         WM_MOUSEWHEEL => {
             if !app.is_null() {
@@ -538,6 +629,10 @@ unsafe extern "system" fn settings_proc(
             0
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
+            if message == WM_SYSKEYDOWN && wparam == VK_F4 as usize && !app.is_null()
+                && (*app).settings_state.as_ref().map_or(true, |state| state.capturing.is_none()) {
+                return DefWindowProcW(hwnd, message, wparam, lparam);
+            }
             if !app.is_null() {
                 actions::on_key(app, wparam as u16);
             }
@@ -600,18 +695,67 @@ mod tests {
     use crate::search::model::SearchSettings;
     use crate::settings::model::Thumb;
     use crate::storage::{AppData, StoragePaths};
+    use windows_sys::Win32::Graphics::Gdi::{
+        DrawTextW, FillRect, SetBkMode, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
+        DEFAULT_CHARSET, DEFAULT_PITCH, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
+        FF_DONTCARE, OUT_TT_PRECIS, TRANSPARENT,
+    };
+    use windows_sys::Win32::Graphics::GdiPlus::{
+        GdipCreateBitmapFromScan0, GdipGetImageGraphicsContext, GdipGraphicsClear, GpImage,
+    };
 
     #[test]
-    fn appearance_buffer_preserves_glass_alpha_and_clean_wallpaper_previews() {
+    fn custom_frame_exposes_caption_buttons_dragging_and_resize_edges() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::WS_CAPTION;
+        assert_eq!(window_style() & WS_CAPTION, 0);
+        assert_ne!(window_style() & WS_THICKFRAME, 0);
+        register_class().expect("settings window class");
+        unsafe {
+            let class_name = ui::wide(SETTINGS_CLASS);
+            let title = ui::wide(SETTINGS_TITLE);
+            let hwnd = CreateWindowExW(0, class_name.as_ptr(), title.as_ptr(), window_style(),
+                0, 0, WINDOW_LOGICAL_W, WINDOW_LOGICAL_H, null_mut(), null_mut(),
+                GetModuleHandleW(null_mut()), null_mut());
+            assert!(!hwnd.is_null(), "hidden settings window");
+            let mut client: RECT = zeroed();
+            GetClientRect(hwnd, &mut client);
+            DestroyWindow(hwnd);
+            assert_eq!(client.right - client.left, WINDOW_LOGICAL_W);
+            assert_eq!(client.bottom - client.top, WINDOW_LOGICAL_H);
+        }
+        for scale in [0.75, 1.0, 1.25, 1.5, 2.0] {
+            let width = panel::px(scale, WINDOW_LOGICAL_W);
+            let height = panel::px(scale, WINDOW_LOGICAL_H);
+            let layout = layout::compute(width, height, scale);
+            assert_eq!(layout.caption.bottom, panel::px(scale, layout::TITLEBAR_LOGICAL_H));
+            assert!(layout.nav_sections.iter().all(|rect| rect.top >= layout.caption.bottom));
+            for (button, rect) in CaptionButton::ALL.iter().zip(layout.caption_buttons) {
+                let x = (rect.left + rect.right) / 2;
+                let y = (rect.top + rect.bottom) / 2;
+                assert_eq!(layout.caption_button_at(x, y), Some(*button));
+                assert_eq!(frame_hit_test(&layout, x, y, false), HTCLIENT);
+                assert_eq!(frame_hit_test(&layout, x, y, true), HTCLIENT);
+            }
+            assert_eq!(frame_hit_test(&layout, width / 2, layout.caption.bottom / 2, false), HTCAPTION);
+            assert_eq!(frame_hit_test(&layout, 1, 1, false), HTTOPLEFT);
+            assert_eq!(frame_hit_test(&layout, width - 1, height - 1, false), HTBOTTOMRIGHT);
+            assert_eq!(frame_hit_test(&layout, 1, height / 2, false), HTLEFT);
+            assert_eq!(frame_hit_test(&layout, width / 2, height - 1, false), HTBOTTOM);
+            assert_eq!(frame_hit_test(&layout, 1, height / 2, true), HTCLIENT);
+            assert_eq!(frame_hit_test(&layout, -1, 10, false), HTNOWHERE);
+        }
+    }
+
+    #[test]
+    fn appearance_hdc_preserves_hinted_text_previews_and_partial_caption_paints() {
         let data = AppData {
-            settings: Settings::default(),
-            library: Library::default(),
+            settings: Settings::default(), library: Library::default(),
             paths: StoragePaths::discover().expect("storage locations"),
         };
         let _launcher = ui::LauncherUi::new(&data, 96);
         for scale in [1.0, 1.5] {
-            let width = panel::px(scale, WINDOW_LOGICAL_W - 16);
-            let height = panel::px(scale, WINDOW_LOGICAL_H - 39);
+            let width = panel::px(scale, WINDOW_LOGICAL_W);
+            let height = panel::px(scale, WINDOW_LOGICAL_H);
             let layout = layout::compute(width, height, scale);
             for dark in [false, true] {
                 let mut state = SettingsState::new(null_mut(), data.settings.clone(), SearchSettings::default(),
@@ -629,37 +773,63 @@ mod tests {
                 }
                 state.thumbs.insert(reference.into(), Thumb::new(sample as *mut GpImage, 64, 36));
                 let page = layout::build_page(&state, &layout);
-                let theme_rect = page.widgets.iter().find_map(|widget| {
-                    matches!(widget.kind, layout::WidgetKind::ThemeCard { index: 0, .. }).then_some(widget.rect)
-                }).expect("light preview");
-                let wallpaper_rect = page.widgets.iter().find_map(|widget| {
-                    matches!(widget.kind, layout::WidgetKind::BackgroundPreview { .. }).then_some(widget.rect)
-                }).expect("wallpaper preview");
+                let theme_rect = page.widgets.iter().find_map(|widget|
+                    matches!(widget.kind, layout::WidgetKind::ThemeCard { index: 0, .. }).then_some(widget.rect))
+                    .expect("light preview");
+                let wallpaper_rect = page.widgets.iter().find_map(|widget|
+                    matches!(widget.kind, layout::WidgetKind::BackgroundPreview { .. }).then_some(widget.rect))
+                    .expect("wallpaper preview");
                 let buffer = ui::bitmap::Bitmap::new(width, height).expect("settings buffer");
-                for native in [false, true] {
-                    state.backdrop_dark = native.then_some(dark);
-                    assert!(unsafe { paint_buffer(&mut state, &buffer) });
-                    let pixel = |x: i32, y: i32| unsafe {
-                        *buffer.bits.add((y as usize * width as usize + x as usize) * 4).cast::<u32>()
-                    };
-                    let sidebar_pixel = pixel(layout.sidebar_w / 2, height - panel::px(scale, 100));
-                    if native {
-                        assert!((1..255).contains(&(sidebar_pixel >> 24)), "glass alpha {sidebar_pixel:08x}");
-                    } else {
-                        assert_eq!(sidebar_pixel >> 24, 255);
-                    }
-                    let pixels = unsafe { std::slice::from_raw_parts(buffer.bits, width as usize * height as usize * 4) };
-                    assert!(pixels.chunks_exact(width as usize * 4).all(|row|
-                        row[layout.sidebar_w as usize * 4..].chunks_exact(4).all(|pixel| pixel[3] == 255)));
-                    assert_eq!(pixel(theme_rect.left + panel::px(scale, 40), theme_rect.top + panel::px(scale, 15)),
-                        0xFF40_7090, "wallpaper reaches the top of the theme preview");
-                    assert_eq!(pixel(wallpaper_rect.left + panel::px(scale, 30), wallpaper_rect.bottom - panel::px(scale, 16)),
-                        0xFF40_7090, "wallpaper remains visible where the filename label used to be");
-                    assert!(unsafe { paint_buffer(&mut state, &buffer) });
-                    assert_eq!(pixel(layout.sidebar_w / 2, height - panel::px(scale, 100)), sidebar_pixel,
-                        "repainting keeps the same glass opacity");
+                assert!(unsafe { paint_buffer(&mut state, &buffer, false) });
+                let pixel = |x: i32, y: i32| unsafe {
+                    *buffer.bits.add((y as usize * width as usize + x as usize) * 4).cast::<u32>() & 0x00FF_FFFF
+                };
+                assert_eq!(pixel(layout.sidebar_w / 2, height - panel::px(scale, 100)),
+                    if dark { 0x0027_2729 } else { 0x00EB_ECEE });
+                assert_eq!(pixel(theme_rect.left + panel::px(scale, 40), theme_rect.top + panel::px(scale, 15)),
+                    0x0040_7090, "wallpaper reaches the top of the theme preview");
+                assert_eq!(pixel(wallpaper_rect.left + panel::px(scale, 30), wallpaper_rect.bottom - panel::px(scale, 16)),
+                    0x0040_7090, "wallpaper remains visible where the filename label used to be");
+
+                // Compare the settings heading with direct ClearType DrawTextW output.
+                let title_w = layout.title.right - layout.title.left;
+                let title_h = layout.title.bottom - layout.title.top;
+                let expected = ui::bitmap::Bitmap::new(title_w, title_h).expect("text reference bitmap");
+                let mut rect = RECT { left: 0, top: 0, right: title_w, bottom: title_h };
+                let face = paint::face_ui();
+                let value: Vec<u16> = "外观".encode_utf16().collect();
+                unsafe {
+                    let brush = CreateSolidBrush(render::colorref(if dark { 0xFF1C_1C1E } else { 0xFFF9_F9FA }));
+                    FillRect(expected.hdc, &rect, brush);
+                    DeleteObject(brush);
+                    let font = CreateFontW(-panel::px(scale, 24), 0, 0, 0, 700, 0, 0, 0,
+                        DEFAULT_CHARSET as u32, OUT_TT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32,
+                        CLEARTYPE_QUALITY as u32, (DEFAULT_PITCH | FF_DONTCARE) as u32, face.as_ptr());
+                    let previous = SelectObject(expected.hdc, font);
+                    SetBkMode(expected.hdc, TRANSPARENT as i32);
+                    SetTextColor(expected.hdc, render::colorref(if dark { 0xFFF5_F5F7 } else { 0xFF1D_1D1F }));
+                    DrawTextW(expected.hdc, value.as_ptr(), value.len() as i32, &mut rect,
+                        DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS);
+                    SelectObject(expected.hdc, previous);
+                    DeleteObject(font);
+                    GdiFlush();
                 }
-                assert!(state.sidebar_blur.is_some());
+                for y in 0..title_h {
+                    for x in 0..title_w {
+                        let reference = unsafe { *expected.bits.add(((y * title_w + x) * 4) as usize).cast::<u32>() } & 0x00FF_FFFF;
+                        assert_eq!(pixel(layout.title.left + x, layout.title.top + y), reference,
+                            "heading pixels match native text at {x},{y}");
+                    }
+                }
+                let body_start = layout.caption.bottom as usize * width as usize * 4;
+                let body_len = (height - layout.caption.bottom) as usize * width as usize * 4;
+                let body_before = unsafe { std::slice::from_raw_parts(buffer.bits.add(body_start), body_len) }.to_vec();
+                state.caption_hover = Some(CaptionButton::Close);
+                state.maximized = true;
+                assert!(unsafe { paint_buffer(&mut state, &buffer, true) });
+                let close = layout.caption_buttons[2];
+                assert_eq!(pixel(close.left + panel::px(scale, 8), close.bottom / 2), 0x00E8_1123);
+                assert_eq!(unsafe { std::slice::from_raw_parts(buffer.bits.add(body_start), body_len) }, body_before);
             }
         }
     }

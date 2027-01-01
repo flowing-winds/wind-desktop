@@ -10,7 +10,7 @@ use windows_sys::Win32::Graphics::GdiPlus::{GdipDisposeImage, GpImage};
 use crate::models::Settings;
 use crate::search::icons::EngineIcons;
 use crate::search::model::{SearchEngine, SearchSettings};
-use crate::settings::layout::{Route, Section, Target};
+use crate::settings::layout::{CaptionButton, Route, Section, Target};
 use crate::settings::FetchResult;
 use crate::storage::StoragePaths;
 
@@ -167,13 +167,11 @@ pub struct SettingsState {
     /// freed when both Arc owners go away instead of leaking in the queue.
     pub fetch_queue: Arc<Mutex<VecDeque<FetchResult>>>,
     pub icons: EngineIcons,
-    /// Reused alpha-capable double buffer, released by Bitmap's Drop.
+    /// Reused native memory DC and bitmap, released by Bitmap's Drop.
     pub buffer: Option<crate::ui::bitmap::Bitmap>,
-    /// Last dark-mode value applied to the native acrylic backdrop.
-    /// None selects the cached wallpaper glass fallback.
-    pub backdrop_dark: Option<bool>,
-    pub sidebar_blur: Option<Thumb>,
-    pub sidebar_blur_key: String,
+    pub caption_hover: Option<CaptionButton>,
+    pub caption_pressed: Option<CaptionButton>,
+    pub maximized: bool,
     pub preview_cache: Option<PreviewCache>,
     pub engine_drag: Option<EngineDrag>,
 }
@@ -237,9 +235,9 @@ impl SettingsState {
             fetch_queue: Arc::new(Mutex::new(VecDeque::new())),
             icons: EngineIcons::default(),
             buffer: None,
-            backdrop_dark: None,
-            sidebar_blur: None,
-            sidebar_blur_key: String::new(),
+            caption_hover: None,
+            caption_pressed: None,
+            maximized: false,
             preview_cache: None,
             engine_drag: None,
         }

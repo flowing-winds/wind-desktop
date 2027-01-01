@@ -6,8 +6,8 @@ use windows_sys::Win32::Graphics::GdiPlus::{
     CombineModeIntersect, GdipCreateBitmapFromFile, GdipCreateBitmapFromScan0, GdipDeleteGraphics,
     GdipDeletePath, GdipDisposeImage, GdipDrawImageRectI, GdipDrawImageRectRectI,
     GdipGetImageGraphicsContext, GdipGetImageHeight, GdipGetImageWidth, GdipRestoreGraphics,
-    GdipSaveGraphics, GdipSetClipPath, GdipSetClipRectI, GdipSetInterpolationMode, GpBitmap, GpGraphics, GpImage, RectF,
-    InterpolationModeHighQualityBicubic, LinearGradientModeForwardDiagonal, LinearGradientModeHorizontal,
+    GdipSaveGraphics, GdipSetClipPath, GdipSetClipRectI, GpBitmap, GpGraphics, GpImage, RectF,
+    LinearGradientModeForwardDiagonal,
     StringAlignmentCenter, StringAlignmentFar, StringAlignmentNear,
 };
 
@@ -25,6 +25,7 @@ const PIXEL_FORMAT_PARGB: i32 = 0x000E_200B;
 
 struct SettingsPalette {
     paper: u32,
+    sidebar: u32,
     surface: u32,
     ink: u32,
     secondary: u32,
@@ -59,6 +60,7 @@ impl SettingsPalette {
         if dark {
             Self {
                 paper: 0xFF1C_1C1E,
+                sidebar: 0xFF27_2729,
                 surface: 0xFF2C_2C2E,
                 ink: 0xFFF5_F5F7,
                 secondary: 0xFFBB_BBC1,
@@ -90,6 +92,7 @@ impl SettingsPalette {
         } else {
             Self {
                 paper: 0xFFF9_F9FA,
+                sidebar: 0xFFEB_ECEE,
                 surface: 0xFFFF_FFFF,
                 ink: 0xFF1D_1D1F,
                 secondary: 0xFF61_6166,
@@ -1799,77 +1802,11 @@ fn paint_background_preview(
     ui::stroke_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, radius, palette.line, 1.0);
 }
 
-fn paint_sidebar_background(graphics: *mut GpGraphics, state: &mut SettingsState, layout: &Layout) {
-    let rect = RECT { left: 0, top: 0, right: layout.sidebar_w, bottom: layout.client_h };
-    let native = state.backdrop_dark.is_some();
-    if !native {
-        ui::fill_gradient(graphics, rect,
-            if state.dark { 0xFF24_3040 } else { 0xFFDE_E8F2 },
-            if state.dark { 0xFF32_293A } else { 0xFFED_E5F0 }, LinearGradientModeForwardDiagonal);
-        let reference = state.desktop.theme.background_image.clone();
-        let key = format!("{}|{}|{}", reference.as_deref().unwrap_or(""), layout.client_w, layout.client_h);
-        if state.sidebar_blur_key != key {
-            state.sidebar_blur_key = key;
-            state.sidebar_blur = None;
-            if reference.is_some() {
-                // A small cached wallpaper canvas expands into a soft backdrop.
-                // Hover paints reuse it, and resizing or changing the image rebuilds it.
-                let width = (layout.client_w / 24).max(1);
-                let height = (layout.client_h / 24).max(1);
-                let mut bitmap = null_mut();
-                let mut image_graphics = null_mut();
-                if unsafe { GdipCreateBitmapFromScan0(width, height, 0, PIXEL_FORMAT_PARGB, null(), &mut bitmap) } == 0
-                    && !bitmap.is_null() {
-                    let mut drawn = false;
-                    if unsafe { GdipGetImageGraphicsContext(bitmap as *mut GpImage, &mut image_graphics) } == 0
-                        && !image_graphics.is_null() {
-                        unsafe { GdipSetInterpolationMode(image_graphics, InterpolationModeHighQualityBicubic); }
-                        drawn = paint_wallpaper_image(image_graphics, state,
-                            RECT { left: 0, top: 0, right: width, bottom: height }, reference.as_deref(), false);
-                        unsafe { GdipDeleteGraphics(image_graphics); }
-                    }
-                    if drawn {
-                        state.sidebar_blur = Some(Thumb::new(bitmap as *mut GpImage, width, height));
-                    } else {
-                        unsafe { GdipDisposeImage(bitmap as *mut GpImage); }
-                    }
-                }
-            }
-        }
-        if let Some(image) = state.sidebar_blur.as_ref() {
-            let source_w = (image.width * layout.sidebar_w / layout.client_w.max(1)).clamp(1, image.width);
-            unsafe {
-                GdipDrawImageRectRectI(graphics, image.image(), 0, 0, layout.sidebar_w, layout.client_h,
-                    0, 0, source_w, image.height, 2, null(), 0, null_mut());
-            }
-        }
-    }
-    let tint = match (state.dark, native) {
-        (true, true) => 0x9818_202C,
-        (true, false) => 0xD018_202C,
-        (false, true) => 0x64EF_F4F8,
-        (false, false) => 0xBEEF_F4F8,
-    };
-    ui::fill_rect(graphics, 0, 0, rect.right, rect.bottom, tint);
-    ui::fill_gradient(graphics, rect, if state.dark { 0x18FF_FFFF } else { 0x42FF_FFFF },
-        0x02FF_FFFF, LinearGradientModeForwardDiagonal);
-    let edge = px(layout.scale, 16).min(layout.sidebar_w);
-    ui::fill_gradient(graphics, RECT { right: edge, ..rect }, 0x50FF_FFFF, 0x00FF_FFFF, LinearGradientModeHorizontal);
-    ui::fill_gradient(graphics, RECT { left: rect.right - edge, ..rect },
-        0x00FF_FFFF, 0x24FF_FFFF, LinearGradientModeHorizontal);
-    ui::draw_line(graphics, 0, 0, 0, rect.bottom, 0x80FF_FFFF, 1.0);
-    ui::draw_line(graphics, 0, 0, rect.right, 0, 0x60FF_FFFF, 1.0);
-    ui::draw_line(graphics, rect.right - 2, 0, rect.right - 2, rect.bottom, 0x60FF_FFFF, 1.0);
-    ui::draw_line(graphics, rect.right - 1, 0, rect.right - 1, rect.bottom,
-        if state.dark { 0x4000_0000 } else { 0x1800_0000 }, 1.0);
-}
-
 fn paint_sidebar(graphics: *mut GpGraphics, state: &mut SettingsState, palette: &SettingsPalette, face: &[u16], layout: &Layout) {
     let scale = layout.scale;
-    paint_sidebar_background(graphics, state, layout);
-    // GDI+ text retains alpha on the compositor-backed glass surface.
-    let native = state.backdrop_dark.is_some();
-    let sidebar_ink = |color: u32| if native { (color & 0x00FF_FFFF) | 0xFE00_0000 } else { color };
+    ui::fill_rect(graphics, 0, layout.caption.bottom, layout.sidebar_w, layout.client_h, palette.sidebar);
+    ui::draw_line(graphics, layout.sidebar_w - 1, layout.caption.bottom,
+        layout.sidebar_w - 1, layout.client_h, palette.line, 1.0);
 
     for sep in layout.nav_seps {
         ui::draw_line(graphics, px(scale, 18), sep, layout.sidebar_w - px(scale, 18), sep, palette.line, 1.0);
@@ -1887,7 +1824,7 @@ fn paint_sidebar(graphics: *mut GpGraphics, state: &mut SettingsState, palette: 
         text(
             graphics, face, px(scale, 11).max(9), true, section.label(),
             RECT { left: gx, top: rect.top, right: rect.right - px(scale, 6), bottom: rect.bottom },
-            sidebar_ink(palette.secondary), StringAlignmentNear, StringAlignmentCenter, true,
+            palette.secondary, StringAlignmentNear, StringAlignmentCenter, true,
         );
     }
 
@@ -1901,8 +1838,6 @@ fn paint_sidebar(graphics: *mut GpGraphics, state: &mut SettingsState, palette: 
             let hovered = state.hover == Some(Target::Page(route));
             if active {
                 ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, px(scale, 8), palette.accent_solid);
-                ui::stroke_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom,
-                    px(scale, 8), 0x40FF_FFFF, scale.max(1.0));
             } else if hovered {
                 ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, px(scale, 9), palette.hover_bg);
             }
@@ -1953,7 +1888,7 @@ fn paint_sidebar(graphics: *mut GpGraphics, state: &mut SettingsState, palette: 
             text(
                 graphics, face, px(scale, 14), false, label,
                 RECT { left: tile_left + tile_size + px(scale, 10), top: rect.top, right: rect.right - px(scale, 8), bottom: rect.bottom },
-                sidebar_ink(color), StringAlignmentNear, StringAlignmentCenter, true,
+                color, StringAlignmentNear, StringAlignmentCenter, true,
             );
         }
     }
@@ -1961,8 +1896,58 @@ fn paint_sidebar(graphics: *mut GpGraphics, state: &mut SettingsState, palette: 
     // Version row
     text(
         graphics, face, px(scale, 10).max(8), false, concat!("v", env!("CARGO_PKG_VERSION")), layout.version,
-        sidebar_ink(palette.muted), StringAlignmentFar, StringAlignmentCenter, true,
+        palette.muted, StringAlignmentFar, StringAlignmentCenter, true,
     );
+}
+
+pub fn paint_titlebar(graphics: *mut GpGraphics, state: &SettingsState, layout: &Layout) {
+    let palette = SettingsPalette::new(state.dark);
+    let background = if state.dark { 0xFF24_2426 } else { 0xFFF3_F3F3 };
+    let scale = layout.scale;
+    ui::fill_rect(graphics, 0, 0, layout.client_w, layout.caption.bottom, background);
+    text(graphics, &face_ui(), px(scale, 12), false, "设置",
+        RECT { left: px(scale, 16), right: layout.caption_buttons[0].left - px(scale, 12), ..layout.caption },
+        palette.secondary, StringAlignmentNear, StringAlignmentCenter, true);
+    for (button, rect) in layout::CaptionButton::ALL.iter().zip(layout.caption_buttons) {
+        let hovered = state.caption_hover == Some(*button);
+        let pressed = hovered && state.caption_pressed == Some(*button);
+        let fill = if hovered {
+            match (*button, pressed, state.dark) {
+                (layout::CaptionButton::Close, true, _) => 0xFFB8_2026,
+                (layout::CaptionButton::Close, false, _) => 0xFFE8_1123,
+                (_, true, true) => 0xFF48_484C,
+                (_, false, true) => 0xFF38_383C,
+                (_, true, false) => 0xFFCA_CACE,
+                (_, false, false) => 0xFFE2_E2E4,
+            }
+        } else { background };
+        if hovered {
+            ui::fill_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, fill);
+        }
+        let ink = if hovered && *button == layout::CaptionButton::Close { palette.on_accent } else { palette.ink };
+        let cx = (rect.left + rect.right) / 2;
+        let cy = (rect.top + rect.bottom) / 2;
+        let half = px(scale, 4);
+        let line = scale.max(1.0);
+        match button {
+            layout::CaptionButton::Minimize => ui::draw_line(graphics, cx - half, cy, cx + half, cy, ink, line),
+            layout::CaptionButton::Maximize => {
+                if state.maximized {
+                    let offset = px(scale, 2);
+                    ui::stroke_round_rect(graphics, cx - half + offset, cy - half - offset,
+                        cx + half + offset, cy + half - offset, px(scale, 1), ink, line);
+                    ui::fill_rect(graphics, cx - half, cy - half, cx + half, cy + half, fill);
+                }
+                ui::stroke_round_rect(graphics, cx - half, cy - half, cx + half, cy + half, px(scale, 1), ink, line);
+            }
+            layout::CaptionButton::Close => {
+                ui::draw_line(graphics, cx - half, cy - half, cx + half, cy + half, ink, line);
+                ui::draw_line(graphics, cx + half, cy - half, cx - half, cy + half, ink, line);
+            }
+        }
+    }
+    ui::draw_line(graphics, 0, layout.caption.bottom - 1, layout.client_w,
+        layout.caption.bottom - 1, palette.line, 1.0);
 }
 
 fn paint_header(graphics: *mut GpGraphics, state: &SettingsState, palette: &SettingsPalette, face: &[u16], layout: &Layout) {
@@ -2231,7 +2216,7 @@ pub fn paint_settings(graphics: *mut GpGraphics, state: &mut SettingsState) {
     let face = face_ui();
     let mono = face_mono();
 
-    ui::fill_rect(graphics, layout.sidebar_w, 0, layout.client_w, layout.client_h, palette.paper);
+    ui::fill_rect(graphics, 0, 0, layout.client_w, layout.client_h, palette.paper);
     paint_sidebar(graphics, state, &palette, &face, &layout);
     paint_header(graphics, state, &palette, &face, &layout);
 
@@ -2339,4 +2324,5 @@ pub fn paint_settings(graphics: *mut GpGraphics, state: &mut SettingsState) {
             }
         }
     }
+    paint_titlebar(graphics, state, &layout);
 }

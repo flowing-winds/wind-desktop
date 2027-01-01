@@ -44,6 +44,18 @@ pub const THEME_KEYS: [&str; 2] = ["light", "dark"];
 
 pub const WINDOW_LOGICAL_W: i32 = 1130;
 pub const WINDOW_LOGICAL_H: i32 = 820;
+pub const TITLEBAR_LOGICAL_H: i32 = 32;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CaptionButton {
+    Minimize,
+    Maximize,
+    Close,
+}
+
+impl CaptionButton {
+    pub const ALL: [Self; 3] = [Self::Minimize, Self::Maximize, Self::Close];
+}
 
 /// First navigation level: the two settings domains.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -315,6 +327,8 @@ pub struct Layout {
     pub client_w: i32,
     pub client_h: i32,
     pub sidebar_w: i32,
+    pub caption: RECT,
+    pub caption_buttons: [RECT; 3],
     pub nav: [RECT; NAV_ITEM_COUNT],
     pub nav_sections: [RECT; SECTION_COUNT],
     pub nav_seps: [i32; 1],
@@ -349,6 +363,12 @@ impl Layout {
     pub fn px(&self, value: i32) -> i32 {
         px(self.scale, value)
     }
+
+    pub fn caption_button_at(&self, x: i32, y: i32) -> Option<CaptionButton> {
+        self.caption_buttons.iter().position(|rect|
+            x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom)
+            .map(|index| CaptionButton::ALL[index])
+    }
 }
 
 fn zero_rect() -> RECT {
@@ -358,6 +378,14 @@ fn zero_rect() -> RECT {
 pub fn compute(client_w: i32, client_h: i32, scale: f32) -> Layout {
     let p = |value: i32| px(scale, value);
     let sidebar_w = p(244);
+    let caption_h = p(TITLEBAR_LOGICAL_H);
+    let caption = RECT { left: 0, top: 0, right: client_w, bottom: caption_h };
+    let caption_buttons = std::array::from_fn(|index| RECT {
+        left: client_w - p(46) * (3 - index as i32),
+        top: 0,
+        right: client_w - p(46) * (2 - index as i32),
+        bottom: caption_h,
+    });
     let footer_h = p(64);
     let footer_top = client_h - footer_h;
 
@@ -370,7 +398,7 @@ pub fn compute(client_w: i32, client_h: i32, scale: f32) -> Layout {
     let mut nav_sections = [zero_rect(); SECTION_COUNT];
     let mut nav = [zero_rect(); NAV_ITEM_COUNT];
     let mut nav_seps = [0i32; 1];
-    let mut y = p(18);
+    let mut y = caption_h + p(18);
     for (section_index, section) in Section::ALL.iter().enumerate() {
         nav_sections[section_index] =
             RECT { left: nav_left, top: y, right: nav_right, bottom: y + section_h };
@@ -401,15 +429,15 @@ pub fn compute(client_w: i32, client_h: i32, scale: f32) -> Layout {
     };
 
     // Workspace header
-    let content = RECT { left: sidebar_w, top: 0, right: client_w, bottom: footer_top };
+    let content = RECT { left: sidebar_w, top: caption_h, right: client_w, bottom: footer_top };
     let pad_x = p(30);
     let inner_left = sidebar_w + pad_x;
     let inner_right = client_w - pad_x;
     let breadcrumb = RECT {
         left: inner_left,
-        top: p(16),
+        top: caption_h + p(16),
         right: inner_right - p(128),
-        bottom: p(16) + p(16),
+        bottom: caption_h + p(16) + p(16),
     };
     let title = RECT {
         left: inner_left,
@@ -515,6 +543,8 @@ pub fn compute(client_w: i32, client_h: i32, scale: f32) -> Layout {
         client_w,
         client_h,
         sidebar_w,
+        caption,
+        caption_buttons,
         nav,
         nav_sections,
         nav_seps,
@@ -2476,7 +2506,7 @@ mod tests {
             .iter()
             .any(|(target, _)| *target == Target::Button(ButtonId::CaptureDesktopHotkey)));
         assert_eq!(appearance.scroll_rect.right, layout.content.right);
-        let (mut state, layout) = state_route(Section::Desktop, 0, 1.0, WINDOW_LOGICAL_W - 16, WINDOW_LOGICAL_H - 39);
+        let (mut state, layout) = state_route(Section::Desktop, 0, 1.0, WINDOW_LOGICAL_W, WINDOW_LOGICAL_H);
         state.desktop.theme.mode = "frosted".into();
         state.desktop.normalize();
         state.desktop.theme.background_image = Some("backgrounds/sample.png".into());
