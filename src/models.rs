@@ -81,6 +81,7 @@ impl HotkeySettings {
 #[serde(rename_all = "camelCase", default)]
 pub struct Theme {
     pub mode: String,
+    pub sync_settings_theme: bool,
     pub background_image: Option<String>,
     pub page_dot_color: String,
     pub sidebar_width: i32,
@@ -94,6 +95,7 @@ impl Default for Theme {
     fn default() -> Self {
         Self {
             mode: "light".to_string(),
+            sync_settings_theme: true,
             background_image: None,
             page_dot_color: "#ffffff".to_string(),
             sidebar_width: 112,
@@ -106,7 +108,7 @@ impl Default for Theme {
 
 impl Theme {
     pub fn normalize(&mut self) {
-        if self.mode != "light" && self.mode != "dark" {
+        if !matches!(self.mode.as_str(), "light" | "dark" | "frosted") {
             self.mode = "light".to_string();
         }
         self.background_image = self
@@ -500,6 +502,7 @@ mod tests {
     #[test]
     fn old_settings_keep_default_hotkey_and_invalid_combinations_are_normalized() {
         let mut settings: Settings = serde_json::from_str(r#"{"theme":{"mode":"dark"}}"#).unwrap();
+        assert!(settings.theme.sync_settings_theme);
         assert_eq!(settings.hotkey.label(),"Alt + Q");
         settings.hotkey.modifiers = 4;
         settings.hotkey.key = 0x7b; // F12 belongs to the debugger.
@@ -508,6 +511,22 @@ mod tests {
         assert!(super::HotkeySettings::valid(3,0x31));
         assert!(super::HotkeySettings::valid(6,0x7a));
         assert!(!super::HotkeySettings::valid(8,0x41));
+    }
+
+    #[test]
+    fn appearance_modes_and_settings_sync_survive_normalization_and_serialization() {
+        for mode in ["light", "dark", "frosted"] {
+            let mut settings = Settings::default();
+            settings.theme.mode = mode.into();
+            settings.theme.sync_settings_theme = false;
+            settings.normalize();
+            let serialized = serde_json::to_value(&settings).unwrap();
+            assert_eq!(serialized["theme"]["syncSettingsTheme"], false);
+            let mut restored: Settings = serde_json::from_value(serialized).unwrap();
+            restored.normalize();
+            assert_eq!(restored.theme.mode, mode);
+            assert!(!restored.theme.sync_settings_theme);
+        }
     }
 
     #[test]

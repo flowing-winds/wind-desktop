@@ -7,7 +7,8 @@ use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::InvalidateRect;
 use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL, VK_ESCAPE,
+    GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL, VK_ESCAPE, VK_RETURN, VK_SHIFT,
+    VK_SPACE, VK_TAB,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetWindowTextLengthW, GetWindowTextW, IsWindowVisible, MessageBoxW, PostMessageW, SetWindowPos,
@@ -163,6 +164,7 @@ fn sync_edit_colors(state: &mut SettingsState) {
 }
 
 fn set_dark_mode(state: &mut SettingsState, dark: bool) {
+    let dark = dark && state.desktop.theme.sync_settings_theme;
     if state.dark != dark {
         state.dark = dark;
         sync_edit_colors(state);
@@ -410,12 +412,8 @@ fn apply_target(app: *mut AppState, target: Target, click_x: i32, click_y: i32) 
                     layout::ToggleId::AutoCopy => {
                         state.draft.auto_copy_selection = !state.draft.auto_copy_selection;
                     }
-                    layout::ToggleId::ThemeDark => {
-                        state.desktop.theme.mode = if state.desktop.theme.mode == "dark" {
-                            "light".to_string()
-                        } else {
-                            "dark".to_string()
-                        };
+                    layout::ToggleId::ThemeSync => {
+                        state.desktop.theme.sync_settings_theme = !state.desktop.theme.sync_settings_theme;
                         let dark = state.desktop.theme.mode == "dark";
                         set_dark_mode(state, dark);
                     }
@@ -437,6 +435,12 @@ fn apply_target(app: *mut AppState, target: Target, click_x: i32, click_y: i32) 
             Target::Segment(segment, index) => {
                 state.clear_message();
                 match segment {
+                    layout::SegmentId::ThemeMode => {
+                        if let Some(key) = layout::THEME_KEYS.get(index) {
+                            state.desktop.theme.mode = (*key).to_string();
+                            set_dark_mode(state, *key == "dark");
+                        }
+                    }
                     layout::SegmentId::Fit => {
                         if let Some(key) = FIT_KEYS.get(index) {
                             state.draft.wallpaper.fit = (*key).to_string();
@@ -652,6 +656,7 @@ pub fn on_key(app: *mut AppState, vk: u16) {
         return;
     }
     let mut handled = false;
+    let mut activation = None;
     let close = {
         let Some(state) = (unsafe { (*app).settings_state.as_mut() }) else {
             return;
@@ -691,6 +696,41 @@ pub fn on_key(app: *mut AppState, vk: u16) {
                 }
             }
             false
+        } else if state.section == Section::Desktop && state.page == 0 && vk == VK_TAB {
+            let page_layout = layout::compute(state.client_w, state.client_h, state.scale);
+            let page = layout::build_page(state, &page_layout);
+            let mut targets: Vec<(Target, RECT)> = page_layout.nav.iter().enumerate()
+                .filter_map(|(index, rect)| layout::nav_route(index).map(|route| (Target::Page(route), *rect)))
+                .collect();
+            targets.push((Target::Button(ButtonId::ResetPage), page_layout.reset_button));
+            targets.extend(page.hits);
+            targets.push((Target::Button(ButtonId::Cancel), page_layout.cancel));
+            targets.push((Target::Button(ButtonId::Save), page_layout.save));
+            let previous = state.focus.and_then(|focus| targets.iter().position(|(target, _)| *target == focus));
+            let backwards = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
+            let index = match (previous, backwards) {
+                (Some(index), true) => (index + targets.len() - 1) % targets.len(),
+                (Some(index), false) => (index + 1) % targets.len(),
+                (None, true) => targets.len() - 1,
+                (None, false) => 0,
+            };
+            state.focus = Some(targets[index].0);
+            handled = true;
+            false
+        } else if state.section == Section::Desktop && state.page == 0 && matches!(vk, VK_RETURN | VK_SPACE) {
+            if let Some(focus) = state.focus {
+                let page_layout = layout::compute(state.client_w, state.client_h, state.scale);
+                let page = layout::build_page(state, &page_layout);
+                let rect = match focus {
+                    Target::Page(route) => Some(page_layout.nav[route.nav_index()]),
+                    Target::Button(ButtonId::ResetPage) => Some(page_layout.reset_button),
+                    Target::Button(ButtonId::Cancel) => Some(page_layout.cancel),
+                    Target::Button(ButtonId::Save) => Some(page_layout.save),
+                    _ => page.hits.iter().find(|(target, _)| *target == focus).map(|(_, rect)| *rect),
+                };
+                activation = rect.map(|rect| ((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2));
+            }
+            false
         } else if vk == VK_ESCAPE {
             true
         } else {
@@ -699,6 +739,9 @@ pub fn on_key(app: *mut AppState, vk: u16) {
     };
     if handled {
         invalidate(app);
+    }
+    if let Some((x, y)) = activation {
+        on_click(app, x, y, 0);
     }
     if close {
         close_window(app);
@@ -1182,6 +1225,7 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
                         0 => {
                             let defaults = Settings::default();
                             state.desktop.theme.mode = defaults.theme.mode;
+                            state.desktop.theme.sync_settings_theme = defaults.theme.sync_settings_theme;
                             state.desktop.theme.background_image = None;
                             state.desktop.theme.page_dot_color = defaults.theme.page_dot_color;
                             state.desktop.theme.sidebar_width = defaults.theme.sidebar_width;
@@ -1405,6 +1449,7 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
                 let hotkey_extra = state.desktop.hotkey.extra.clone();
                 state.desktop.theme = Theme {
                     mode: defaults.theme.mode,
+                    sync_settings_theme: defaults.theme.sync_settings_theme,
                     background_image: defaults.theme.background_image,
                     page_dot_color: defaults.theme.page_dot_color,
                     sidebar_width: defaults.theme.sidebar_width,

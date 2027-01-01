@@ -44,7 +44,7 @@ use crate::ui;
 use crate::AppState;
 
 const SETTINGS_CLASS: &str = "WindDesktop.Settings";
-const SETTINGS_TITLE: &str = "Wind Desktop 设置";
+const SETTINGS_TITLE: &str = "设置";
 const WM_APP: u32 = 0x8000;
 pub const WM_APP_ICON_FETCHED: u32 = WM_APP + 10;
 const WM_APP_EDIT_DONE: u32 = WM_APP + 11;
@@ -225,18 +225,19 @@ pub fn open(app: *mut AppState, route: Route) {
         let dpi = GetDpiForWindow(hwnd).max(96);
         let work_w = (work.right - work.left).max(1) as f32;
         let work_h = (work.bottom - work.top).max(1) as f32;
-        // Leave room for the native caption and borders so the whole window
-        // fits inside the work area.
+        // The requested size includes the native caption and window borders.
         let scale = (dpi as f32 / 96.0)
             .min(work_w / WINDOW_LOGICAL_W as f32)
-            .min(((work_h - 48.0).max(360.0)) / WINDOW_LOGICAL_H as f32)
+            .min(work_h / WINDOW_LOGICAL_H as f32)
             .clamp(0.5, 3.0);
         let client_w = panel::px(scale, WINDOW_LOGICAL_W);
         let client_h = panel::px(scale, WINDOW_LOGICAL_H);
         let mut rect = RECT { left: 0, top: 0, right: client_w, bottom: client_h };
         AdjustWindowRectEx(&mut rect, style, 0, 0);
-        let win_w = rect.right - rect.left;
-        let win_h = rect.bottom - rect.top;
+        let win_w = client_w;
+        let win_h = client_h;
+        let client_w = (win_w - (rect.right - rect.left - client_w)).max(1);
+        let client_h = (win_h - (rect.bottom - rect.top - client_h)).max(1);
         let left = work.left + ((work.right - work.left) - win_w) / 2;
         let top = work.top + ((work.bottom - work.top) - win_h) / 2;
         SetWindowPos(hwnd, null_mut(), left, top, win_w, win_h, SWP_NOZORDER | SWP_NOACTIVATE);

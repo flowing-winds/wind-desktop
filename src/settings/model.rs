@@ -108,32 +108,6 @@ pub struct PreviewCache {
     pub pixels: Vec<u8>,
 }
 
-/// Rendered application icon for the settings sidebar brand. Keeps the PARGB
-/// buffer alive because GDI+ bitmaps created from a scan0 pointer reference it.
-pub struct BrandIcon {
-    image: *mut GpImage,
-    _pixels: Vec<u8>,
-}
-
-impl BrandIcon {
-    pub fn new(image: *mut GpImage, pixels: Vec<u8>) -> Self {
-        Self { image, _pixels: pixels }
-    }
-
-    pub fn image(&self) -> *mut GpImage {
-        self.image
-    }
-}
-
-impl Drop for BrandIcon {
-    fn drop(&mut self) {
-        if !self.image.is_null() {
-            unsafe { GdipDisposeImage(self.image) };
-            self.image = null_mut();
-        }
-    }
-}
-
 /// In-progress drag reorder of the engine list.
 #[derive(Clone, Copy, Debug)]
 pub struct EngineDrag {
@@ -199,7 +173,6 @@ pub struct SettingsState {
     pub buffer_w: i32,
     pub buffer_h: i32,
     pub preview_cache: Option<PreviewCache>,
-    pub brand_icon: Option<BrandIcon>,
     pub engine_drag: Option<EngineDrag>,
 }
 
@@ -219,6 +192,7 @@ impl SettingsState {
         let selected_engine = (!draft.engines.is_empty()).then_some(0);
         let saved = draft.clone();
         let desktop_saved = desktop.clone();
+        let dark = dark && desktop.theme.sync_settings_theme;
         Self {
             hwnd,
             draft,
@@ -264,7 +238,6 @@ impl SettingsState {
             buffer_w: 0,
             buffer_h: 0,
             preview_cache: None,
-            brand_icon: None,
             engine_drag: None,
         }
     }

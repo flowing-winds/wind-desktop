@@ -12,7 +12,7 @@ pub const PAGE_COUNT: usize = 5;
 pub const SECTION_COUNT: usize = 2;
 pub const NAV_ITEM_COUNT: usize = DESKTOP_PAGE_COUNT + PAGE_COUNT;
 /// Sidebar section labels.
-pub const NAV_SECTIONS: [&str; SECTION_COUNT] = ["桌面设置", "搜索面板设置"];
+pub const NAV_SECTIONS: [&str; SECTION_COUNT] = ["桌面", "搜索面板"];
 /// Desktop page labels (indexed by desktop page id).
 pub const DESKTOP_NAV_LABELS: [&str; DESKTOP_PAGE_COUNT] = ["外观", "时钟", "图标", "快捷键", "数据管理"];
 /// Search page labels (indexed by search page id).
@@ -39,9 +39,11 @@ pub const SIZE_MODE_OPTIONS: [&str; 2] = ["跟随壁纸", "固定尺寸"];
 pub const SIZE_MODE_KEYS: [&str; 2] = ["wallpaper", "fixed"];
 pub const RADIUS_SCOPE_OPTIONS: [&str; 2] = ["全部图标", "仅网页图标"];
 pub const ICON_SOURCE_LABELS: [&str; 3] = ["Favicons.page", "Twenty Icons", "Google"];
+pub const THEME_LABELS: [&str; 3] = ["浅色", "深色", "磨砂玻璃"];
+pub const THEME_KEYS: [&str; 3] = ["light", "dark", "frosted"];
 
-pub const WINDOW_LOGICAL_W: i32 = 1280;
-pub const WINDOW_LOGICAL_H: i32 = 720;
+pub const WINDOW_LOGICAL_W: i32 = 1130;
+pub const WINDOW_LOGICAL_H: i32 = 820;
 
 /// First navigation level: the two settings domains.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -148,7 +150,7 @@ pub fn nav_route(index: usize) -> Option<Route> {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Glyph {
-    Wind,
+    Contrast,
     Monitor,
     Clock,
     Image,
@@ -222,7 +224,7 @@ pub enum BetweenControl {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum ToggleId {
     AutoCopy,
-    ThemeDark,
+    ThemeSync,
     ClockShow,
     ClockShadow,
     ShowNames,
@@ -231,6 +233,7 @@ pub enum ToggleId {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum SegmentId {
+    ThemeMode,
     Fit,
     SizeMode,
     IconSource,
@@ -312,9 +315,6 @@ pub struct Layout {
     pub client_w: i32,
     pub client_h: i32,
     pub sidebar_w: i32,
-    pub brand_logo: RECT,
-    pub brand_name: RECT,
-    pub brand_sub: RECT,
     pub nav: [RECT; NAV_ITEM_COUNT],
     pub nav_sections: [RECT; SECTION_COUNT],
     pub nav_seps: [i32; 1],
@@ -357,42 +357,20 @@ fn zero_rect() -> RECT {
 
 pub fn compute(client_w: i32, client_h: i32, scale: f32) -> Layout {
     let p = |value: i32| px(scale, value);
-    let sidebar_w = p(220);
+    let sidebar_w = p(244);
     let footer_h = p(64);
     let footer_top = client_h - footer_h;
-
-    // Sidebar brand
-    let logo_size = p(38);
-    let brand_logo = RECT {
-        left: p(18),
-        top: p(22),
-        right: p(18) + logo_size,
-        bottom: p(22) + logo_size,
-    };
-    let brand_name = RECT {
-        left: brand_logo.right + p(10),
-        top: p(20),
-        right: sidebar_w - p(8),
-        bottom: p(20) + p(22),
-    };
-    let brand_sub = RECT {
-        left: brand_name.left,
-        top: brand_name.bottom - p(2),
-        right: brand_name.right,
-        bottom: brand_name.bottom + p(16),
-    };
 
     // Sidebar navigation: two top-level sections, each with nested pages.
     let nav_left = p(14);
     let nav_right = sidebar_w - p(14);
     let section_h = p(24);
-    let item_h = p(36);
+    let item_h = p(40);
     let item_gap = p(3);
-    let item_indent = p(12);
     let mut nav_sections = [zero_rect(); SECTION_COUNT];
     let mut nav = [zero_rect(); NAV_ITEM_COUNT];
     let mut nav_seps = [0i32; 1];
-    let mut y = p(92);
+    let mut y = p(18);
     for (section_index, section) in Section::ALL.iter().enumerate() {
         nav_sections[section_index] =
             RECT { left: nav_left, top: y, right: nav_right, bottom: y + section_h };
@@ -400,7 +378,7 @@ pub fn compute(client_w: i32, client_h: i32, scale: f32) -> Layout {
         for page in 0..section.page_count() {
             let index = section.nav_index(page);
             nav[index] = RECT {
-                left: nav_left + item_indent,
+                left: nav_left,
                 top: y,
                 right: nav_right,
                 bottom: y + item_h,
@@ -416,7 +394,7 @@ pub fn compute(client_w: i32, client_h: i32, scale: f32) -> Layout {
 
     // Sidebar bottom version row
     let version = RECT {
-        left: nav_left + p(12),
+        left: nav_left + p(8),
         top: client_h - p(32),
         right: nav_right - p(4),
         bottom: client_h - p(14),
@@ -424,7 +402,7 @@ pub fn compute(client_w: i32, client_h: i32, scale: f32) -> Layout {
 
     // Workspace header
     let content = RECT { left: sidebar_w, top: 0, right: client_w, bottom: footer_top };
-    let pad_x = p(32);
+    let pad_x = p(30);
     let inner_left = sidebar_w + pad_x;
     let inner_right = client_w - pad_x;
     let breadcrumb = RECT {
@@ -515,7 +493,7 @@ pub fn compute(client_w: i32, client_h: i32, scale: f32) -> Layout {
     };
 
     // Centered narrow column for icons / keys / data pages
-    let narrow_w = body_w.min(p(780));
+    let narrow_w = body_w.min(p(840));
     let narrow_left = body.left + (body_w - narrow_w) / 2;
     let narrow = RECT { left: narrow_left, top: body.top, right: narrow_left + narrow_w, bottom: body.bottom };
 
@@ -537,9 +515,6 @@ pub fn compute(client_w: i32, client_h: i32, scale: f32) -> Layout {
         client_w,
         client_h,
         sidebar_w,
-        brand_logo,
-        brand_name,
-        brand_sub,
         nav,
         nav_sections,
         nav_seps,
@@ -655,6 +630,8 @@ pub enum WidgetKind {
     Field { id: FieldId, glyph: Option<Glyph> },
     IconPicker { icon: Option<String>, busy: bool },
     BackgroundPreview { reference: Option<String> },
+    ThemeCard { index: usize, selected: bool, reference: Option<String> },
+    ColorButton { target: Target, value: String },
     WallpaperGrid { items: Vec<WallpaperItem> },
     IconShowcase,
     KeyStage { label: String, capturing: bool },
@@ -1045,20 +1022,6 @@ impl Builder {
         }
         self.push(rect, rect, "", WidgetKind::ButtonRow { buttons });
         self.y += height;
-    }
-
-    fn background_preview(&mut self, reference: Option<&str>) {
-        let width = (self.right - self.left).max(1);
-        let height = ((width as f32) * 9.0 / 16.0).round() as i32;
-        let height = height.clamp(self.px(120), self.px(240));
-        let rect = RECT { left: self.left, top: self.y, right: self.right, bottom: self.y + height };
-        self.push(
-            rect,
-            rect,
-            "",
-            WidgetKind::BackgroundPreview { reference: reference.map(|value| value.to_string()) },
-        );
-        self.y += height + self.px(12);
     }
 
     fn icon_picker(&mut self, icon: Option<&str>, busy: bool) {
@@ -1707,68 +1670,114 @@ fn build_desktop_appearance(state: &SettingsState, layout: &Layout) -> PageModel
     let draft = &state.desktop;
     let mut b = Builder::new(layout, layout.narrow, state.scroll);
 
-    let card = b.card_begin(Some(Glyph::Sliders), "主题与背景");
+    let card = b.card_begin(None, "主题模式");
+    let gap = b.px(14);
+    let width = (b.right - b.left - gap * 2) / 3;
+    let height = b.px(166);
+    for (index, key) in THEME_KEYS.iter().enumerate() {
+        let left = b.left + index as i32 * (width + gap);
+        let rect = RECT {
+            left,
+            top: b.y,
+            right: if index == 2 { b.right } else { left + width },
+            bottom: b.y + height,
+        };
+        b.hit(Target::Segment(SegmentId::ThemeMode, index), rect);
+        b.push(
+            rect,
+            rect,
+            "",
+            WidgetKind::ThemeCard {
+                index,
+                selected: draft.theme.mode == *key,
+                reference: draft.theme.background_image.clone(),
+            },
+        );
+    }
+    b.y += height + b.px(10);
+    b.divider();
     b.between_row(
-        "深色模式",
-        "切换桌面启动器的深色 / 浅色主题，设置窗口会同步预览。",
+        "深色模式同步",
+        "设置窗口跟随桌面主题切换深色与浅色外观。",
         BetweenControl::Toggle {
-            target: Target::Toggle(ToggleId::ThemeDark),
-            on: draft.theme.mode == "dark",
+            target: Target::Toggle(ToggleId::ThemeSync),
+            on: draft.theme.sync_settings_theme,
         },
-        44,
-        54,
-    );
-    b.divider();
-    b.background_preview(draft.theme.background_image.as_deref());
-    let background_desc = draft
-        .theme
-        .background_image
-        .as_deref()
-        .and_then(|reference| Path::new(reference).file_name())
-        .and_then(|name| name.to_str())
-        .map(|name| format!("当前背景：{name}"))
-        .unwrap_or_else(|| "未设置背景图片，使用纯色背景。".to_string());
-    b.between_row(
-        "背景图片",
-        &background_desc,
-        BetweenControl::Button {
-            target: Target::Button(ButtonId::PickBackground),
-            label: "选择图片".to_string(),
-            style: ButtonStyle::Secondary,
-            glyph: Some(Glyph::Upload),
-        },
-        98,
-        54,
-    );
-    b.divider();
-    b.between_row(
-        "分页圆点颜色",
-        "设置桌面底部分页圆点和屏幕总览分页点的颜色。",
-        BetweenControl::Button {
-            target: Target::Button(ButtonId::PickPageDotColor),
-            label: desktop_color_label(&draft.theme.page_dot_color),
-            style: ButtonStyle::Secondary,
-            glyph: Some(Glyph::Sparkles),
-        },
-        104,
-        54,
-    );
-    b.divider();
-    b.between_row(
-        "清除背景",
-        "移除桌面背景图片，恢复纯色背景。",
-        BetweenControl::Button {
-            target: Target::Button(ButtonId::ClearBackground),
-            label: "清除背景".to_string(),
-            style: ButtonStyle::Secondary,
-            glyph: Some(Glyph::Eraser),
-        },
-        98,
-        54,
+        48,
+        58,
     );
     b.card_end(card);
 
-    let max_scroll = b.max_scroll();
+    let card = b.card_begin(None, "");
+    let preview_w = (b.right - b.left) * 34 / 100;
+    let preview_h = preview_w * 9 / 16;
+    let preview = RECT {
+        left: b.left,
+        top: b.y,
+        right: b.left + preview_w,
+        bottom: b.y + preview_h,
+    };
+    b.push(
+        preview,
+        preview,
+        "",
+        WidgetKind::BackgroundPreview { reference: draft.theme.background_image.clone() },
+    );
+    let text_left = preview.right + b.px(22);
+    let text_top = b.y + (preview_h - b.px(104)).max(0) / 2;
+    let title = RECT { left: text_left, top: text_top, right: b.right, bottom: text_top + b.px(26) };
+    b.push(
+        title,
+        title,
+        "",
+        WidgetKind::CardHeader { glyph: None, title: "桌面背景壁纸".to_string(), danger: false },
+    );
+    let note = RECT { top: title.bottom + b.px(2), bottom: title.bottom + b.px(24), ..title };
+    b.push(note, note, "", WidgetKind::Note { text: "支持 PNG、JPG、WebP 格式，自动适配屏幕。".to_string() });
+    let button_top = note.bottom + b.px(12);
+    let mut button_left = text_left;
+    for (id, label, style, glyph) in [
+        (ButtonId::PickBackground, "选择图片", ButtonStyle::Primary, Glyph::Upload),
+        (ButtonId::ClearBackground, "清除背景", ButtonStyle::Secondary, Glyph::Eraser),
+    ] {
+        let rect = RECT {
+            left: button_left,
+            top: button_top,
+            right: button_left + b.px(108),
+            bottom: button_top + b.px(34),
+        };
+        let target = Target::Button(id);
+        let disabled = id == ButtonId::ClearBackground && draft.theme.background_image.is_none();
+        if !disabled {
+            b.hit(target, rect);
+        }
+        b.push(
+            rect,
+            rect,
+            "",
+            WidgetKind::Button { target, label: label.to_string(), style, glyph: Some(glyph), small: false, disabled },
+        );
+        button_left = rect.right + b.px(10);
+    }
+    b.y = preview.bottom.max(button_top + b.px(34)) + b.px(8);
+    b.divider();
+    let title = RECT { left: b.left, top: b.y, right: b.right - b.px(150), bottom: b.y + b.px(24) };
+    b.push(
+        title,
+        title,
+        "",
+        WidgetKind::CardHeader { glyph: None, title: "分页圆点颜色".to_string(), danger: false },
+    );
+    let note = RECT { top: title.bottom, bottom: title.bottom + b.px(22), ..title };
+    b.push(note, note, "", WidgetKind::Note { text: "设置桌面底部和屏幕总览的分页圆点颜色。".to_string() });
+    let color = RECT { left: b.right - b.px(126), top: b.y + b.px(6), right: b.right, bottom: b.y + b.px(40) };
+    let target = Target::Button(ButtonId::PickPageDotColor);
+    b.hit(target, color);
+    b.push(color, color, "", WidgetKind::ColorButton { target, value: draft.theme.page_dot_color.clone() });
+    b.y = note.bottom;
+    b.card_end(card);
+
+    let max_scroll = (b.max_scroll() - b.px(14)).max(0);
     PageModel {
         widgets: b.widgets,
         hits: b.hits,
@@ -2445,7 +2454,14 @@ mod tests {
         let (state, layout) =
             state_route(Section::Desktop, 0, 1.0, WINDOW_LOGICAL_W, WINDOW_LOGICAL_H);
         let appearance = build_page(&state, &layout);
-        assert!(appearance.hits.iter().any(|(target, _)| *target == Target::Toggle(ToggleId::ThemeDark)));
+        assert!(appearance.hits.iter().any(|(target, _)| *target == Target::Toggle(ToggleId::ThemeSync)));
+        for index in 0..THEME_KEYS.len() {
+            assert!(appearance.hits.iter().any(|(target, _)| *target == Target::Segment(SegmentId::ThemeMode, index)));
+        }
+        assert_eq!(appearance.widgets.iter().filter(|widget| matches!(widget.kind, WidgetKind::Card { .. })).count(), 2);
+        assert_eq!(appearance.widgets.iter().filter(|widget| matches!(widget.kind, WidgetKind::ThemeCard { selected: true, .. })).count(), 1);
+        assert!(appearance.hits.iter().any(|(target, _)| *target == Target::Button(ButtonId::PickPageDotColor)));
+        assert!(!appearance.hits.iter().any(|(target, _)| *target == Target::Button(ButtonId::ClearBackground)));
         assert!(appearance.hits.iter().any(|(target, _)| *target == Target::Button(ButtonId::PickBackground)));
         assert!(appearance
             .widgets
@@ -2457,6 +2473,13 @@ mod tests {
             .iter()
             .any(|(target, _)| *target == Target::Button(ButtonId::CaptureDesktopHotkey)));
         assert_eq!(appearance.scroll_rect.right, layout.content.right);
+        let (mut state, layout) = state_route(Section::Desktop, 0, 1.0, WINDOW_LOGICAL_W - 16, WINDOW_LOGICAL_H - 39);
+        state.desktop.theme.mode = "frosted".into();
+        state.desktop.theme.background_image = Some("backgrounds/sample.png".into());
+        let appearance = build_page(&state, &layout);
+        assert_eq!(appearance.max_scroll, 0, "appearance fits inside the requested outer window size");
+        assert!(appearance.widgets.iter().any(|widget| matches!(widget.kind, WidgetKind::ThemeCard { index: 2, selected: true, .. })));
+        assert!(appearance.hits.iter().any(|(target, _)| *target == Target::Button(ButtonId::ClearBackground)));
         let (state, layout) =
             state_route(Section::Desktop, 3, 1.0, WINDOW_LOGICAL_W, WINDOW_LOGICAL_H);
         let hotkeys = build_page(&state, &layout);
