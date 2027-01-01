@@ -18,6 +18,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::Graphics::GdiPlus::{
     GdipCreateFromHDC, GdipDeleteGraphics, GdipSetCompositingQuality, GdipSetInterpolationMode,
+    GdipRestoreGraphics, GdipSaveGraphics, GdipSetClipRectI, CombineModeIntersect,
     GdipSetPixelOffsetMode, GdipSetSmoothingMode, GdipSetTextRenderingHint, GpGraphics,
     CompositingQualityHighQuality, InterpolationModeHighQualityBicubic, PixelOffsetModeNone,
     SmoothingModeAntiAlias, TextRenderingHintClearTypeGridFit,
@@ -331,7 +332,13 @@ unsafe fn paint_buffer(state: &mut SettingsState, buffer: &ui::bitmap::Bitmap, c
     GdipSetInterpolationMode(graphics, InterpolationModeHighQualityBicubic);
     if caption_only {
         let layout = layout::compute(state.client_w, state.client_h, state.scale);
+        let mut saved = 0;
+        GdipSaveGraphics(graphics, &mut saved);
+        GdipSetClipRectI(graphics, 0, 0, layout.client_w, layout.caption.bottom, CombineModeIntersect);
+        let saved_text = ui::push_text_clip(layout.caption);
         paint::paint_titlebar(graphics, state, &layout);
+        ui::pop_text_clip(saved_text);
+        GdipRestoreGraphics(graphics, saved);
     } else {
         paint::paint_settings(graphics, state);
     }
@@ -706,7 +713,7 @@ mod tests {
 
     #[test]
     fn custom_frame_exposes_caption_buttons_dragging_and_resize_edges() {
-        use windows_sys::Win32::UI::WindowsAndMessaging::WS_CAPTION;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, WS_CAPTION};
         assert_eq!(window_style() & WS_CAPTION, 0);
         assert_ne!(window_style() & WS_THICKFRAME, 0);
         register_class().expect("settings window class");
@@ -718,10 +725,12 @@ mod tests {
                 GetModuleHandleW(null_mut()), null_mut());
             assert!(!hwnd.is_null(), "hidden settings window");
             let mut client: RECT = zeroed();
+            let mut outer: RECT = zeroed();
             GetClientRect(hwnd, &mut client);
+            GetWindowRect(hwnd, &mut outer);
             DestroyWindow(hwnd);
-            assert_eq!(client.right - client.left, WINDOW_LOGICAL_W);
-            assert_eq!(client.bottom - client.top, WINDOW_LOGICAL_H);
+            assert_eq!(client.right - client.left, outer.right - outer.left, "client spans the outer window width");
+            assert_eq!(client.bottom - client.top, outer.bottom - outer.top, "client spans the outer window height");
         }
         for scale in [0.75, 1.0, 1.25, 1.5, 2.0] {
             let width = panel::px(scale, WINDOW_LOGICAL_W);
