@@ -1582,9 +1582,12 @@ fn paint_clock_preview(
     let clock = &state.desktop.theme.clock;
     if clock.show {
         let time = Local::now().format("%H:%M").to_string();
-        // Treat the preview as a 1920-logical-pixel desktop so size and top
-        // position scale together while the preview remains responsive.
-        let preview_scale = (inner.right - inner.left) as f32 / (1920.0 * scale.max(0.5));
+        // Use a closer desktop crop so the configured clock size stays legible
+        // while its top position and typography follow the current clock.
+        let width_scale = (inner.right - inner.left) as f32 / (1440.0 * scale.max(0.5));
+        let height_scale = (inner.bottom - inner.top).max(1) as f32
+            / (clock.size_px().max(1) + 54) as f32;
+        let preview_scale = width_scale.min(height_scale);
         let preview_px = |value: i32| (value as f32 * preview_scale).round() as i32;
         let clock_rect = RectF {
             X: (inner.left + preview_px(24)) as f32,
@@ -2286,7 +2289,7 @@ fn paint_preview_card(
     // Note
     let note = layout.preview_note;
     let note_font = px(scale, 10).max(8);
-    let note_text = "预览已按比例缩放，保存后应用到搜索面板";
+    let note_text = "预览已按比例缩放，设置会自动保存并应用";
     let text_w = estimate_text_width(note_text, note_font);
     let gs = px(scale, 13);
     let gap = px(scale, 5);
@@ -2316,7 +2319,7 @@ fn paint_footer(graphics: *mut GpGraphics, state: &SettingsState, palette: &Sett
     if dirty {
         fill_circle(graphics, save_state.left + px(scale, 6), cy, px(scale, 3).max(2), palette.amber);
         text(
-            graphics, face, px(scale, 11).max(9), false, "有尚未保存的更改",
+            graphics, face, px(scale, 11).max(9), false, "更改待自动保存",
             RECT { left: save_state.left + px(scale, 16), top: save_state.top, right: save_state.right, bottom: save_state.bottom },
             palette.amber, StringAlignmentNear, StringAlignmentCenter, true,
         );
@@ -2328,7 +2331,7 @@ fn paint_footer(graphics: *mut GpGraphics, state: &SettingsState, palette: &Sett
             palette.green, scale,
         );
         text(
-            graphics, face, px(scale, 11).max(9), false, "暂无未保存的更改",
+            graphics, face, px(scale, 11).max(9), false, "自动保存已启用",
             RECT { left: save_state.left + px(scale, 18), top: save_state.top, right: save_state.right, bottom: save_state.bottom },
             palette.muted, StringAlignmentNear, StringAlignmentCenter, true,
         );
@@ -2340,10 +2343,6 @@ fn paint_footer(graphics: *mut GpGraphics, state: &SettingsState, palette: &Sett
             color, StringAlignmentNear, StringAlignmentCenter, true,
         );
     }
-    let cancel_hover = state.hover == Some(Target::Button(ButtonId::Cancel));
-    let save_hover = state.hover == Some(Target::Button(ButtonId::Save));
-    draw_button(graphics, palette, face, scale, layout.cancel, "取消", ButtonStyle::Secondary, None, false, cancel_hover, false);
-    draw_button(graphics, palette, face, scale, layout.save, "保存设置", ButtonStyle::Primary, None, false, save_hover, false);
 }
 
 /// Paints the whole settings window into `graphics` (a GDI+ context on the
@@ -2451,8 +2450,6 @@ pub fn paint_settings(graphics: *mut GpGraphics, state: &mut SettingsState) {
         }
     } else if let Some(target) = state.focus {
         match target {
-            Target::Button(ButtonId::Cancel) => ring(layout.cancel),
-            Target::Button(ButtonId::Save) => ring(layout.save),
             Target::Button(ButtonId::ResetPage) if !state.route().is_data() => ring(layout.reset_button),
             Target::Page(route) => ring(layout.nav[route.nav_index()]),
             Target::Section(section) => ring(layout.nav_sections[section.index()]),

@@ -295,6 +295,7 @@ pub fn close_window(app: *mut AppState) {
     unsafe {
         let hwnd = (*app).settings_hwnd;
         if !hwnd.is_null() {
+            actions::save_settings(app);
             DestroyWindow(hwnd);
         }
     }
@@ -660,6 +661,21 @@ unsafe extern "system" fn settings_proc(
             }
             0
         }
+        WM_TIMER if wparam == actions::AUTOSAVE_TIMER_ID => {
+            let still_dragging = !app.is_null()
+                && (*app).settings_state.as_ref().is_some_and(|state| {
+                    state.drag.is_some() || state.engine_drag.is_some_and(|drag| drag.active)
+                });
+            if still_dragging {
+                actions::schedule_autosave(hwnd);
+            } else {
+                KillTimer(hwnd, actions::AUTOSAVE_TIMER_ID);
+                if !app.is_null() {
+                    actions::save_settings(app);
+                }
+            }
+            0
+        }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             if message == WM_SYSKEYDOWN && wparam == VK_F4 as usize && !app.is_null()
                 && (*app).settings_state.as_ref().map_or(true, |state| state.capturing.is_none()) {
@@ -672,11 +688,15 @@ unsafe extern "system" fn settings_proc(
         }
         WM_SYSCHAR => 0,
         WM_CLOSE => {
-            DestroyWindow(hwnd);
+            KillTimer(hwnd, actions::AUTOSAVE_TIMER_ID);
+            if app.is_null() || actions::save_settings(app) {
+                DestroyWindow(hwnd);
+            }
             0
         }
         WM_DESTROY => {
             KillTimer(hwnd, CLOCK_PREVIEW_TIMER);
+            KillTimer(hwnd, actions::AUTOSAVE_TIMER_ID);
             if !app.is_null() {
                 (*app).settings_hwnd = null_mut();
                 (*app).settings_state = None;
@@ -847,7 +867,12 @@ mod tests {
 
         state.desktop.theme.clock.set_size_px(144);
         assert!(unsafe { paint_buffer(&mut state, &buffer, false) });
-        assert!(count_color(true, false) > small_red_count, "larger size grows the preview clock");
+        let medium_red_count = count_color(true, false);
+        assert!(medium_red_count > small_red_count, "larger size grows the preview clock");
+
+        state.desktop.theme.clock.set_size_px(320);
+        assert!(unsafe { paint_buffer(&mut state, &buffer, false) });
+        assert!(count_color(true, false) > medium_red_count, "maximum clock size remains visible and larger");
 
         state.desktop.theme.clock.color = "#0000ff".into();
         assert!(unsafe { paint_buffer(&mut state, &buffer, false) });

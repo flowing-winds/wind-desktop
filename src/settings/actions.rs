@@ -11,8 +11,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_SPACE, VK_TAB,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetWindowTextLengthW, GetWindowTextW, IsWindowVisible, MessageBoxW, PostMessageW, SetWindowPos,
-    SetWindowTextW, ShowWindow, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
+    GetWindowTextLengthW, GetWindowTextW, IsWindowVisible, KillTimer, MessageBoxW, PostMessageW,
+    SetTimer, SetWindowPos, SetWindowTextW, ShowWindow, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE,
+    SW_SHOWNOACTIVATE,
 };
 
 use crate::models::{ClockSettings, HotkeySettings, IconSettings, Settings, Theme};
@@ -26,7 +27,7 @@ use crate::settings::layout::{
     self, ButtonId, Section, SliderId, Target, FIT_KEYS, SIZE_MODE_KEYS,
 };
 use crate::settings::model::{CaptureTarget, EngineDrag, FieldId, SettingsState};
-use crate::settings::{close_window, FetchResult, WM_APP_ICON_FETCHED};
+use crate::settings::{FetchResult, WM_APP_ICON_FETCHED};
 use crate::storage::{self, StoragePaths};
 use crate::ui;
 use crate::web_icons::WebIconSource;
@@ -34,6 +35,18 @@ use crate::AppState;
 
 const IDYES: i32 = 6;
 const MB_YESNO_ICONQUESTION: u32 = 0x0000_0004 | 0x0000_0020;
+pub(super) const AUTOSAVE_TIMER_ID: usize = 2;
+const AUTOSAVE_DEBOUNCE_MS: u32 = 600;
+
+pub(super) fn schedule_autosave(hwnd: HWND) {
+    if hwnd.is_null() {
+        return;
+    }
+    unsafe {
+        KillTimer(hwnd, AUTOSAVE_TIMER_ID);
+        SetTimer(hwnd, AUTOSAVE_TIMER_ID, AUTOSAVE_DEBOUNCE_MS, None);
+    }
+}
 
 fn rect_contains(rect: RECT, x: i32, y: i32) -> bool {
     x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom
@@ -251,10 +264,6 @@ pub fn on_click(app: *mut AppState, x: i32, y: i32, _wparam: usize) {
         let page = layout::build_page(state, &layout);
         let target = if !state.route().is_data() && rect_contains(layout.reset_button, x, y) {
             Some(Target::Button(ButtonId::ResetPage))
-        } else if rect_contains(layout.cancel, x, y) {
-            Some(Target::Button(ButtonId::Cancel))
-        } else if rect_contains(layout.save, x, y) {
-            Some(Target::Button(ButtonId::Save))
         } else if let Some(index) = layout
             .nav_sections
             .iter()
@@ -295,6 +304,8 @@ pub fn on_click(app: *mut AppState, x: i32, y: i32, _wparam: usize) {
         return;
     };
     apply_target(app, target, x, y);
+    let hwnd = unsafe { (*app).settings_hwnd };
+    schedule_autosave(hwnd);
 }
 
 fn apply_target(app: *mut AppState, target: Target, click_x: i32, click_y: i32) {
@@ -331,7 +342,7 @@ fn apply_target(app: *mut AppState, target: Target, click_x: i32, click_y: i32) 
                 }
                 refresh_wallpaper_state(state, &paths);
                 state.clear_message();
-                state.set_message("已删除壁纸，保存后生效。", false);
+                state.set_message("已删除壁纸，相关设置会自动保存。", false);
                 clamp_scroll(state);
             }
             Err(error) => state.set_message(error, true),
@@ -342,14 +353,6 @@ fn apply_target(app: *mut AppState, target: Target, click_x: i32, click_y: i32) 
     }
     if let Target::Button(id) = target {
         match id {
-            ButtonId::Cancel => {
-                close_window(app);
-                return;
-            }
-            ButtonId::Save => {
-                save_settings(app);
-                return;
-            }
             other => {
                 if let Some(state) = unsafe { (*app).settings_state.as_mut() } {
                     state.focus = Some(target);
@@ -537,6 +540,7 @@ pub fn on_mouse_move(app: *mut AppState, x: i32, y: i32) {
         if let Some((target, track)) = state.drag {
             if let Target::Slider(id) = target {
                 apply_slider(state, id, track, x);
+                schedule_autosave(state.hwnd);
                 invalidate(app);
             }
             return;
@@ -575,6 +579,7 @@ pub fn on_mouse_move(app: *mut AppState, x: i32, y: i32) {
                 invalidate(app);
             }
             if reordered {
+                schedule_autosave(state.hwnd);
                 sync_edits(app);
             }
             return;
@@ -583,10 +588,6 @@ pub fn on_mouse_move(app: *mut AppState, x: i32, y: i32) {
         let page = layout::build_page(state, &layout);
         let hover = if !state.route().is_data() && rect_contains(layout.reset_button, x, y) {
             Some(Target::Button(ButtonId::ResetPage))
-        } else if rect_contains(layout.cancel, x, y) {
-            Some(Target::Button(ButtonId::Cancel))
-        } else if rect_contains(layout.save, x, y) {
-            Some(Target::Button(ButtonId::Save))
         } else if let Some(index) = layout
             .nav_sections
             .iter()
@@ -613,6 +614,7 @@ pub fn on_mouse_up(app: *mut AppState) {
         if let Some(state) = unsafe { (*app).settings_state.as_mut() } {
             state.drag = None;
             state.engine_drag = None;
+            schedule_autosave(state.hwnd);
         }
     }
     unsafe {
@@ -704,8 +706,6 @@ pub fn on_key(app: *mut AppState, vk: u16) {
                 .collect();
             targets.push((Target::Button(ButtonId::ResetPage), page_layout.reset_button));
             targets.extend(page.hits);
-            targets.push((Target::Button(ButtonId::Cancel), page_layout.cancel));
-            targets.push((Target::Button(ButtonId::Save), page_layout.save));
             let previous = state.focus.and_then(|focus| targets.iter().position(|(target, _)| *target == focus));
             let backwards = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
             let index = match (previous, backwards) {
@@ -724,8 +724,6 @@ pub fn on_key(app: *mut AppState, vk: u16) {
                 let rect = match focus {
                     Target::Page(route) => Some(page_layout.nav[route.nav_index()]),
                     Target::Button(ButtonId::ResetPage) => Some(page_layout.reset_button),
-                    Target::Button(ButtonId::Cancel) => Some(page_layout.cancel),
-                    Target::Button(ButtonId::Save) => Some(page_layout.save),
                     _ => page.hits.iter().find(|(target, _)| *target == focus).map(|(_, rect)| *rect),
                 };
                 activation = rect.map(|rect| ((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2));
@@ -738,13 +736,18 @@ pub fn on_key(app: *mut AppState, vk: u16) {
         }
     };
     if handled {
+        let hwnd = unsafe { (*app).settings_hwnd };
+        schedule_autosave(hwnd);
         invalidate(app);
     }
     if let Some((x, y)) = activation {
         on_click(app, x, y, 0);
     }
     if close {
-        close_window(app);
+        let hwnd = unsafe { (*app).settings_hwnd };
+        if !hwnd.is_null() {
+            unsafe { PostMessageW(hwnd, super::WM_CLOSE, 0, 0) };
+        }
     }
 }
 
@@ -793,6 +796,7 @@ pub fn on_edit_changed(app: *mut AppState, field: FieldId) {
             state.hover = None;
         }
     }
+    schedule_autosave(state.hwnd);
     invalidate(app);
 }
 
@@ -803,6 +807,7 @@ pub fn on_edit_done(app: *mut AppState) {
     let hwnd = unsafe { (*app).settings_hwnd };
     if !hwnd.is_null() {
         unsafe { SetFocus(hwnd) };
+        schedule_autosave(hwnd);
     }
     invalidate(app);
 }
@@ -830,7 +835,7 @@ pub fn on_icon_fetched(app: *mut AppState) {
         if result.done {
             state.fetch_busy = None;
             if !state.message_error {
-                state.set_message("图标补全完成，保存后生效。", false);
+                state.set_message("图标补全完成，设置会自动保存。", false);
             }
             changed = true;
             continue;
@@ -858,6 +863,7 @@ pub fn on_icon_fetched(app: *mut AppState) {
         changed = true;
     }
     if changed {
+        schedule_autosave(hwnd);
         unsafe { InvalidateRect(hwnd, null_mut(), 0) };
     }
 }
@@ -896,7 +902,7 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
                     Ok(reference) => {
                         state.draft.wallpaper.image = Some(reference);
                         refresh_wallpaper_state(state, paths);
-                        state.set_message("已更换壁纸，保存后生效。", false);
+                        state.set_message("已更换壁纸，正在自动保存。", false);
                     }
                     Err(error) => state.set_message(error, true),
                 }
@@ -905,7 +911,7 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
         ButtonId::ClearWallpaper => {
             state.draft.wallpaper.image = None;
             refresh_wallpaper_state(state, paths);
-            state.set_message("已清除壁纸，保存后生效。", false);
+            state.set_message("已清除壁纸，正在自动保存。", false);
         }
         ButtonId::NewEngine => {
             if state.draft.engines.len() >= MAX_ENGINES {
@@ -938,7 +944,7 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
             if confirm(
                 state.hwnd,
                 "恢复默认引擎",
-                "恢复默认的 24 个搜索引擎？当前列表会被替换，保存设置后生效。",
+                "恢复默认的 24 个搜索引擎？当前列表会被替换并自动保存。",
             ) {
                 state.draft.engines = crate::search::model::default_engines();
                 state.engine_search.clear();
@@ -1000,7 +1006,7 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
                 if confirm(
                     state.hwnd,
                     "删除搜索引擎",
-                    &format!("删除搜索引擎“{name}”？保存设置后生效。"),
+                    &format!("删除搜索引擎“{name}”？此更改会自动保存。"),
                 ) {
                     state.draft.engines.remove(index);
                     state.selected_engine = if state.draft.engines.is_empty() {
@@ -1194,7 +1200,7 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
                         if confirm(
                             state.hwnd,
                             "导入数据",
-                            "载入文件中的搜索面板设置并替换当前草稿？保存设置后生效。",
+                            "载入文件中的搜索面板设置并替换当前设置？此更改会自动保存。",
                         ) {
                             state.draft = loaded;
                             state.engine_search.clear();
@@ -1207,7 +1213,7 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
                             state.scroll = 0;
                             refresh_wallpaper_state(state, paths);
                             state.clear_message();
-                            state.set_message("数据已载入，保存设置后生效。", false);
+                            state.set_message("数据已载入，正在自动保存。", false);
                         }
                     }
                     Err(error) => state.set_message(error, true),
@@ -1219,7 +1225,7 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
             if route.is_data() {
                 return;
             }
-            if confirm(state.hwnd, "恢复默认", "恢复当前页面的默认设置？保存设置后生效。") {
+            if confirm(state.hwnd, "恢复默认", "恢复当前页面的默认设置？此更改会自动保存。") {
                 match route.section {
                     Section::Desktop => match route.page {
                         0 => {
@@ -1285,7 +1291,7 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
                 state.scroll = 0;
                 state.edits_dirty = true;
                 state.clear_message();
-                state.set_message("当前页面已恢复默认，保存后生效。", false);
+                state.set_message("当前页面已恢复默认，正在自动保存。", false);
                 clamp_scroll(state);
             }
         }
@@ -1293,7 +1299,7 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
             if confirm(
                 state.hwnd,
                 "恢复默认设置",
-                "恢复搜索面板的默认设置？\n壁纸、搜索引擎、图标与快捷键都会重置，保存设置后生效。",
+                "恢复搜索面板的默认设置？\n壁纸、搜索引擎、图标与快捷键都会重置并自动保存。",
             ) {
                 let extra = state.draft.extra.clone();
                 let mut fresh = SearchSettings::default();
@@ -1305,7 +1311,7 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
                 state.capturing = None;
                 state.edits_dirty = true;
                 state.clear_message();
-                state.set_message("已恢复默认设置，保存后生效。", false);
+                state.set_message("已恢复默认设置，正在自动保存。", false);
                 refresh_wallpaper_state(state, paths);
             }
         }
@@ -1325,7 +1331,7 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
                         Ok(reference) => {
                             state.desktop.theme.background_image = Some(reference);
                             state.clear_message();
-                            state.set_message("已选择背景图片，保存后生效。", false);
+                            state.set_message("已选择背景图片，正在自动保存。", false);
                         }
                         Err(error) => state.set_message(error, true),
                     }
@@ -1335,7 +1341,7 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
         ButtonId::ClearBackground => {
             state.desktop.theme.background_image = None;
             state.clear_message();
-            state.set_message("已清除背景图片，保存后生效。", false);
+            state.set_message("已清除背景图片，正在自动保存。", false);
         }
         ButtonId::PickPageDotColor => {
             let current = state.desktop.theme.page_dot_color.clone();
@@ -1374,7 +1380,7 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
             let extra = state.desktop.theme.icon.extra.clone();
             state.desktop.theme.icon = IconSettings { extra, ..IconSettings::default() };
             state.clear_message();
-            state.set_message("图标设置已恢复默认，保存后生效。", false);
+            state.set_message("图标设置已恢复默认，正在自动保存。", false);
         }
         ButtonId::ExportSettings => {
             let picked = unsafe {
@@ -1407,7 +1413,7 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
                         let dark = state.desktop.theme.mode == "dark";
                         set_dark_mode(state, dark);
                         state.clear_message();
-                        state.set_message("已载入设置，点击保存设置后生效。", false);
+                        state.set_message("已载入设置，正在自动保存。", false);
                     }
                     Err(error) => state.set_message(error, true),
                 }
@@ -1440,7 +1446,7 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
             if confirm(
                 state.hwnd,
                 "恢复默认设置",
-                "恢复桌面启动器的默认设置？\n外观、时钟、图标和全局热键都会重置，保存设置后生效。",
+                "恢复桌面启动器的默认设置？\n外观、时钟、图标和全局热键都会重置并自动保存。",
             ) {
                 let defaults = Settings::default();
                 let theme_extra = state.desktop.theme.extra.clone();
@@ -1463,10 +1469,9 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
                 state.scroll = 0;
                 state.capturing = None;
                 state.clear_message();
-                state.set_message("已恢复默认设置，保存后生效。", false);
+                state.set_message("已恢复默认设置，正在自动保存。", false);
             }
         }
-        ButtonId::Cancel | ButtonId::Save => {}
     }
 }
 
@@ -1540,27 +1545,33 @@ fn validate(draft: &mut SearchSettings, paths: &StoragePaths) -> Result<(), Stri
     Ok(())
 }
 
-pub fn save_settings(app_ptr: *mut AppState) {
+pub fn save_settings(app_ptr: *mut AppState) -> bool {
     if app_ptr.is_null() {
-        return;
+        return false;
     }
     unsafe {
         let hwnd = (*app_ptr).settings_hwnd;
         if hwnd.is_null() {
-            return;
+            return false;
+        }
+        let Some(state) = (*app_ptr).settings_state.as_ref() else {
+            return false;
+        };
+        if !state.is_dirty() {
+            return true;
         }
         // Phase 1: validate both drafts before touching any persisted state.
         let app_paths = (*app_ptr).app_data.paths.clone();
         let (search_draft, desktop_draft) = {
             let Some(state) = (*app_ptr).settings_state.as_mut() else {
-                return;
+                return false;
             };
             let mut search_draft = state.draft.clone();
             search_draft.normalize();
             if let Err(message) = validate(&mut search_draft, &app_paths) {
                 state.set_message(message, true);
                 invalidate_hwnd(hwnd);
-                return;
+                return false;
             }
             let mut desktop_draft = state.desktop.clone();
             desktop_draft.normalize();
@@ -1574,7 +1585,7 @@ pub fn save_settings(app_ptr: *mut AppState) {
                 if store::image_dimensions(&path).is_none() {
                     state.set_message("背景图片无法读取，请重新选择图片或清除背景。", true);
                     invalidate_hwnd(hwnd);
-                    return;
+                    return false;
                 }
             }
             (search_draft, desktop_draft)
@@ -1598,7 +1609,7 @@ pub fn save_settings(app_ptr: *mut AppState) {
                         state.set_message(message, true);
                     }
                     invalidate_hwnd(hwnd);
-                    return;
+                    return false;
                 }
             }
         }
@@ -1609,10 +1620,10 @@ pub fn save_settings(app_ptr: *mut AppState) {
                 hotkey::unregister((*app_ptr).search.panel_hwnd, next_search_id);
             }
             if let Some(state) = (*app_ptr).settings_state.as_mut() {
-                state.set_message(format!("保存失败：{error}"), true);
+                state.set_message(format!("自动保存失败：{error}"), true);
             }
             invalidate_hwnd(hwnd);
-            return;
+            return false;
         }
         // Phase 4: persist desktop settings, including its hotkey registration.
         let previous_search = (*app_ptr).search.settings.clone();
@@ -1625,7 +1636,7 @@ pub fn save_settings(app_ptr: *mut AppState) {
                 state.set_message(error, true);
             }
             invalidate_hwnd(hwnd);
-            return;
+            return false;
         }
         // Phase 5: commit the search hotkey and in-memory search settings.
         {
@@ -1646,19 +1657,21 @@ pub fn save_settings(app_ptr: *mut AppState) {
             search.apply_saved_settings();
         }
         if let Some(state) = (*app_ptr).settings_state.as_mut() {
+            let edits_changed_by_normalization =
+                serde_json::to_value(&state.draft).ok() != serde_json::to_value(&search_draft).ok();
             state.draft = search_draft;
             state.saved = state.draft.clone();
             state.desktop = desktop_draft;
             state.desktop_saved = state.desktop.clone();
-            state.edits_dirty = true;
+            state.edits_dirty |= edits_changed_by_normalization;
             state.capturing = None;
             state.clear_message();
-            state.set_message("设置已保存。", false);
+            state.set_message("设置已自动保存。", false);
         }
         crate::logging::info("settings", "settings saved");
-        // Keep the settings window open; the user closes it manually.
         sync_edits(app_ptr);
         invalidate_hwnd(hwnd);
+        true
     }
 }
 

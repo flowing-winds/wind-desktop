@@ -291,8 +291,6 @@ pub enum ButtonId {
     ImportConfig,
     ResetAll,
     ResetPage,
-    Cancel,
-    Save,
     PickBackground,
     ClearBackground,
     PickPageDotColor,
@@ -354,8 +352,6 @@ pub struct Layout {
     pub footer_top: i32,
     pub save_state: RECT,
     pub message: RECT,
-    pub cancel: RECT,
-    pub save: RECT,
     pub row_h: i32,
 }
 
@@ -387,7 +383,7 @@ pub fn compute(client_w: i32, client_h: i32, scale: f32) -> Layout {
         right: caption_right - p(46) * (2 - index as i32),
         bottom: caption_h,
     });
-    let footer_h = p(64);
+    let footer_h = p(36);
     let footer_top = client_h - footer_h;
 
     // Sidebar navigation: two top-level sections, each with nested pages.
@@ -526,18 +522,9 @@ pub fn compute(client_w: i32, client_h: i32, scale: f32) -> Layout {
     let narrow_left = body.left + (body_w - narrow_w) / 2;
     let narrow = RECT { left: narrow_left, top: body.top, right: narrow_left + narrow_w, bottom: body.bottom };
 
-    // Footer
-    let button_h = p(36);
-    let button_top = footer_top + (footer_h - button_h) / 2;
-    let save = RECT { left: inner_right - p(112), top: button_top, right: inner_right, bottom: button_top + button_h };
-    let cancel = RECT {
-        left: save.left - p(10) - p(84),
-        top: button_top,
-        right: save.left - p(10),
-        bottom: button_top + button_h,
-    };
+    // Slim footer for automatic-save feedback only.
     let save_state = RECT { left: inner_left, top: footer_top, right: inner_left + p(190), bottom: client_h };
-    let message = RECT { left: save_state.right + p(12), top: footer_top, right: cancel.left - p(12), bottom: client_h };
+    let message = RECT { left: save_state.right + p(12), top: footer_top, right: inner_right, bottom: client_h };
 
     Layout {
         scale,
@@ -571,8 +558,6 @@ pub fn compute(client_w: i32, client_h: i32, scale: f32) -> Layout {
         footer_top,
         save_state,
         message,
-        cancel,
-        save,
         row_h: p(42),
     }
 }
@@ -785,8 +770,23 @@ impl Builder {
     }
 
     fn card_begin_ex(&mut self, glyph: Option<Glyph>, title: &str, danger: bool) -> usize {
+        self.card_begin_sized(glyph, title, danger, 18, 14)
+    }
+
+    fn card_begin_compact(&mut self, glyph: Option<Glyph>, title: &str) -> usize {
+        self.card_begin_sized(glyph, title, false, 13, 10)
+    }
+
+    fn card_begin_sized(
+        &mut self,
+        glyph: Option<Glyph>,
+        title: &str,
+        danger: bool,
+        padding: i32,
+        header_gap: i32,
+    ) -> usize {
         let index = self.widgets.len();
-        let pad = self.px(18);
+        let pad = self.px(padding);
         let top = self.y;
         self.card_top = top;
         self.card_left = self.column_left;
@@ -807,7 +807,7 @@ impl Builder {
                 label: String::new(),
                 kind: WidgetKind::CardHeader { glyph, title: title.to_string(), danger },
             });
-            self.y = header_rect.bottom + self.px(14);
+            self.y = header_rect.bottom + self.px(header_gap);
         }
         index
     }
@@ -910,6 +910,13 @@ impl Builder {
         self.y += height;
     }
 
+    fn compact_divider(&mut self) {
+        let height = self.px(6);
+        let rect = RECT { left: self.left, top: self.y, right: self.right, bottom: self.y + height };
+        self.push(rect, rect, "", WidgetKind::Divider);
+        self.y += height;
+    }
+
     fn empty(&mut self, text: &str) {
         let height = self.px(72);
         let rect = RECT { left: self.left, top: self.y, right: self.right, bottom: self.y + height };
@@ -966,7 +973,15 @@ impl Builder {
     }
 
     fn slider_row(&mut self, label: &str, target: Target, value: i32, min: i32, max: i32, display: String) {
-        let height = self.px(42);
+        self.slider_row_sized(label, target, value, min, max, display, 42);
+    }
+
+    fn slider_row_compact(&mut self, label: &str, target: Target, value: i32, min: i32, max: i32, display: String) {
+        self.slider_row_sized(label, target, value, min, max, display, 36);
+    }
+
+    fn slider_row_sized(&mut self, label: &str, target: Target, value: i32, min: i32, max: i32, display: String, row_height: i32) {
+        let height = self.px(row_height);
         let rect = RECT { left: self.left, top: self.y, right: self.right, bottom: self.y + height };
         let label_w = self.px(98).min((self.right - self.left) / 2);
         let control = RECT {
@@ -1445,7 +1460,7 @@ fn build_data(state: &SettingsState, layout: &Layout) -> PageModel {
     b.divider();
     b.between_row(
         "导入数据",
-        "从 JSON 文件载入搜索面板设置，保存设置后生效。",
+        "从 JSON 文件载入搜索面板设置，变更会自动保存。",
         BetweenControl::Button {
             target: Target::Button(ButtonId::ImportConfig),
             label: "导入数据".to_string(),
@@ -1473,7 +1488,7 @@ fn build_data(state: &SettingsState, layout: &Layout) -> PageModel {
     let card = b.card_begin_danger(Some(Glyph::AlertTriangle), "重置设置");
     b.between_row(
         "恢复全部默认设置",
-        "重置壁纸、引擎、图标和快捷键，保存前仍可撤销。",
+        "重置壁纸、引擎、图标和快捷键，并自动保存。",
         BetweenControl::Button {
             target: Target::Button(ButtonId::ResetAll),
             label: "恢复默认".to_string(),
@@ -1869,7 +1884,7 @@ fn build_desktop_hotkeys(state: &SettingsState, layout: &Layout) -> PageModel {
 fn build_desktop_clock(state: &SettingsState, layout: &Layout) -> PageModel {
     let clock = &state.desktop.theme.clock;
     let mut preview_builder = Builder::new(layout, layout.narrow, state.scroll);
-    let preview_h = preview_builder.px(180);
+    let preview_h = preview_builder.px(160);
     let preview = RECT {
         left: preview_builder.left,
         top: preview_builder.y,
@@ -1878,27 +1893,19 @@ fn build_desktop_clock(state: &SettingsState, layout: &Layout) -> PageModel {
     };
     preview_builder.push(preview, preview, "", WidgetKind::ClockPreview);
 
-    let gap = preview_builder.px(14);
-    let controls_top = preview.bottom + gap;
-    let controls_gap = preview_builder.px(14);
-    let controls_width = preview_builder.right - preview_builder.left;
-    let single_column = controls_width < preview_builder.px(720);
-    let column_width = if single_column {
-        controls_width
-    } else {
-        (controls_width - controls_gap) / 2
-    };
+    let gap = preview_builder.px(10);
+    let controls_top = preview.bottom + state.scroll + gap;
     let left = preview_builder.left;
     let right = preview_builder.right;
     let mut display = Builder::new_clipped(
         layout,
         layout.narrow,
         left,
-        left + column_width,
+        right,
         controls_top,
         state.scroll,
     );
-    let card = display.card_begin(Some(Glyph::Clock), "时钟显示");
+    let card = display.card_begin_compact(Some(Glyph::Clock), "时钟显示");
     display.between_row(
         "显示时钟",
         "在桌面顶部显示当前时间。",
@@ -1907,10 +1914,10 @@ fn build_desktop_clock(state: &SettingsState, layout: &Layout) -> PageModel {
             on: clock.show,
         },
         44,
-        54,
+        44,
     );
-    display.divider();
-    display.slider_row(
+    display.compact_divider();
+    display.slider_row_compact(
         "时钟大小",
         Target::Slider(SliderId::ClockSize),
         clock.size_px(),
@@ -1918,7 +1925,7 @@ fn build_desktop_clock(state: &SettingsState, layout: &Layout) -> PageModel {
         320,
         format!("{} px", clock.size_px()),
     );
-    display.divider();
+    display.compact_divider();
     display.between_row(
         "时钟颜色",
         "设置时钟文字颜色，支持自定义十六进制色值。",
@@ -1929,21 +1936,20 @@ fn build_desktop_clock(state: &SettingsState, layout: &Layout) -> PageModel {
             glyph: Some(Glyph::Sparkles),
         },
         104,
-        54,
+        44,
     );
     display.card_end(card);
 
-    let shadow_top = if single_column { display.y + state.scroll } else { controls_top };
-    let shadow_left = if single_column { left } else { left + column_width + controls_gap };
+    let shadow_top = display.y + state.scroll;
     let mut shadow = Builder::new_clipped(
         layout,
         layout.narrow,
-        shadow_left,
+        left,
         right,
         shadow_top,
         state.scroll,
     );
-    let card = shadow.card_begin(Some(Glyph::Sparkles), "文字阴影");
+    let card = shadow.card_begin_compact(Some(Glyph::Sparkles), "文字阴影");
     shadow.between_row(
         "显示阴影",
         "为时钟文字添加柔和投影。",
@@ -1952,10 +1958,10 @@ fn build_desktop_clock(state: &SettingsState, layout: &Layout) -> PageModel {
             on: clock.shadow,
         },
         44,
-        54,
+        44,
     );
-    shadow.divider();
-    shadow.slider_row(
+    shadow.compact_divider();
+    shadow.slider_row_compact(
         "阴影模糊",
         Target::Slider(SliderId::ShadowBlur),
         clock.shadow_blur,
@@ -1963,7 +1969,7 @@ fn build_desktop_clock(state: &SettingsState, layout: &Layout) -> PageModel {
         80,
         format!("{} px", clock.shadow_blur),
     );
-    shadow.slider_row(
+    shadow.slider_row_compact(
         "阴影下移",
         Target::Slider(SliderId::ShadowY),
         clock.shadow_y,
@@ -1971,7 +1977,7 @@ fn build_desktop_clock(state: &SettingsState, layout: &Layout) -> PageModel {
         40,
         format!("{} px", clock.shadow_y),
     );
-    shadow.slider_row(
+    shadow.slider_row_compact(
         "阴影不透明度",
         Target::Slider(SliderId::ShadowOpacity),
         clock.shadow_opacity,
@@ -1979,7 +1985,7 @@ fn build_desktop_clock(state: &SettingsState, layout: &Layout) -> PageModel {
         100,
         format!("{}%", clock.shadow_opacity),
     );
-    shadow.divider();
+    shadow.compact_divider();
     shadow.between_row(
         "阴影颜色",
         "设置文字阴影颜色。",
@@ -1990,13 +1996,12 @@ fn build_desktop_clock(state: &SettingsState, layout: &Layout) -> PageModel {
             glyph: Some(Glyph::Sparkles),
         },
         104,
-        54,
+        44,
     );
     shadow.card_end(card);
 
-    let view_height = (layout.narrow.bottom - layout.narrow.top).max(1);
-    let content_bottom = display.y.max(shadow.y) + state.scroll;
-    let max_scroll = (content_bottom - layout.narrow.top - view_height).max(0);
+    let content_bottom = shadow.y + state.scroll - shadow.px(14);
+    let max_scroll = (content_bottom - layout.narrow.bottom).max(0);
     let mut widgets = preview_builder.widgets;
     widgets.extend(display.widgets);
     widgets.extend(shadow.widgets);
@@ -2162,7 +2167,7 @@ fn build_desktop_data(state: &SettingsState, layout: &Layout) -> PageModel {
     b.divider();
     b.between_row(
         "导入设置和背景",
-        "从 JSON 文件载入桌面设置，保存设置后生效。",
+        "从 JSON 文件载入桌面设置，变更会自动保存。",
         BetweenControl::Button {
             target: Target::Button(ButtonId::ImportSettings),
             label: "导入数据".to_string(),
@@ -2191,7 +2196,7 @@ fn build_desktop_data(state: &SettingsState, layout: &Layout) -> PageModel {
         false,
     );
     b.info_box(
-        vec!["桌面设置只保存在本机，不会上传到网络；修改后需点击保存设置生效。".to_string()],
+        vec!["桌面设置只保存在本机，不会上传到网络；修改后会自动保存并生效。".to_string()],
         Glyph::Lock,
     );
     b.card_end(card);
@@ -2214,7 +2219,7 @@ fn build_desktop_data(state: &SettingsState, layout: &Layout) -> PageModel {
     let card = b.card_begin_danger(Some(Glyph::AlertTriangle), "重置设置");
     b.between_row(
         "恢复默认设置",
-        "重置桌面外观、时钟、图标和全局热键，保存前仍可撤销。",
+        "重置桌面外观、时钟、图标和全局热键，并自动保存。",
         BetweenControl::Button {
             target: Target::Button(ButtonId::ResetDesktop),
             label: "恢复默认".to_string(),
@@ -2342,8 +2347,7 @@ mod tests {
             assert!(layout.engine_editor.right <= width && layout.engine_editor.bottom < layout.footer_top);
             assert!(layout.stage.right <= layout.wall_preview.right && layout.stage.bottom < layout.preview_info.top);
             assert!(layout.preview_note.bottom <= layout.wall_preview.bottom);
-            assert!(layout.cancel.right <= layout.save.left && layout.save.right <= width);
-            assert!(layout.message.right <= layout.cancel.left);
+            assert!(layout.message.right <= width);
             assert!(layout.reset_button.right <= width && layout.reset_button.bottom <= layout.body.top);
             let (preview, preview_scale, logical_w, _) =
                 preview_rect(&layout, &SearchSettings::default(), Some((1096, 728)));
@@ -2583,7 +2587,7 @@ mod tests {
     }
 
     #[test]
-    fn desktop_clock_preview_and_both_control_cards_fit_at_common_dpi_scales() {
+    fn desktop_clock_preview_and_control_cards_follow_the_prototype_layout() {
         for dpi_scale in [1.0f32, 1.5, 2.0] {
             let width = px(dpi_scale, WINDOW_LOGICAL_W);
             let height = px(dpi_scale, WINDOW_LOGICAL_H);
@@ -2598,7 +2602,10 @@ mod tests {
             }).collect();
             assert_eq!(cards.len(), 2, "display and shadow keep separate control cards");
             assert!(preview.left >= layout.narrow.left && preview.right <= layout.narrow.right);
-            assert!(preview.bottom < cards[0].top && preview.bottom < cards[1].top);
+            assert!(preview.right - preview.left >= (layout.narrow.right - layout.narrow.left) * 9 / 10);
+            assert!(preview.bottom < cards[0].top);
+            assert!(cards[1].top >= cards[0].bottom, "clock controls stack vertically");
+            assert!(cards.iter().all(|rect| rect.left == cards[0].left && rect.right == cards[0].right));
             assert!(cards.iter().all(|rect| rect.bottom <= layout.narrow.bottom));
             assert_eq!(page.max_scroll, 0, "preview and controls remain visible together");
             assert!(page.hits.iter().any(|(target, _)| *target == Target::Toggle(ToggleId::ClockShow)));
@@ -2618,7 +2625,9 @@ mod tests {
         }).collect();
         assert_eq!(cards.len(), 2);
         assert!(cards[1].top >= cards[0].bottom, "narrow windows stack the control cards");
-        assert!(page.max_scroll > 0, "stacked controls remain reachable by scrolling");
+        assert_eq!(cards[0].left, layout.narrow.left);
+        assert_eq!(cards[1].right, layout.narrow.right);
+        assert_eq!(page.max_scroll, 0, "the compact single-column page fits the window");
     }
 
     #[test]
