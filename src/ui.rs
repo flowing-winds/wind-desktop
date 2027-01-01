@@ -2913,6 +2913,7 @@ fn solid_brush(color: u32) -> *mut GpSolidFill {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_text_cached(graphics: *mut GpGraphics, face_wide: &[u16], size: i32, bold: bool, text: &str,
     rect: RectF, color: u32, align: i32, line_align: i32, ellipsis: bool) {
+    if text.is_empty() { return; }
     unsafe {
         draw_text_face(graphics, face_wide, size, bold, text, rect, color, align, line_align, ellipsis);
     }
@@ -2960,6 +2961,7 @@ fn text_font(face: &[u16], size: i32, bold: bool) -> HFONT {
 #[allow(clippy::too_many_arguments)]
 unsafe fn draw_text_gdi(graphics: *mut GpGraphics, face: &[u16], size: i32, bold: bool, text: &str,
     rect: RectF, color: u32, align: i32, line_align: i32, ellipsis: bool) -> bool {
+    if text.is_empty() { return true; }
     let font = text_font(face, size, bold);
     if font.is_null() { return false; }
     let mut hdc: HDC = null_mut();
@@ -3007,6 +3009,7 @@ unsafe fn draw_text_face(graphics: *mut GpGraphics, face_wide: &[u16], size: i32
 #[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn draw_text_plus(graphics: *mut GpGraphics, face_wide: &[u16], size: i32, bold: bool, text: &str,
     rect: RectF, color: u32, align: i32, line_align: i32, ellipsis: bool) {
+    if text.is_empty() { return; }
     GdipSetTextRenderingHint(graphics, TextRenderingHintAntiAliasGridFit);
     let mut family: *mut GpFontFamily = null_mut();
     if GdipCreateFontFamilyFromName(face_wide.as_ptr(), null_mut(), &mut family) != 0 || family.is_null() { return; }
@@ -3044,6 +3047,7 @@ pub(crate) unsafe fn draw_text_plus(graphics: *mut GpGraphics, face_wide: &[u16]
 pub(crate) unsafe fn draw_text_ink_center(
     graphics: *mut GpGraphics, face_wide: &[u16], size: i32, bold: bool, text: &str,
     rect: RectF, color: u32, ellipsis: bool) {
+    if text.is_empty() { return; }
     GdipSetTextRenderingHint(graphics, TextRenderingHintAntiAliasGridFit);
     let mut family: *mut GpFontFamily = null_mut();
     if GdipCreateFontFamilyFromName(face_wide.as_ptr(), null_mut(), &mut family) != 0 || family.is_null() { return; }
