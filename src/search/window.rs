@@ -55,7 +55,6 @@ const EM_LIMITTEXT: u32 = 0x00C5;
 const EM_SETSEL: u32 = 0x00B1;
 const EM_SETCUEBANNER: u32 = 0x1501;
 const ES_AUTOHSCROLL: u32 = 0x0080;
-const ES_CENTER: u32 = 0x0001;
 const EN_CHANGE: u16 = 0x0300;
 const MK_CONTROL: usize = 0x0008;
 
@@ -203,7 +202,7 @@ pub fn create_panel_edit(panel: HWND) -> Result<HWND, String> {
             WS_EX_TOOLWINDOW,
             class_name.as_ptr(),
             empty.as_ptr(),
-            WS_POPUP | ES_AUTOHSCROLL | ES_CENTER | WS_CLIPSIBLINGS,
+            WS_POPUP | ES_AUTOHSCROLL | WS_CLIPSIBLINGS,
             0,
             0,
             100,

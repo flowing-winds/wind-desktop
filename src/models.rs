@@ -82,6 +82,7 @@ impl HotkeySettings {
 pub struct Theme {
     pub mode: String,
     pub background_image: Option<String>,
+    pub page_dot_color: String,
     pub sidebar_width: i32,
     pub clock: ClockSettings,
     pub icon: IconSettings,
@@ -94,6 +95,7 @@ impl Default for Theme {
         Self {
             mode: "light".to_string(),
             background_image: None,
+            page_dot_color: "#ffffff".to_string(),
             sidebar_width: 112,
             clock: ClockSettings::default(),
             icon: IconSettings::default(),
@@ -112,6 +114,9 @@ impl Theme {
             .take()
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());
+        if self.page_dot_color.trim().is_empty() {
+            self.page_dot_color = "#ffffff".to_string();
+        }
         self.sidebar_width = self.sidebar_width.clamp(96, 320);
         self.clock.normalize();
         self.icon.normalize();

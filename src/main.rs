@@ -199,7 +199,6 @@ const EM_SETCUEBANNER: u32 = 0x1501;
 const EM_SETSEL: u32 = 0x00B1;
 const EN_KILLFOCUS: u16 = 0x0200;
 const ES_AUTOHSCROLL: u32 = 0x0080;
-const ES_CENTER: u32 = 0x0001;
 const BIF_RETURNONLYFSDIRS: u32 = 0x0000_0001;
 const BIF_NEWDIALOGSTYLE: u32 = 0x0000_0040;
 const MB_YES_NO_WARNING_DEFAULT_NO: u32 = 0x0000_0134;
@@ -460,7 +459,7 @@ unsafe fn create_dialog_edit(
     let empty = wide("");
     // Paint the parent surface before showing native EDIT controls to avoid a
     // one-frame flash of the control's default white background.
-    let style = WS_CHILD | WS_TABSTOP | WS_CLIPSIBLINGS | ES_AUTOHSCROLL | ES_CENTER;
+    let style = WS_CHILD | WS_TABSTOP | WS_CLIPSIBLINGS | ES_AUTOHSCROLL;
     let hwnd = CreateWindowExW(
         0,
         class.as_ptr(),

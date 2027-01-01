@@ -112,8 +112,8 @@ impl Layout {
         let panel = rect(cx-panel_w/2, cy-panel_h/2, panel_w, panel_h);
         let button = px(32);
         let y = panel.top + (header-button)/2;
-        let close = rect(panel.left + pad, y, button, button);
-        let add = rect(panel.right - pad - button, y, button, button);
+        let add = rect(panel.left + pad, y, button, button);
+        let close = rect(panel.right - pad - button, y, button, button);
         let visible = count.saturating_sub(page*PER_PAGE).min(PER_PAGE);
         let cards = (0..visible as i32).map(|i| {
             rect(panel.left + pad + (i%columns)*(card_w+gap),
@@ -184,7 +184,7 @@ impl LauncherUi {
         view.turn((view.page as i64 - steps as i64).rem_euclid(pages as i64) as usize)
     }
 
-    pub(super) fn paint_page_dots(&mut self, g: *mut GpGraphics, library: &Library) {
+    pub(super) fn paint_page_dots(&mut self, g: *mut GpGraphics, library: &Library, theme: &Theme) {
         self.category_hits.clear();
         let Some(grid) = self.grid else { return; };
         let count = library.categories.len() as i32;
@@ -193,6 +193,10 @@ impl LauncherUi {
         let step = self.px(34).min(width/count).max(1);
         let left = grid.viewport.left + (width - step*count)/2;
         let dragging = self.item_drag_cursor().is_some();
+        let dot_color = parse_hex_argb(&theme.page_dot_color).unwrap_or(0xffffffff);
+        let dot_red = ((dot_color >> 16) & 0xff) as u8;
+        let dot_green = ((dot_color >> 8) & 0xff) as u8;
+        let dot_blue = (dot_color & 0xff) as u8;
         for (index, category) in library.categories.iter().enumerate() {
             let hit = rect(left+index as i32*step, grid.dots_top, step, grid.fixed_top-grid.dots_top);
             let (x, y) = center(hit);
@@ -201,9 +205,10 @@ impl LauncherUi {
             let diameter = self.px(if hover && dragging && !current { 17 }
                 else if hover { 11 } else if current { 9 } else { 7 });
             circle(g, x, y+self.px(1), diameter+self.px(3), argb(15,23,42,45));
-            if current || hover { circle(g, x, y, diameter+self.px(5), argb(255,255,255,42)); }
-            circle(g, x, y, diameter, if hover && dragging { 0xffc6e7ff }
-                else if current || hover { 0xfffefeff } else { argb(236,245,251,148) });
+            if current || hover { circle(g, x, y, diameter+self.px(5), argb(dot_red, dot_green, dot_blue, 42)); }
+            circle(g, x, y, diameter, if hover && dragging { argb(dot_red, dot_green, dot_blue, 220) }
+                else if current || hover { argb(dot_red, dot_green, dot_blue, 255) }
+                else { argb(dot_red, dot_green, dot_blue, 148) });
             self.category_hits.push(CategoryHit { category_id: category.id.clone(), rect: hit });
         }
     }
@@ -331,11 +336,16 @@ impl LauncherUi {
             }
             view.hits.push((card, action));
         }
+        let dot_color = parse_hex_argb(&data.settings.theme.page_dot_color).unwrap_or(accent);
+        let dot_red = ((dot_color >> 16) & 0xff) as u8;
+        let dot_green = ((dot_color >> 8) & 0xff) as u8;
+        let dot_blue = (dot_color & 0xff) as u8;
         for (index, &r) in layout.pages.iter().enumerate() {
             let (x, y) = center(r);
             let action = OverviewAction::Page(index);
             circle(g, x, y, px(if view.page == index { 8 } else { 6 }),
-                if view.page == index || view.hovered == action { accent } else { 0xff969ba6 });
+                if view.page == index || view.hovered == action { argb(dot_red, dot_green, dot_blue, 255) }
+                else { argb(dot_red, dot_green, dot_blue, 148) });
             view.hits.push((r, action));
         }
         self.overview = Some(view);
@@ -394,7 +404,7 @@ mod tests {
             assert_eq!(layout.pages.len(), 2);
             assert!(layout.panel.left >= 0 && layout.panel.top >= 0);
             assert!(layout.close.bottom < layout.cards[0].top);
-            assert!(layout.add.left > layout.close.right);
+            assert!(layout.close.left > layout.add.right);
             assert_eq!(layout.cards[0].top, layout.cards[2].top);
             assert!(layout.cards[3].top > layout.cards[0].bottom);
             assert!(layout.cards[5].bottom <= layout.pages[0].top);

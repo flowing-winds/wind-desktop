@@ -710,7 +710,7 @@ impl LauncherUi {
             let items = visible_items(&app_data.library, &self.current_category);
             self.paint_cards(graphics, client, &app_data.settings.theme, &items,
                 &app_data.paths.assets_dir);
-            self.paint_page_dots(graphics, &app_data.library);
+            self.paint_page_dots(graphics, &app_data.library, &app_data.settings.theme);
         }
         unsafe { GdipDeleteGraphics(graphics); }
     }
@@ -755,7 +755,7 @@ impl LauncherUi {
                 self.paint_cards_region(graphics, client, &app_data.settings.theme, &items,
                     &app_data.paths.assets_dir, if refresh_scene && !transitioning { None } else { Some(region) });
             }
-            self.paint_page_dots(graphics, &app_data.library);
+            self.paint_page_dots(graphics, &app_data.library, &app_data.settings.theme);
         }
         pop_text_clip(saved_clip);
         unsafe { GdipDeleteGraphics(graphics); }

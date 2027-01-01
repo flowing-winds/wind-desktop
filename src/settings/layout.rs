@@ -280,6 +280,7 @@ pub enum ButtonId {
     Save,
     PickBackground,
     ClearBackground,
+    PickPageDotColor,
     CaptureDesktopHotkey,
     PickClockColor,
     PickShadowColor,
@@ -1737,6 +1738,19 @@ fn build_desktop_appearance(state: &SettingsState, layout: &Layout) -> PageModel
             glyph: Some(Glyph::Upload),
         },
         98,
+        54,
+    );
+    b.divider();
+    b.between_row(
+        "分页圆点颜色",
+        "设置桌面底部分页圆点和屏幕总览分页点的颜色。",
+        BetweenControl::Button {
+            target: Target::Button(ButtonId::PickPageDotColor),
+            label: desktop_color_label(&draft.theme.page_dot_color),
+            style: ButtonStyle::Secondary,
+            glyph: Some(Glyph::Sparkles),
+        },
+        104,
         54,
     );
     b.divider();

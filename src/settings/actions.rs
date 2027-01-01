@@ -1183,6 +1183,7 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
                             let defaults = Settings::default();
                             state.desktop.theme.mode = defaults.theme.mode;
                             state.desktop.theme.background_image = None;
+                            state.desktop.theme.page_dot_color = defaults.theme.page_dot_color;
                             state.desktop.theme.sidebar_width = defaults.theme.sidebar_width;
                             let dark = state.desktop.theme.mode == "dark";
                             set_dark_mode(state, dark);
@@ -1292,6 +1293,13 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
             state.clear_message();
             state.set_message("已清除背景图片，保存后生效。", false);
         }
+        ButtonId::PickPageDotColor => {
+            let current = state.desktop.theme.page_dot_color.clone();
+            if let Some(value) = unsafe { crate::pick_icon_color(state.hwnd, Some(&current)) } {
+                state.desktop.theme.page_dot_color = value;
+                state.clear_message();
+            }
+        }
         ButtonId::PickClockColor => {
             let current = state.desktop.theme.clock.color.clone();
             if let Some(value) = unsafe { crate::pick_icon_color(state.hwnd, Some(&current)) } {
@@ -1398,6 +1406,7 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
                 state.desktop.theme = Theme {
                     mode: defaults.theme.mode,
                     background_image: defaults.theme.background_image,
+                    page_dot_color: defaults.theme.page_dot_color,
                     sidebar_width: defaults.theme.sidebar_width,
                     clock: ClockSettings { extra: clock_extra, ..defaults.theme.clock },
                     icon: IconSettings { extra: icon_extra, ..defaults.theme.icon },
