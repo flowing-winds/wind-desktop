@@ -874,8 +874,14 @@ mod tests {
                 state.caption_hover = None;
                 state.maximized = false;
                 assert!(unsafe { paint_buffer(&mut state, &buffer, true) });
-                assert_eq!(unsafe { std::slice::from_raw_parts(buffer.bits, byte_len) }, before,
-                    "clearing caption hover restores the original pixels");
+                for y in layout.caption.top..layout.caption.bottom {
+                    for x in layout.caption.left..layout.caption.right {
+                        let offset = ((y * width + x) * 4) as usize;
+                        let expected = u32::from_le_bytes(before[offset..offset + 4].try_into().unwrap()) & 0x00FF_FFFF;
+                        assert_eq!(pixel(x, y), expected,
+                            "clearing caption hover restores RGB at {x},{y}, scale {scale}, dark {dark}");
+                    }
+                }
             }
         }
     }

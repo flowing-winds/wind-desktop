@@ -6,7 +6,8 @@ use windows_sys::Win32::Graphics::GdiPlus::{
     CombineModeIntersect, GdipCreateBitmapFromFile, GdipCreateBitmapFromScan0, GdipDeleteGraphics,
     GdipDeletePath, GdipDisposeImage, GdipDrawImageRectI, GdipDrawImageRectRectI,
     GdipGetImageGraphicsContext, GdipGetImageHeight, GdipGetImageWidth, GdipRestoreGraphics,
-    GdipSaveGraphics, GdipSetClipPath, GdipSetClipRectI, GpBitmap, GpGraphics, GpImage, RectF,
+    GdipSaveGraphics, GdipSetClipPath, GdipSetClipRectI, GdipSetSmoothingMode,
+    GpBitmap, GpGraphics, GpImage, RectF, SmoothingModeNone,
     LinearGradientModeForwardDiagonal,
     StringAlignmentCenter, StringAlignmentFar, StringAlignmentNear,
 };
@@ -1904,8 +1905,15 @@ pub fn paint_titlebar(graphics: *mut GpGraphics, state: &SettingsState, layout: 
     let palette = SettingsPalette::new(state.dark);
     let background = palette.paper;
     let scale = layout.scale;
+    // Clear every button pixel before drawing antialiased hover shapes and icons.
+    let mut saved = 0;
+    unsafe {
+        GdipSaveGraphics(graphics, &mut saved);
+        GdipSetSmoothingMode(graphics, SmoothingModeNone);
+    }
     ui::fill_rect(graphics, layout.caption.left, layout.caption.top,
         layout.caption.right, layout.caption.bottom, background);
+    unsafe { GdipRestoreGraphics(graphics, saved); }
     for (button, rect) in layout::CaptionButton::ALL.iter().zip(layout.caption_buttons) {
         let hovered = state.caption_hover == Some(*button);
         let pressed = hovered && state.caption_pressed == Some(*button);
