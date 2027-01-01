@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::ptr::{null, null_mut};
 
+use chrono::Local;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::GdiPlus::{
     CombineModeIntersect, GdipCreateBitmapFromFile, GdipCreateBitmapFromScan0, GdipDeleteGraphics,
@@ -701,7 +702,12 @@ fn ensure_thumb(state: &mut SettingsState, reference: &str) {
     if state.thumbs.contains_key(reference) {
         return;
     }
-    let path = state.assets_dir.join(reference);
+    let reference_path = Path::new(reference);
+    let path = if reference_path.is_absolute() {
+        reference_path.to_path_buf()
+    } else {
+        state.assets_dir.join(reference_path)
+    };
     if !path.is_file() {
         return;
     }
@@ -1486,6 +1492,133 @@ fn paint_info_box(
     }
 }
 
+fn paint_clock_preview(
+    graphics: *mut GpGraphics,
+    state: &mut SettingsState,
+    palette: &SettingsPalette,
+    face: &[u16],
+    mono: &[u16],
+    scale: f32,
+    rect: RECT,
+) {
+    let radius = px(scale, 12);
+    ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, radius, palette.stage);
+    let mut saved = 0;
+    unsafe {
+        GdipSaveGraphics(graphics, &mut saved);
+        GdipSetClipRectI(
+            graphics,
+            rect.left,
+            rect.top,
+            (rect.right - rect.left).max(1),
+            (rect.bottom - rect.top).max(1),
+            CombineModeIntersect,
+        );
+    }
+    let saved_text = ui::push_text_clip(rect);
+    let inset = px(scale, 2).max(1);
+    let inner = RECT {
+        left: rect.left + inset,
+        top: rect.top + inset,
+        right: rect.right - inset,
+        bottom: rect.bottom - inset,
+    };
+    let reference = state.desktop.theme.background_image.clone();
+    let mut drew_wallpaper = false;
+    if let Some(reference) = reference.as_deref() {
+        ensure_thumb(state, reference);
+        if let Some(image) = state.thumbs.get(reference) {
+            let target_w = (inner.right - inner.left).max(1);
+            let target_h = (inner.bottom - inner.top).max(1);
+            let source_w = image.width.max(1) as f32;
+            let source_h = image.height.max(1) as f32;
+            let cover_scale = (target_w as f32 / source_w).max(target_h as f32 / source_h);
+            let crop_w = (target_w as f32 / cover_scale)
+                .round()
+                .clamp(1.0, source_w) as i32;
+            let crop_h = (target_h as f32 / cover_scale)
+                .round()
+                .clamp(1.0, source_h) as i32;
+            unsafe {
+                GdipDrawImageRectRectI(
+                    graphics,
+                    image.image(),
+                    inner.left,
+                    inner.top,
+                    target_w,
+                    target_h,
+                    (image.width - crop_w) / 2,
+                    (image.height - crop_h) / 2,
+                    crop_w,
+                    crop_h,
+                    2,
+                    null(),
+                    0,
+                    null_mut(),
+                );
+            }
+            drew_wallpaper = true;
+        }
+    }
+    if !drew_wallpaper {
+        let dark = state.desktop.theme.mode == "dark";
+        ui::fill_rect(
+            graphics,
+            inner.left,
+            inner.top,
+            inner.right,
+            inner.bottom,
+            if dark { 0xFF0F_172A } else { 0xFFF8_FAFB },
+        );
+        ui::fill_gradient(
+            graphics,
+            inner,
+            if dark { 0x581C_8732 } else { 0x581C_871C },
+            0x0000_0000,
+            LinearGradientModeForwardDiagonal,
+        );
+    }
+
+    let clock = &state.desktop.theme.clock;
+    if clock.show {
+        let time = Local::now().format("%H:%M").to_string();
+        // Treat the preview as a 1920-logical-pixel desktop so size and top
+        // position scale together while the preview remains responsive.
+        let preview_scale = (inner.right - inner.left) as f32 / (1920.0 * scale.max(0.5));
+        let preview_px = |value: i32| (value as f32 * preview_scale).round() as i32;
+        let clock_rect = RectF {
+            X: (inner.left + preview_px(24)) as f32,
+            Y: (inner.top + preview_px(36)) as f32,
+            Width: (inner.right - inner.left - preview_px(48)).max(1) as f32,
+            Height: 1.0,
+        };
+        ui::draw_clock_text(graphics, mono, clock, &time, clock_rect, preview_scale);
+    } else {
+        let w = px(scale, 94);
+        let h = px(scale, 24);
+        let center_x = (inner.left + inner.right) / 2;
+        let center_y = (inner.top + inner.bottom) / 2;
+        draw_pill(
+            graphics,
+            palette,
+            face,
+            scale,
+            RECT {
+                left: center_x - w / 2,
+                top: center_y - h / 2,
+                right: center_x + w / 2,
+                bottom: center_y + h / 2,
+            },
+            "时钟已隐藏",
+            PillTone::Neutral,
+            false,
+        );
+    }
+    ui::stroke_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, radius, palette.line, 1.0);
+    ui::pop_text_clip(saved_text);
+    unsafe { GdipRestoreGraphics(graphics, saved); }
+}
+
 fn paint_widget(
     graphics: *mut GpGraphics,
     state: &mut SettingsState,
@@ -1556,6 +1689,9 @@ fn paint_widget(
             paint_background_preview(
                 graphics, state, palette, face, scale, rect, reference.as_deref(),
             );
+        }
+        WidgetKind::ClockPreview => {
+            paint_clock_preview(graphics, state, palette, face, mono, scale, rect);
         }
         WidgetKind::ThemeCard { index, selected, reference } => {
             paint_theme_card(graphics, state, palette, face, layout, rect, *index, *selected, reference.as_deref());

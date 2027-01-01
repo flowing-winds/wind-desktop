@@ -37,7 +37,7 @@ use windows_sys::Win32::Graphics::GdiPlus::{
 
 use crate::desktop::{self, visible_items, Placement};
 use crate::categories::{self, ICON_CHOICES};
-use crate::models::{Category, GridPosition, Item, Library, Theme};
+use crate::models::{Category, ClockSettings, GridPosition, Item, Library, Theme};
 use crate::motion::{CardMotion, CardPose, LAND_DURATION, REORDER_DURATION};
 use crate::shell_icons::{self, ShellIcon, ShellIconCache};
 use crate::storage::AppData;
@@ -57,6 +57,80 @@ const CONTENT_TOP: i32 = 36;
 const CACHE_ICON_PIXELS: i32 = 256;
 const TRANSPARENT: u32 = 0x00000000;
 const HOVER_DURATION: Duration = Duration::from_millis(160);
+
+/// Draws the launcher clock with the same typography, color, and sampled
+/// shadow used by both the desktop and the settings preview.
+pub(crate) fn draw_clock_text(
+    graphics: *mut GpGraphics,
+    face: &[u16],
+    clock: &ClockSettings,
+    time: &str,
+    rect: RectF,
+    scale: f32,
+) {
+    if !clock.show {
+        return;
+    }
+    let scaled = |value: i32| (value as f32 * scale).round() as i32;
+    let clock_size = scaled(clock.size_px()).max(1);
+    let clock_rect = RectF {
+        Height: (clock_size + scaled(18)).max(1) as f32,
+        ..rect
+    };
+    let clock_color = parse_hex_argb(&clock.color).unwrap_or(0xFFFF_FFFF);
+    let shadow_rgb = parse_hex_argb(&clock.shadow_color).unwrap_or(0xFF00_0000) & 0x00FF_FFFF;
+    let shadow_alpha = (clock.shadow_opacity.clamp(0, 100) * 255 / 100) as u32;
+    if clock.shadow && clock.shadow_opacity > 0 {
+        let shadow_rect = RectF {
+            Y: clock_rect.Y + scaled(clock.shadow_y) as f32,
+            ..clock_rect
+        };
+        let blur = scaled(clock.shadow_blur) as f32;
+        if blur == 0.0 {
+            draw_text_cached(
+                graphics, face, clock_size, true, time, shadow_rect,
+                (shadow_alpha << 24) | shadow_rgb,
+                StringAlignmentCenter, StringAlignmentCenter, false,
+            );
+        } else {
+            // Keep this fixed weighted kernel aligned with the desktop clock.
+            for (radius, weight) in [(0.0, 0.20), (0.22, 0.075), (0.48, 0.025)] {
+                let samples = if radius == 0.0 { 1 } else { 8 };
+                for index in 0..samples {
+                    let angle = index as f32 * std::f32::consts::TAU / samples as f32;
+                    draw_text_cached(
+                        graphics,
+                        face,
+                        clock_size,
+                        true,
+                        time,
+                        RectF {
+                            X: shadow_rect.X + angle.cos() * blur * radius,
+                            Y: shadow_rect.Y + angle.sin() * blur * radius,
+                            ..shadow_rect
+                        },
+                        (((shadow_alpha as f32 * weight).round() as u32) << 24) | shadow_rgb,
+                        StringAlignmentCenter,
+                        StringAlignmentCenter,
+                        false,
+                    );
+                }
+            }
+        }
+    }
+    draw_text_cached(
+        graphics,
+        face,
+        clock_size,
+        true,
+        time,
+        clock_rect,
+        clock_color,
+        StringAlignmentCenter,
+        StringAlignmentCenter,
+        false,
+    );
+}
 
 #[link(name = "gdiplus")]
 extern "system" {
@@ -863,36 +937,16 @@ impl LauncherUi {
         let content_right = client.right - self.px(CONTENT_MARGIN);
         let now = Local::now();
         let time = now.format("%H:%M").to_string();
-        let logical_clock_size = theme.clock.size_px();
-        let clock_size = self.px(logical_clock_size);
-        let clock_color = parse_hex_argb(&theme.clock.color).unwrap_or_else(|| argb(255,255,255,255));
-        let shadow_rgb = parse_hex_argb(&theme.clock.shadow_color).unwrap_or(0xff000000) & 0x00ffffff;
-        let shadow_alpha = (theme.clock.shadow_opacity.clamp(0,100) * 255 / 100) as u32;
         let clock_rect = RectF { X: content_left as f32, Y: self.px(CONTENT_TOP) as f32,
-            Width: (content_right - content_left).max(1) as f32, Height: clock_size as f32 + self.px(18) as f32 };
-        if theme.clock.shadow && theme.clock.shadow_opacity > 0 {
-            let shadow_rect = RectF { Y: clock_rect.Y+self.px(theme.clock.shadow_y) as f32, ..clock_rect };
-            let blur = self.px(theme.clock.shadow_blur) as f32;
-            if blur == 0.0 {
-                draw_text_cached(graphics,&self.clock_face,clock_size,true,&time,shadow_rect,
-                    (shadow_alpha<<24)|shadow_rgb,StringAlignmentCenter,StringAlignmentCenter,false);
-            } else {
-                // A fixed, weighted sample kernel avoids work growing with blur radius.
-                for (radius,weight) in [(0.0,0.20),(0.22,0.075),(0.48,0.025)] {
-                    let samples = if radius == 0.0 { 1 } else { 8 };
-                    for index in 0..samples {
-                        let angle = index as f32*std::f32::consts::TAU/samples as f32;
-                        draw_text_cached(graphics,&self.clock_face,clock_size,true,&time,
-                            RectF { X: shadow_rect.X+angle.cos()*blur*radius,
-                                Y: shadow_rect.Y+angle.sin()*blur*radius, ..shadow_rect },
-                            (((shadow_alpha as f32*weight).round() as u32)<<24)|shadow_rgb,
-                            StringAlignmentCenter,StringAlignmentCenter,false);
-                    }
-                }
-            }
-        }
-        draw_text_cached(graphics, &self.clock_face, clock_size, true, &time, clock_rect,
-            clock_color, StringAlignmentCenter, StringAlignmentCenter, false);
+            Width: (content_right - content_left).max(1) as f32, Height: 1.0 };
+        draw_clock_text(
+            graphics,
+            &self.clock_face,
+            &theme.clock,
+            &time,
+            clock_rect,
+            self.dpi as f32 / 96.0,
+        );
     }
 
     fn paint_cards(

@@ -661,6 +661,7 @@ pub enum WidgetKind {
     Field { id: FieldId, glyph: Option<Glyph> },
     IconPicker { icon: Option<String>, busy: bool },
     BackgroundPreview { reference: Option<String> },
+    ClockPreview,
     ThemeCard { index: usize, selected: bool, reference: Option<String> },
     ColorButton { target: Target, value: String },
     WallpaperGrid { items: Vec<WallpaperItem> },
@@ -1867,10 +1868,38 @@ fn build_desktop_hotkeys(state: &SettingsState, layout: &Layout) -> PageModel {
 
 fn build_desktop_clock(state: &SettingsState, layout: &Layout) -> PageModel {
     let clock = &state.desktop.theme.clock;
-    let mut b = Builder::new(layout, layout.narrow, state.scroll);
+    let mut preview_builder = Builder::new(layout, layout.narrow, state.scroll);
+    let preview_h = preview_builder.px(180);
+    let preview = RECT {
+        left: preview_builder.left,
+        top: preview_builder.y,
+        right: preview_builder.right,
+        bottom: preview_builder.y + preview_h,
+    };
+    preview_builder.push(preview, preview, "", WidgetKind::ClockPreview);
 
-    let card = b.card_begin(Some(Glyph::Clock), "时钟显示");
-    b.between_row(
+    let gap = preview_builder.px(14);
+    let controls_top = preview.bottom + gap;
+    let controls_gap = preview_builder.px(14);
+    let controls_width = preview_builder.right - preview_builder.left;
+    let single_column = controls_width < preview_builder.px(720);
+    let column_width = if single_column {
+        controls_width
+    } else {
+        (controls_width - controls_gap) / 2
+    };
+    let left = preview_builder.left;
+    let right = preview_builder.right;
+    let mut display = Builder::new_clipped(
+        layout,
+        layout.narrow,
+        left,
+        left + column_width,
+        controls_top,
+        state.scroll,
+    );
+    let card = display.card_begin(Some(Glyph::Clock), "时钟显示");
+    display.between_row(
         "显示时钟",
         "在桌面顶部显示当前时间。",
         BetweenControl::Toggle {
@@ -1880,8 +1909,8 @@ fn build_desktop_clock(state: &SettingsState, layout: &Layout) -> PageModel {
         44,
         54,
     );
-    b.divider();
-    b.slider_row(
+    display.divider();
+    display.slider_row(
         "时钟大小",
         Target::Slider(SliderId::ClockSize),
         clock.size_px(),
@@ -1889,8 +1918,8 @@ fn build_desktop_clock(state: &SettingsState, layout: &Layout) -> PageModel {
         320,
         format!("{} px", clock.size_px()),
     );
-    b.divider();
-    b.between_row(
+    display.divider();
+    display.between_row(
         "时钟颜色",
         "设置时钟文字颜色，支持自定义十六进制色值。",
         BetweenControl::Button {
@@ -1902,10 +1931,20 @@ fn build_desktop_clock(state: &SettingsState, layout: &Layout) -> PageModel {
         104,
         54,
     );
-    b.card_end(card);
+    display.card_end(card);
 
-    let card = b.card_begin(Some(Glyph::Sparkles), "文字阴影");
-    b.between_row(
+    let shadow_top = if single_column { display.y + state.scroll } else { controls_top };
+    let shadow_left = if single_column { left } else { left + column_width + controls_gap };
+    let mut shadow = Builder::new_clipped(
+        layout,
+        layout.narrow,
+        shadow_left,
+        right,
+        shadow_top,
+        state.scroll,
+    );
+    let card = shadow.card_begin(Some(Glyph::Sparkles), "文字阴影");
+    shadow.between_row(
         "显示阴影",
         "为时钟文字添加柔和投影。",
         BetweenControl::Toggle {
@@ -1915,8 +1954,8 @@ fn build_desktop_clock(state: &SettingsState, layout: &Layout) -> PageModel {
         44,
         54,
     );
-    b.divider();
-    b.slider_row(
+    shadow.divider();
+    shadow.slider_row(
         "阴影模糊",
         Target::Slider(SliderId::ShadowBlur),
         clock.shadow_blur,
@@ -1924,7 +1963,7 @@ fn build_desktop_clock(state: &SettingsState, layout: &Layout) -> PageModel {
         80,
         format!("{} px", clock.shadow_blur),
     );
-    b.slider_row(
+    shadow.slider_row(
         "阴影下移",
         Target::Slider(SliderId::ShadowY),
         clock.shadow_y,
@@ -1932,7 +1971,7 @@ fn build_desktop_clock(state: &SettingsState, layout: &Layout) -> PageModel {
         40,
         format!("{} px", clock.shadow_y),
     );
-    b.slider_row(
+    shadow.slider_row(
         "阴影不透明度",
         Target::Slider(SliderId::ShadowOpacity),
         clock.shadow_opacity,
@@ -1940,8 +1979,8 @@ fn build_desktop_clock(state: &SettingsState, layout: &Layout) -> PageModel {
         100,
         format!("{}%", clock.shadow_opacity),
     );
-    b.divider();
-    b.between_row(
+    shadow.divider();
+    shadow.between_row(
         "阴影颜色",
         "设置文字阴影颜色。",
         BetweenControl::Button {
@@ -1953,13 +1992,20 @@ fn build_desktop_clock(state: &SettingsState, layout: &Layout) -> PageModel {
         104,
         54,
     );
-    b.card_end(card);
+    shadow.card_end(card);
 
-    let max_scroll = b.max_scroll();
+    let view_height = (layout.narrow.bottom - layout.narrow.top).max(1);
+    let content_bottom = display.y.max(shadow.y) + state.scroll;
+    let max_scroll = (content_bottom - layout.narrow.top - view_height).max(0);
+    let mut widgets = preview_builder.widgets;
+    widgets.extend(display.widgets);
+    widgets.extend(shadow.widgets);
+    let mut hits = display.hits;
+    hits.extend(shadow.hits);
     PageModel {
-        widgets: b.widgets,
-        hits: b.hits,
-        fields: b.fields,
+        widgets,
+        hits,
+        fields: Vec::new(),
         max_scroll,
         scroll_start: 0,
         scroll_clip: None,
@@ -2534,6 +2580,45 @@ mod tests {
         state.scroll = model.max_scroll;
         let icons = build_page(&state, &layout);
         assert!(icons.hits.iter().any(|(target, _)| *target == Target::Button(ButtonId::ResetDesktopIcons)));
+    }
+
+    #[test]
+    fn desktop_clock_preview_and_both_control_cards_fit_at_common_dpi_scales() {
+        for dpi_scale in [1.0f32, 1.5, 2.0] {
+            let width = px(dpi_scale, WINDOW_LOGICAL_W);
+            let height = px(dpi_scale, WINDOW_LOGICAL_H);
+            let (state, layout) =
+                state_route(Section::Desktop, 1, dpi_scale, width, height);
+            let page = build_page(&state, &layout);
+            let preview = page.widgets.iter().find_map(|widget| {
+                matches!(widget.kind, WidgetKind::ClockPreview).then_some(widget.rect)
+            }).expect("clock preview widget");
+            let cards: Vec<RECT> = page.widgets.iter().filter_map(|widget| {
+                matches!(widget.kind, WidgetKind::Card { .. }).then_some(widget.rect)
+            }).collect();
+            assert_eq!(cards.len(), 2, "display and shadow keep separate control cards");
+            assert!(preview.left >= layout.narrow.left && preview.right <= layout.narrow.right);
+            assert!(preview.bottom < cards[0].top && preview.bottom < cards[1].top);
+            assert!(cards.iter().all(|rect| rect.bottom <= layout.narrow.bottom));
+            assert_eq!(page.max_scroll, 0, "preview and controls remain visible together");
+            assert!(page.hits.iter().any(|(target, _)| *target == Target::Toggle(ToggleId::ClockShow)));
+            assert!(page.hits.iter().any(|(target, _)| *target == Target::Slider(SliderId::ClockSize)));
+            assert!(page.hits.iter().any(|(target, _)| *target == Target::Button(ButtonId::PickClockColor)));
+            assert!(page.hits.iter().any(|(target, _)| *target == Target::Toggle(ToggleId::ClockShadow)));
+            assert!(page.hits.iter().any(|(target, _)| *target == Target::Slider(SliderId::ShadowBlur)));
+            assert!(page.hits.iter().any(|(target, _)| *target == Target::Slider(SliderId::ShadowY)));
+            assert!(page.hits.iter().any(|(target, _)| *target == Target::Slider(SliderId::ShadowOpacity)));
+            assert!(page.hits.iter().any(|(target, _)| *target == Target::Button(ButtonId::PickShadowColor)));
+        }
+
+        let (state, layout) = state_route(Section::Desktop, 1, 1.0, 900, WINDOW_LOGICAL_H);
+        let page = build_page(&state, &layout);
+        let cards: Vec<RECT> = page.widgets.iter().filter_map(|widget| {
+            matches!(widget.kind, WidgetKind::Card { .. }).then_some(widget.rect)
+        }).collect();
+        assert_eq!(cards.len(), 2);
+        assert!(cards[1].top >= cards[0].bottom, "narrow windows stack the control cards");
+        assert!(page.max_scroll > 0, "stacked controls remain reachable by scrolling");
     }
 
     #[test]

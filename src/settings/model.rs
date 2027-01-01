@@ -174,6 +174,7 @@ pub struct SettingsState {
     pub maximized: bool,
     pub preview_cache: Option<PreviewCache>,
     pub engine_drag: Option<EngineDrag>,
+    pub clock_preview_minute: i32,
 }
 
 impl SettingsState {
@@ -240,6 +241,7 @@ impl SettingsState {
             maximized: false,
             preview_cache: None,
             engine_drag: None,
+            clock_preview_minute: -1,
         }
     }
 

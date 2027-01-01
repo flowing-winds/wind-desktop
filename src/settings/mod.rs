@@ -8,6 +8,7 @@ use std::mem::{size_of, zeroed};
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use chrono::Local;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateFontW, CreateSolidBrush,
@@ -31,15 +32,16 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos,
-    GetSystemMetrics, GetWindowLongPtrW, IsIconic, IsWindowVisible, IsZoomed, LoadCursorW, PostMessageW,
+    GetSystemMetrics, GetWindowLongPtrW, IsIconic, IsWindowVisible, IsZoomed, KillTimer, LoadCursorW, PostMessageW,
     RegisterClassW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    SetTimer,
     CREATESTRUCTW, CS_DBLCLKS, GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT,
     HTLEFT, HTNOWHERE, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, MINMAXINFO,
     SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE,
     SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
     WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
     WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_SYSCHAR, WM_SYSKEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WM_SETFONT,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WM_SETFONT, WM_TIMER,
     WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCMOUSEMOVE, WM_SIZE, WNDCLASSW,
     WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_MAXIMIZEBOX,
     WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_THICKFRAME,
@@ -62,6 +64,7 @@ const EN_CHANGE: u16 = 0x0300;
 const EM_SETCUEBANNER: u32 = 0x1501;
 const EM_SETSEL: u32 = 0x00B1;
 const WM_MOUSELEAVE: u32 = 0x02A3;
+const CLOCK_PREVIEW_TIMER: usize = 1;
 
 type SubclassProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM, usize, usize) -> LRESULT;
 
@@ -279,6 +282,7 @@ pub fn open(app: *mut AppState, route: Route) {
         SetForegroundWindow(hwnd);
         SetFocus(hwnd);
         UpdateWindow(hwnd);
+        SetTimer(hwnd, CLOCK_PREVIEW_TIMER, 10_000, None);
         actions::sync_edits(app);
         crate::logging::info("settings", "settings opened");
     }
@@ -642,6 +646,20 @@ unsafe extern "system" fn settings_proc(
             }
             0
         }
+        WM_TIMER if wparam == CLOCK_PREVIEW_TIMER => {
+            if !app.is_null() {
+                if let Some(state) = (*app).settings_state.as_mut() {
+                    if state.section == layout::Section::Desktop && state.page == 1 {
+                        let minute = Local::now().format("%H%M").to_string().parse().unwrap_or(-1);
+                        if state.clock_preview_minute != minute {
+                            state.clock_preview_minute = minute;
+                            InvalidateRect(hwnd, null_mut(), 0);
+                        }
+                    }
+                }
+            }
+            0
+        }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             if message == WM_SYSKEYDOWN && wparam == VK_F4 as usize && !app.is_null()
                 && (*app).settings_state.as_ref().map_or(true, |state| state.capturing.is_none()) {
@@ -658,6 +676,7 @@ unsafe extern "system" fn settings_proc(
             0
         }
         WM_DESTROY => {
+            KillTimer(hwnd, CLOCK_PREVIEW_TIMER);
             if !app.is_null() {
                 (*app).settings_hwnd = null_mut();
                 (*app).settings_state = None;
@@ -770,6 +789,83 @@ mod tests {
             assert_eq!(frame_hit_test(&layout, 1, height / 2, true), HTCLIENT);
             assert_eq!(frame_hit_test(&layout, -1, 10, false), HTNOWHERE);
         }
+    }
+
+    #[test]
+    fn clock_preview_tracks_clock_color_and_visibility() {
+        let data = AppData {
+            settings: Settings::default(),
+            library: Library::default(),
+            paths: StoragePaths::discover().expect("storage locations"),
+        };
+        let _launcher = ui::LauncherUi::new(&data, 96);
+        let width = WINDOW_LOGICAL_W;
+        let height = WINDOW_LOGICAL_H;
+        let mut state = SettingsState::new(
+            null_mut(),
+            data.settings.clone(),
+            SearchSettings::default(),
+            false,
+            1.0,
+            width,
+            height,
+            &data.paths,
+            Route::new(layout::Section::Desktop, 1),
+        );
+        state.desktop.theme.clock.color = "#ff0000".into();
+        state.desktop.theme.clock.shadow = false;
+        state.desktop.theme.clock.set_size_px(32);
+        let page = layout::build_page(&state, &layout::compute(width, height, 1.0));
+        let preview = page.widgets.iter().find_map(|widget| {
+            matches!(widget.kind, layout::WidgetKind::ClockPreview).then_some(widget.rect)
+        }).expect("clock preview");
+        let buffer = ui::bitmap::Bitmap::new(width, height).expect("settings buffer");
+        let count_color = |red: bool, blue: bool| {
+            let mut count = 0usize;
+            for y in preview.top..preview.bottom {
+                for x in preview.left..preview.right {
+                    let color = unsafe {
+                        *buffer.bits.add((y as usize * width as usize + x as usize) * 4)
+                            .cast::<u32>() & 0x00FF_FFFF
+                    };
+                    let r = (color >> 16) & 0xFF;
+                    let g = (color >> 8) & 0xFF;
+                    let b = color & 0xFF;
+                    if (red && r > 150 && g < 110 && b < 110)
+                        || (blue && b > 150 && r < 110 && g < 110)
+                    {
+                        count += 1;
+                    }
+                }
+            }
+            count
+        };
+
+        assert!(unsafe { paint_buffer(&mut state, &buffer, false) });
+        let small_red_count = count_color(true, false);
+        assert!(small_red_count > 0, "visible clock uses the selected red color");
+
+        state.desktop.theme.clock.set_size_px(144);
+        assert!(unsafe { paint_buffer(&mut state, &buffer, false) });
+        assert!(count_color(true, false) > small_red_count, "larger size grows the preview clock");
+
+        state.desktop.theme.clock.color = "#0000ff".into();
+        assert!(unsafe { paint_buffer(&mut state, &buffer, false) });
+        assert_eq!(count_color(true, false), 0);
+        assert!(count_color(false, true) > 0, "preview updates to the selected blue color");
+
+        state.desktop.theme.clock.shadow = true;
+        state.desktop.theme.clock.shadow_color = "#ff0000".into();
+        state.desktop.theme.clock.shadow_blur = 0;
+        state.desktop.theme.clock.shadow_y = 6;
+        state.desktop.theme.clock.shadow_opacity = 100;
+        assert!(unsafe { paint_buffer(&mut state, &buffer, false) });
+        assert!(count_color(true, false) > 0, "preview reflects the configured text shadow");
+
+        state.desktop.theme.clock.show = false;
+        assert!(unsafe { paint_buffer(&mut state, &buffer, false) });
+        assert_eq!(count_color(true, false), 0);
+        assert_eq!(count_color(false, true), 0, "hidden clocks leave only the status pill");
     }
 
     #[test]
