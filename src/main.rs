@@ -1177,7 +1177,6 @@ unsafe fn open_search_window(state: *mut AppState) {
     (*state).search_controls = Some(controls);
     sync_search_control_position(state);
     invalidate_window(hwnd);
-    UpdateWindow(hwnd);
     if let Some(controls) = (*state).search_controls.as_ref() {
         controls.show();
         SetFocus(controls.edit);
@@ -1235,9 +1234,8 @@ unsafe fn open_item_dialog_window(
     sync_dialog_texts(state);
     sync_dialog_control_positions(state);
     (*state).ui.prepare_add_dialog_icon(&(*state).app_data);
-    // Paint the dialog surface before revealing the native EDIT controls.
+    // Request a dialog repaint before revealing the native EDIT controls.
     invalidate_window((*state).hwnd);
-    UpdateWindow((*state).hwnd);
     if let Some(controls) = (*state).dialog_controls.as_ref() {
         controls.show();
         SetFocus(controls.path);
@@ -1303,7 +1301,6 @@ unsafe fn open_category_dialog_window(state: *mut AppState, mode: ui::CategoryDi
     (*state).category_controls = controls;
     sync_dialog_control_positions(state);
     invalidate_window((*state).hwnd);
-    UpdateWindow((*state).hwnd);
     if let Some(controls) = (*state).category_controls.as_ref() {
         controls.show();
         SetFocus(controls.name);
