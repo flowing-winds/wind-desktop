@@ -44,7 +44,7 @@ pub const THEME_KEYS: [&str; 2] = ["light", "dark"];
 
 pub const WINDOW_LOGICAL_W: i32 = 1130;
 pub const WINDOW_LOGICAL_H: i32 = 820;
-pub const TITLEBAR_LOGICAL_H: i32 = 32;
+pub const TITLEBAR_LOGICAL_H: i32 = 40;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CaptionButton {
@@ -379,11 +379,12 @@ pub fn compute(client_w: i32, client_h: i32, scale: f32) -> Layout {
     let p = |value: i32| px(scale, value);
     let sidebar_w = p(244);
     let caption_h = p(TITLEBAR_LOGICAL_H);
-    let caption = RECT { left: 0, top: 0, right: client_w, bottom: caption_h };
+    let caption_right = client_w - p(30);
+    let caption = RECT { left: caption_right - p(46) * 3, top: p(6), right: caption_right, bottom: caption_h };
     let caption_buttons = std::array::from_fn(|index| RECT {
-        left: client_w - p(46) * (3 - index as i32),
-        top: 0,
-        right: client_w - p(46) * (2 - index as i32),
+        left: caption_right - p(46) * (3 - index as i32),
+        top: caption.top,
+        right: caption_right - p(46) * (2 - index as i32),
         bottom: caption_h,
     });
     let footer_h = p(64);
@@ -398,7 +399,7 @@ pub fn compute(client_w: i32, client_h: i32, scale: f32) -> Layout {
     let mut nav_sections = [zero_rect(); SECTION_COUNT];
     let mut nav = [zero_rect(); NAV_ITEM_COUNT];
     let mut nav_seps = [0i32; 1];
-    let mut y = caption_h + p(18);
+    let mut y = p(18);
     for (section_index, section) in Section::ALL.iter().enumerate() {
         nav_sections[section_index] =
             RECT { left: nav_left, top: y, right: nav_right, bottom: y + section_h };
@@ -429,28 +430,28 @@ pub fn compute(client_w: i32, client_h: i32, scale: f32) -> Layout {
     };
 
     // Workspace header
-    let content = RECT { left: sidebar_w, top: caption_h, right: client_w, bottom: footer_top };
+    let content = RECT { left: sidebar_w, top: 0, right: client_w, bottom: footer_top };
     let pad_x = p(30);
     let inner_left = sidebar_w + pad_x;
     let inner_right = client_w - pad_x;
     let breadcrumb = RECT {
         left: inner_left,
-        top: caption_h + p(16),
-        right: inner_right - p(128),
-        bottom: caption_h + p(16) + p(16),
+        top: p(16),
+        right: caption.left - p(12),
+        bottom: p(16) + p(16),
     };
     let title = RECT {
         left: inner_left,
         top: breadcrumb.bottom + p(2),
-        right: inner_right - p(128),
+        right: breadcrumb.right,
         bottom: breadcrumb.bottom + p(2) + p(32),
     };
-    let hint = RECT { left: inner_left, top: title.bottom, right: inner_right - p(128), bottom: title.bottom + p(20) };
+    let hint = RECT { left: inner_left, top: title.bottom, right: breadcrumb.right, bottom: title.bottom + p(20) };
     let reset_button = RECT {
         left: inner_right - p(104),
-        top: title.top + p(2),
+        top: caption.bottom + p(8),
         right: inner_right,
-        bottom: title.top + p(2) + p(34),
+        bottom: caption.bottom + p(8) + p(28),
     };
     let header_bottom = hint.bottom + p(14);
     let body = RECT {

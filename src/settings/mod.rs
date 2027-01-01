@@ -334,7 +334,9 @@ unsafe fn paint_buffer(state: &mut SettingsState, buffer: &ui::bitmap::Bitmap, c
         let layout = layout::compute(state.client_w, state.client_h, state.scale);
         let mut saved = 0;
         GdipSaveGraphics(graphics, &mut saved);
-        GdipSetClipRectI(graphics, 0, 0, layout.client_w, layout.caption.bottom, CombineModeIntersect);
+        GdipSetClipRectI(graphics, layout.caption.left, layout.caption.top,
+            layout.caption.right - layout.caption.left, layout.caption.bottom - layout.caption.top,
+            CombineModeIntersect);
         let saved_text = ui::push_text_clip(layout.caption);
         paint::paint_titlebar(graphics, state, &layout);
         ui::pop_text_clip(saved_text);
@@ -361,7 +363,10 @@ unsafe fn paint_window(hwnd: HWND, app: *mut AppState) {
                 state.buffer = ui::bitmap::Bitmap::new(width, height);
             }
             if let Some(buffer) = state.buffer.take() {
-                let caption_only = !resized && paint_struct.rcPaint.bottom <= panel::px(state.scale, layout::TITLEBAR_LOGICAL_H);
+                let caption = layout::compute(state.client_w, state.client_h, state.scale).caption;
+                let rect = paint_struct.rcPaint;
+                let caption_only = !resized && rect.left >= caption.left && rect.top >= caption.top
+                    && rect.right <= caption.right && rect.bottom <= caption.bottom;
                 if paint_buffer(state, &buffer, caption_only) {
                     let rect = paint_struct.rcPaint;
                     BitBlt(hdc, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
@@ -404,7 +409,9 @@ fn frame_hit_test(layout: &layout::Layout, x: i32, y: i32, maximized: bool) -> u
         };
         if edge != HTCLIENT { return edge; }
     }
-    if y < layout.caption.bottom && layout.caption_button_at(x, y).is_none() {
+    let above_navigation = y < layout.nav_sections[0].top;
+    if y < layout.caption.bottom && (x >= layout.sidebar_w || above_navigation)
+        && layout.caption_button_at(x, y).is_none() {
         HTCAPTION
     } else { HTCLIENT }
 }
@@ -544,8 +551,8 @@ unsafe extern "system" fn settings_proc(
                 let (x, y) = point_from_lparam(lparam);
                 if let Some(state) = (*app).settings_state.as_mut() {
                     let layout = layout::compute(state.client_w, state.client_h, state.scale);
-                    if y < layout.caption.bottom || state.caption_pressed.is_some() {
-                        let hover = layout.caption_button_at(x, y);
+                    let hover = layout.caption_button_at(x, y);
+                    if hover.is_some() || state.caption_pressed.is_some() {
                         let body_hover = state.hover.take().is_some();
                         if state.caption_hover != hover || body_hover {
                             state.caption_hover = hover;
@@ -737,7 +744,11 @@ mod tests {
             let height = panel::px(scale, WINDOW_LOGICAL_H);
             let layout = layout::compute(width, height, scale);
             assert_eq!(layout.caption.bottom, panel::px(scale, layout::TITLEBAR_LOGICAL_H));
-            assert!(layout.nav_sections.iter().all(|rect| rect.top >= layout.caption.bottom));
+            assert_eq!(layout.content.top, 0);
+            assert_eq!(layout.nav_sections[0].top, panel::px(scale, 18));
+            assert_eq!(layout.breadcrumb.top, panel::px(scale, 16));
+            assert!(layout.breadcrumb.right < layout.caption.left);
+            assert!(layout.reset_button.top > layout.caption.bottom);
             for (button, rect) in CaptionButton::ALL.iter().zip(layout.caption_buttons) {
                 let x = (rect.left + rect.right) / 2;
                 let y = (rect.top + rect.bottom) / 2;
@@ -746,6 +757,12 @@ mod tests {
                 assert_eq!(frame_hit_test(&layout, x, y, true), HTCLIENT);
             }
             assert_eq!(frame_hit_test(&layout, width / 2, layout.caption.bottom / 2, false), HTCAPTION);
+            let section = layout.nav_sections[0];
+            assert_eq!(frame_hit_test(&layout, (section.left + section.right) / 2,
+                (section.top + section.bottom) / 2, false), HTCLIENT);
+            let reset = layout.reset_button;
+            assert_eq!(frame_hit_test(&layout, (reset.left + reset.right) / 2,
+                (reset.top + reset.bottom) / 2, false), HTCLIENT);
             assert_eq!(frame_hit_test(&layout, 1, 1, false), HTTOPLEFT);
             assert_eq!(frame_hit_test(&layout, width - 1, height - 1, false), HTBOTTOMRIGHT);
             assert_eq!(frame_hit_test(&layout, 1, height / 2, false), HTLEFT);
@@ -795,6 +812,10 @@ mod tests {
                 };
                 assert_eq!(pixel(layout.sidebar_w / 2, height - panel::px(scale, 100)),
                     if dark { 0x0027_2729 } else { 0x00EB_ECEE });
+                assert_eq!(pixel(layout.sidebar_w / 2, panel::px(scale, 8)),
+                    if dark { 0x0027_2729 } else { 0x00EB_ECEE }, "sidebar reaches the window top");
+                assert_eq!(pixel(layout.sidebar_w + panel::px(scale, 8), panel::px(scale, 8)),
+                    if dark { 0x001C_1C1E } else { 0x00F9_F9FA }, "header uses the workspace background");
                 assert_eq!(pixel(theme_rect.left + panel::px(scale, 40), theme_rect.top + panel::px(scale, 15)),
                     0x0040_7090, "wallpaper reaches the top of the theme preview");
                 assert_eq!(pixel(wallpaper_rect.left + panel::px(scale, 30), wallpaper_rect.bottom - panel::px(scale, 16)),
@@ -830,15 +851,31 @@ mod tests {
                             "heading pixels match native text at {x},{y}");
                     }
                 }
-                let body_start = layout.caption.bottom as usize * width as usize * 4;
-                let body_len = (height - layout.caption.bottom) as usize * width as usize * 4;
-                let body_before = unsafe { std::slice::from_raw_parts(buffer.bits.add(body_start), body_len) }.to_vec();
+                let byte_len = width as usize * height as usize * 4;
+                let before = unsafe { std::slice::from_raw_parts(buffer.bits, byte_len) }.to_vec();
                 state.caption_hover = Some(CaptionButton::Close);
                 state.maximized = true;
                 assert!(unsafe { paint_buffer(&mut state, &buffer, true) });
                 let close = layout.caption_buttons[2];
-                assert_eq!(pixel(close.left + panel::px(scale, 8), close.bottom / 2), 0x00E8_1123);
-                assert_eq!(unsafe { std::slice::from_raw_parts(buffer.bits.add(body_start), body_len) }, body_before);
+                assert_eq!(pixel(close.left + panel::px(scale, 8), (close.top + close.bottom) / 2), 0x00E8_1123);
+                let after = unsafe { std::slice::from_raw_parts(buffer.bits, byte_len) };
+                let stride = width as usize * 4;
+                for y in 0..height {
+                    let start = y as usize * stride;
+                    if y >= layout.caption.top && y < layout.caption.bottom {
+                        let left_end = start + layout.caption.left as usize * 4;
+                        let right_start = start + layout.caption.right as usize * 4;
+                        assert_eq!(&after[start..left_end], &before[start..left_end], "navigation and breadcrumb stay cached");
+                        assert_eq!(&after[right_start..start + stride], &before[right_start..start + stride]);
+                    } else {
+                        assert_eq!(&after[start..start + stride], &before[start..start + stride], "page stays cached outside caption buttons");
+                    }
+                }
+                state.caption_hover = None;
+                state.maximized = false;
+                assert!(unsafe { paint_buffer(&mut state, &buffer, true) });
+                assert_eq!(unsafe { std::slice::from_raw_parts(buffer.bits, byte_len) }, before,
+                    "clearing caption hover restores the original pixels");
             }
         }
     }

@@ -1804,8 +1804,8 @@ fn paint_background_preview(
 
 fn paint_sidebar(graphics: *mut GpGraphics, state: &mut SettingsState, palette: &SettingsPalette, face: &[u16], layout: &Layout) {
     let scale = layout.scale;
-    ui::fill_rect(graphics, 0, layout.caption.bottom, layout.sidebar_w, layout.client_h, palette.sidebar);
-    ui::draw_line(graphics, layout.sidebar_w - 1, layout.caption.bottom,
+    ui::fill_rect(graphics, 0, 0, layout.sidebar_w, layout.client_h, palette.sidebar);
+    ui::draw_line(graphics, layout.sidebar_w - 1, 0,
         layout.sidebar_w - 1, layout.client_h, palette.line, 1.0);
 
     for sep in layout.nav_seps {
@@ -1902,12 +1902,10 @@ fn paint_sidebar(graphics: *mut GpGraphics, state: &mut SettingsState, palette: 
 
 pub fn paint_titlebar(graphics: *mut GpGraphics, state: &SettingsState, layout: &Layout) {
     let palette = SettingsPalette::new(state.dark);
-    let background = if state.dark { 0xFF24_2426 } else { 0xFFF3_F3F3 };
+    let background = palette.paper;
     let scale = layout.scale;
-    ui::fill_rect(graphics, 0, 0, layout.client_w, layout.caption.bottom, background);
-    text(graphics, &face_ui(), px(scale, 12), false, "设置",
-        RECT { left: px(scale, 16), right: layout.caption_buttons[0].left - px(scale, 12), ..layout.caption },
-        palette.secondary, StringAlignmentNear, StringAlignmentCenter, true);
+    ui::fill_rect(graphics, layout.caption.left, layout.caption.top,
+        layout.caption.right, layout.caption.bottom, background);
     for (button, rect) in layout::CaptionButton::ALL.iter().zip(layout.caption_buttons) {
         let hovered = state.caption_hover == Some(*button);
         let pressed = hovered && state.caption_pressed == Some(*button);
@@ -1922,9 +1920,9 @@ pub fn paint_titlebar(graphics: *mut GpGraphics, state: &SettingsState, layout: 
             }
         } else { background };
         if hovered {
-            ui::fill_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, fill);
+            ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, px(scale, 6), fill);
         }
-        let ink = if hovered && *button == layout::CaptionButton::Close { palette.on_accent } else { palette.ink };
+        let ink = if hovered && *button == layout::CaptionButton::Close { palette.on_accent } else { palette.secondary };
         let cx = (rect.left + rect.right) / 2;
         let cy = (rect.top + rect.bottom) / 2;
         let half = px(scale, 4);
@@ -1946,8 +1944,6 @@ pub fn paint_titlebar(graphics: *mut GpGraphics, state: &SettingsState, layout: 
             }
         }
     }
-    ui::draw_line(graphics, 0, layout.caption.bottom - 1, layout.client_w,
-        layout.caption.bottom - 1, palette.line, 1.0);
 }
 
 fn paint_header(graphics: *mut GpGraphics, state: &SettingsState, palette: &SettingsPalette, face: &[u16], layout: &Layout) {
