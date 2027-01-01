@@ -30,10 +30,10 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW,
-    CreateSolidBrush, DeleteDC, DeleteObject, EndPaint, GetMonitorInfoW, InvalidateRect,
-    MonitorFromPoint, MonitorFromWindow, ScreenToClient, SelectObject, SetBkColor, SetBkMode,
-    SetTextColor, UpdateWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-    PAINTSTRUCT, SRCCOPY,
+    CreatePen, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect,
+    GetMonitorInfoW, InvalidateRect, LineTo, MonitorFromPoint, MonitorFromWindow, MoveToEx,
+    Rectangle, RoundRect, ScreenToClient, SelectObject, SetBkColor, SetBkMode, SetTextColor,
+    UpdateWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, PS_SOLID, SRCCOPY,
 };
 use windows_sys::Win32::System::Com::{
     CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
@@ -63,15 +63,16 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, BringWindowToTop, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
-    DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect, GetCursorPos,
+    DestroyWindow, DispatchMessageW, DRAWITEMSTRUCT, FindWindowW, GetClientRect, GetCursorPos,
     GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, KillTimer,
     GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
-    IsIconic, IsWindowVisible,
+    IsIconic, IsWindowVisible, MEASUREITEMSTRUCT,
     LoadCursorW, MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW,
     RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos,
     SetWindowTextW, SendMessageW, ShowWindow, TrackPopupMenu, TranslateMessage,
     CS_DBLCLKS,
     CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HTCLIENT, ICON_BIG, ICON_SMALL, IDC_ARROW,
+    MF_OWNERDRAW, ODS_SELECTED, ODT_MENU,
     MB_ICONERROR,
     MB_OK, MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE,
     SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
@@ -79,8 +80,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     TPM_RIGHTBUTTON, TPM_RETURNCMD,
     HWND_TOP,
     WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY,
+    WM_DRAWITEM,
     WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_DISPLAYCHANGE, WM_GETMINMAXINFO, WM_HOTKEY,
     WM_KEYDOWN,
+    WM_MEASUREITEM,
     WM_NCCALCSIZE, WM_NCHITTEST, WM_SYSKEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SETFONT, WM_SETICON,
     WM_SIZE, WM_TIMER,
@@ -181,6 +184,7 @@ const ID_MENU_ADD_FOLDER: usize = 2002;
 const ID_MENU_ADD_URL: usize = 2003;
 const ID_MENU_SEARCH: usize = 2004;
 const ID_MENU_OVERVIEW: usize = 2005;
+const ID_MENU_SEPARATOR: usize = 2006;
 const ID_ITEM_OPEN: usize = 2101;
 const ID_ITEM_REVEAL: usize = 2102;
 const ID_ITEM_EDIT: usize = 2103;
@@ -1385,6 +1389,189 @@ unsafe fn show_category_menu(state: *mut AppState, category_id: &str) {
     }
 }
 
+fn is_launcher_menu_item(id: usize) -> bool {
+    matches!(
+        id,
+        ID_MENU_ADD_FILE
+            | ID_MENU_ADD_FOLDER
+            | ID_MENU_ADD_URL
+            | ID_MENU_OVERVIEW
+            | ID_MENU_SEARCH
+            | ID_SETTINGS
+            | ID_MENU_SEPARATOR
+    )
+}
+
+fn menu_rgb(red: u8, green: u8, blue: u8) -> u32 {
+    red as u32 | ((green as u32) << 8) | ((blue as u32) << 16)
+}
+
+unsafe fn draw_launcher_menu_icon(
+    hdc: *mut c_void,
+    id: usize,
+    center_x: i32,
+    center_y: i32,
+    color: u32,
+    background: u32,
+    dpi: u32,
+) {
+    let pen = CreatePen(PS_SOLID, scale_px(2, dpi).max(1), color);
+    let brush = CreateSolidBrush(background);
+    if pen.is_null() || brush.is_null() {
+        if !pen.is_null() { DeleteObject(pen); }
+        if !brush.is_null() { DeleteObject(brush); }
+        return;
+    }
+    let old_pen = SelectObject(hdc, pen);
+    let old_brush = SelectObject(hdc, brush);
+    let s = |value| scale_px(value, dpi);
+    let line = |x1, y1, x2, y2| unsafe {
+        MoveToEx(hdc, center_x + s(x1), center_y + s(y1), null_mut());
+        LineTo(hdc, center_x + s(x2), center_y + s(y2));
+    };
+    match id {
+        ID_MENU_ADD_FILE => {
+            Rectangle(hdc, center_x - s(9), center_y - s(12), center_x + s(5), center_y + s(12));
+            line(1, 5, 11, 5);
+            line(6, 0, 6, 10);
+        }
+        ID_MENU_ADD_FOLDER => {
+            line(-12, -7, -3, -7);
+            line(-3, -7, 0, -3);
+            line(0, -3, 12, -3);
+            line(12, -3, 12, 9);
+            line(12, 9, -12, 9);
+            line(-12, 9, -12, -7);
+            line(4, 3, 10, 3);
+            line(7, 0, 7, 6);
+        }
+        ID_MENU_ADD_URL => {
+            RoundRect(hdc, center_x - s(14), center_y - s(6), center_x + s(2), center_y + s(6), s(7), s(7));
+            RoundRect(hdc, center_x - s(2), center_y - s(6), center_x + s(14), center_y + s(6), s(7), s(7));
+            line(-5, 0, 5, 0);
+            line(7, 9, 13, 9);
+            line(10, 6, 10, 12);
+        }
+        ID_MENU_OVERVIEW => {
+            let size = s(6).max(1);
+            let gap = s(4);
+            for (dx, dy) in [(-size - gap / 2, -size - gap / 2), (gap / 2, -size - gap / 2),
+                (-size - gap / 2, gap / 2), (gap / 2, gap / 2)] {
+                Rectangle(hdc, center_x + dx, center_y + dy,
+                    center_x + dx + size, center_y + dy + size);
+            }
+        }
+        ID_MENU_SEARCH => {
+            Ellipse(hdc, center_x - s(10), center_y - s(10), center_x + s(6), center_y + s(6));
+            line(4, 4, 12, 12);
+        }
+        ID_SETTINGS => {
+            for (dx, dy) in [(0, -12), (8, -8), (12, 0), (8, 8),
+                (0, 12), (-8, 8), (-12, 0), (-8, -8)] {
+                let scale = if dx == 0 || dy == 0 { 1.0 } else { 0.72 };
+                let inner_x = (dx as f32 * scale).round() as i32;
+                let inner_y = (dy as f32 * scale).round() as i32;
+                line(inner_x, inner_y, dx, dy);
+            }
+            Ellipse(hdc, center_x - s(8), center_y - s(8), center_x + s(8), center_y + s(8));
+            Ellipse(hdc, center_x - s(3), center_y - s(3), center_x + s(3), center_y + s(3));
+        }
+        _ => {}
+    }
+    SelectObject(hdc, old_brush);
+    SelectObject(hdc, old_pen);
+    DeleteObject(brush);
+    DeleteObject(pen);
+}
+
+unsafe fn draw_launcher_menu_item(item: &DRAWITEMSTRUCT, dpi: u32) {
+    let id = item.itemID as usize;
+    let rect = item.rcItem;
+    let hdc = item.hDC;
+    let surface = menu_rgb(250, 250, 252);
+    let selected = item.itemState & ODS_SELECTED != 0;
+    let blue = menu_rgb(0, 124, 246);
+    let row_color = if selected { blue } else { surface };
+    let background = CreateSolidBrush(surface);
+    if !background.is_null() {
+        FillRect(hdc, &rect, background);
+        DeleteObject(background);
+    }
+    if id == ID_MENU_SEPARATOR {
+        let pen = CreatePen(PS_SOLID, scale_px(1, dpi).max(1), menu_rgb(226, 228, 232));
+        if !pen.is_null() {
+            let old_pen = SelectObject(hdc, pen);
+            let y = rect.top + (rect.bottom - rect.top) / 2;
+            MoveToEx(hdc, rect.left + scale_px(18, dpi), y, null_mut());
+            LineTo(hdc, rect.right - scale_px(18, dpi), y);
+            SelectObject(hdc, old_pen);
+            DeleteObject(pen);
+        }
+        return;
+    }
+    if selected {
+        let selection = CreateSolidBrush(blue);
+        let outline = CreatePen(PS_SOLID, 1, blue);
+        if !selection.is_null() && !outline.is_null() {
+            let old_brush = SelectObject(hdc, selection);
+            let old_pen = SelectObject(hdc, outline);
+            let inset_x = scale_px(7, dpi);
+            let inset_y = scale_px(2, dpi);
+            RoundRect(hdc, rect.left + inset_x, rect.top + inset_y,
+                rect.right - inset_x, rect.bottom - inset_y,
+                scale_px(13, dpi), scale_px(13, dpi));
+            SelectObject(hdc, old_pen);
+            SelectObject(hdc, old_brush);
+        }
+        if !outline.is_null() { DeleteObject(outline); }
+        if !selection.is_null() { DeleteObject(selection); }
+    }
+    let text_color = if selected { menu_rgb(255, 255, 255) } else { menu_rgb(39, 41, 45) };
+    let icon_color = if selected { menu_rgb(255, 255, 255) } else { menu_rgb(107, 111, 118) };
+    let icon_x = rect.left + scale_px(29, dpi);
+    let icon_y = rect.top + (rect.bottom - rect.top) / 2;
+    draw_launcher_menu_icon(hdc, id, icon_x, icon_y, icon_color, row_color, dpi);
+
+    let label = match id {
+        ID_MENU_ADD_FILE => "添加文件",
+        ID_MENU_ADD_FOLDER => "添加文件夹",
+        ID_MENU_ADD_URL => "添加网址",
+        ID_MENU_OVERVIEW => "屏幕总览",
+        ID_MENU_SEARCH => "搜索",
+        ID_SETTINGS => "设置",
+        _ => return,
+    };
+    let font_face = wide("Microsoft YaHei UI");
+    let font = CreateFontW(-scale_px(17, dpi), 0, 0, 0, 500, 0, 0, 0, 1, 0, 0, 5, 0, font_face.as_ptr());
+    let old_font = if !font.is_null() { SelectObject(hdc, font) } else { null_mut() };
+    let old_background_mode = SetBkMode(hdc, 1);
+    let old_text_color = SetTextColor(hdc, text_color);
+    let label_wide = wide(label);
+    let mut label_rect = RECT {
+        left: rect.left + scale_px(56, dpi),
+        top: rect.top,
+        right: rect.right - scale_px(58, dpi),
+        bottom: rect.bottom,
+    };
+    DrawTextW(hdc, label_wide.as_ptr(), -1, &mut label_rect, 0x0000_0020 | 0x0000_0004 | 0x0000_0800);
+    if id == ID_MENU_SEARCH {
+        let shortcut = wide("Ctrl+F");
+        let mut shortcut_rect = RECT {
+            left: rect.right - scale_px(92, dpi),
+            top: rect.top,
+            right: rect.right - scale_px(20, dpi),
+            bottom: rect.bottom,
+        };
+        DrawTextW(hdc, shortcut.as_ptr(), -1, &mut shortcut_rect, 0x0000_0020 | 0x0000_0002 | 0x0000_0800);
+    }
+    if !font.is_null() {
+        SelectObject(hdc, old_font);
+        DeleteObject(font);
+    }
+    SetTextColor(hdc, old_text_color);
+    SetBkMode(hdc, old_background_mode);
+}
+
 unsafe fn show_launcher_menu(state: *mut AppState) {
     if state.is_null() || (*state).ui.modal_active() {
         return;
@@ -1398,16 +1585,10 @@ unsafe fn show_launcher_menu(state: *mut AppState) {
     if menu.is_null() {
         return;
     }
-    let add_file = wide("添加文件");
-    let add_folder = wide("添加文件夹");
-    let add_url = wide("添加网址");
-    AppendMenuW(menu, MF_STRING, ID_MENU_ADD_FILE, add_file.as_ptr());
-    AppendMenuW(menu, MF_STRING, ID_MENU_ADD_FOLDER, add_folder.as_ptr());
-    AppendMenuW(menu, MF_STRING, ID_MENU_ADD_URL, add_url.as_ptr());
-    AppendMenuW(menu, MF_SEPARATOR, 0, null());
-    AppendMenuW(menu, MF_STRING, ID_MENU_OVERVIEW, wide("屏幕总览").as_ptr());
-    AppendMenuW(menu, MF_STRING, ID_MENU_SEARCH, wide("搜索\tCtrl+F").as_ptr());
-    AppendMenuW(menu, MF_STRING, ID_SETTINGS, wide("设置").as_ptr());
+    for id in [ID_MENU_ADD_FILE, ID_MENU_ADD_FOLDER, ID_MENU_ADD_URL,
+        ID_MENU_SEPARATOR, ID_MENU_OVERVIEW, ID_MENU_SEARCH, ID_SETTINGS] {
+        AppendMenuW(menu, MF_OWNERDRAW, id, null());
+    }
     SetForegroundWindow(hwnd);
     let command = TrackPopupMenu(
         menu,
@@ -2182,6 +2363,33 @@ unsafe extern "system" fn window_proc(
                 }
             }
             DefWindowProcW(hwnd, message, wparam, lparam)
+        }
+        WM_MEASUREITEM => {
+            let measure = lparam as *mut MEASUREITEMSTRUCT;
+            if !measure.is_null() && (*measure).CtlType == ODT_MENU
+                && is_launcher_menu_item((*measure).itemID as usize) {
+                let dpi = GetDpiForWindow(hwnd).max(96);
+                (*measure).itemWidth = scale_px(330, dpi) as u32;
+                let height = match (*measure).itemID as usize {
+                    ID_MENU_SEPARATOR => 16,
+                    ID_MENU_SEARCH => 48,
+                    _ => 44,
+                };
+                (*measure).itemHeight = scale_px(height, dpi) as u32;
+                1
+            } else {
+                DefWindowProcW(hwnd, message, wparam, lparam)
+            }
+        }
+        WM_DRAWITEM => {
+            let item = lparam as *const DRAWITEMSTRUCT;
+            if !item.is_null() && (*item).CtlType == ODT_MENU
+                && is_launcher_menu_item((*item).itemID as usize) {
+                draw_launcher_menu_item(&*item, GetDpiForWindow(hwnd).max(96));
+                1
+            } else {
+                DefWindowProcW(hwnd, message, wparam, lparam)
+            }
         }
         WM_COMMAND => {
             if !state.is_null() {
