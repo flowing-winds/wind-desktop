@@ -167,11 +167,13 @@ pub struct SettingsState {
     /// freed when both Arc owners go away instead of leaking in the queue.
     pub fetch_queue: Arc<Mutex<VecDeque<FetchResult>>>,
     pub icons: EngineIcons,
-    /// Reused double-buffer bitmap. Recreating a full-size bitmap on every
-    /// WM_PAINT was a major cost of hover/scroll repaints.
-    pub buffer_bitmap: *mut c_void,
-    pub buffer_w: i32,
-    pub buffer_h: i32,
+    /// Reused alpha-capable double buffer, released by Bitmap's Drop.
+    pub buffer: Option<crate::ui::bitmap::Bitmap>,
+    /// Last dark-mode value applied to the native acrylic backdrop.
+    /// None selects the cached wallpaper glass fallback.
+    pub backdrop_dark: Option<bool>,
+    pub sidebar_blur: Option<Thumb>,
+    pub sidebar_blur_key: String,
     pub preview_cache: Option<PreviewCache>,
     pub engine_drag: Option<EngineDrag>,
 }
@@ -234,9 +236,10 @@ impl SettingsState {
             fetch_busy: None,
             fetch_queue: Arc::new(Mutex::new(VecDeque::new())),
             icons: EngineIcons::default(),
-            buffer_bitmap: null_mut(),
-            buffer_w: 0,
-            buffer_h: 0,
+            buffer: None,
+            backdrop_dark: None,
+            sidebar_blur: None,
+            sidebar_blur_key: String::new(),
             preview_cache: None,
             engine_drag: None,
         }
@@ -283,10 +286,6 @@ impl Drop for SettingsState {
             if !self.edit_font.is_null() {
                 windows_sys::Win32::Graphics::Gdi::DeleteObject(self.edit_font);
                 self.edit_font = null_mut();
-            }
-            if !self.buffer_bitmap.is_null() {
-                windows_sys::Win32::Graphics::Gdi::DeleteObject(self.buffer_bitmap);
-                self.buffer_bitmap = null_mut();
             }
         }
     }

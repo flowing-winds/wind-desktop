@@ -9,20 +9,26 @@ use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Dwm::{
+    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW,
+    DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+};
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreateSolidBrush,
-    DeleteDC, DeleteObject, EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromPoint,
+    BeginPaint, BitBlt, CreateFontW, CreateSolidBrush,
+    DeleteObject, EndPaint, GdiFlush, GetMonitorInfoW, InvalidateRect, MonitorFromPoint,
     SelectObject, SetBkColor, SetBkMode, SetTextColor, UpdateWindow, MONITORINFO,
     MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, SRCCOPY,
 };
 use windows_sys::Win32::Graphics::GdiPlus::{
-    GdipCreateFromHDC, GdipDeleteGraphics, GdipSetCompositingQuality, GdipSetInterpolationMode,
+    GdipCreateBitmapFromScan0, GdipDeleteGraphics, GdipDisposeImage, GdipGetImageGraphicsContext,
+    GdipGraphicsClear, GdipSetCompositingQuality, GdipSetInterpolationMode,
     GdipSetPixelOffsetMode, GdipSetSmoothingMode, GdipSetTextRenderingHint, GpGraphics,
     CompositingQualityHighQuality, InterpolationModeHighQualityBicubic, PixelOffsetModeNone,
-    SmoothingModeAntiAlias, TextRenderingHintClearTypeGridFit,
+    SmoothingModeAntiAlias, TextRenderingHintClearTypeGridFit, GpImage,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::UI::Controls::MARGINS;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_A, VK_CONTROL, VK_ESCAPE, VK_RETURN};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos,
@@ -30,7 +36,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     RegisterClassW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
     CREATESTRUCTW, GWLP_USERDATA, IDC_ARROW, MINMAXINFO, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE,
     SWP_NOZORDER, SW_RESTORE, SW_SHOWNORMAL, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
-    WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_SYSCHAR, WM_SYSKEYDOWN,
+    WM_DESTROY, WM_DWMCOMPOSITIONCHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_SYSCHAR, WM_SYSKEYDOWN,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WM_SETFONT,
     WM_SIZE, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_MAXIMIZEBOX,
     WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP,
@@ -258,6 +264,9 @@ pub fn open(app: *mut AppState, route: Route) {
         };
         (*app).settings_state = Some(Box::new(state));
         (*app).settings_hwnd = hwnd;
+        if let Some(state) = (*app).settings_state.as_mut() {
+            state.backdrop_dark = enable_sidebar_backdrop(hwnd, state.dark).then_some(state.dark);
+        }
         let paths = (*app).app_data.paths.clone();
         let created = {
             let Some(state) = (*app).settings_state.as_mut() else {
@@ -314,6 +323,60 @@ pub fn navigate(app: *mut AppState, route: Route) {
     }
 }
 
+unsafe fn enable_sidebar_backdrop(hwnd: HWND, dark: bool) -> bool {
+    let dark_mode = i32::from(dark);
+    DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+        &dark_mode as *const i32 as *const c_void, size_of::<i32>() as u32);
+    let material = DWMSBT_TRANSIENTWINDOW;
+    let margins = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
+    let enabled = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE as u32,
+        &material as *const i32 as *const c_void, size_of::<i32>() as u32) >= 0
+        && DwmExtendFrameIntoClientArea(hwnd, &margins) >= 0;
+    if !enabled {
+        let material = DWMSBT_NONE;
+        DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE as u32,
+            &material as *const i32 as *const c_void, size_of::<i32>() as u32);
+        DwmExtendFrameIntoClientArea(hwnd, &MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 0 });
+    }
+    enabled
+}
+
+unsafe fn paint_buffer(state: &mut SettingsState, buffer: &ui::bitmap::Bitmap) -> bool {
+    let width = buffer.width;
+    let height = buffer.height;
+    let mut bitmap = null_mut();
+    if GdipCreateBitmapFromScan0(width, height, width * 4, 0x000E_200B,
+        buffer.bits, &mut bitmap) != 0 || bitmap.is_null() {
+        return false;
+    }
+    let mut graphics: *mut GpGraphics = null_mut();
+    let drawn = GdipGetImageGraphicsContext(bitmap as *mut GpImage, &mut graphics) == 0 && !graphics.is_null();
+    if drawn {
+        GdipGraphicsClear(graphics, 0);
+        GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
+        GdipSetTextRenderingHint(graphics, TextRenderingHintClearTypeGridFit);
+        GdipSetPixelOffsetMode(graphics, PixelOffsetModeNone);
+        GdipSetCompositingQuality(graphics, CompositingQualityHighQuality);
+        GdipSetInterpolationMode(graphics, InterpolationModeHighQualityBicubic);
+        paint::paint_settings(graphics, state);
+        GdipDeleteGraphics(graphics);
+    }
+    GdipDisposeImage(bitmap as *mut GpImage);
+    GdiFlush();
+    // GDI text can clear destination alpha. Keep the workspace opaque,
+    // including its native EDIT controls and footer.
+    let opaque_left = (if state.backdrop_dark.is_some() {
+        layout::compute(width, height, state.scale).sidebar_w
+    } else { 0 }).clamp(0, width) as usize;
+    let pixels = std::slice::from_raw_parts_mut(buffer.bits, width as usize * height as usize * 4);
+    for row in pixels.chunks_exact_mut(width as usize * 4) {
+        for pixel in row[opaque_left * 4..].chunks_exact_mut(4) {
+            pixel[3] = 255;
+        }
+    }
+    drawn
+}
+
 unsafe fn paint_window(hwnd: HWND, app: *mut AppState) {
     let mut paint_struct: PAINTSTRUCT = zeroed();
     let hdc = BeginPaint(hwnd, &mut paint_struct);
@@ -323,41 +386,23 @@ unsafe fn paint_window(hwnd: HWND, app: *mut AppState) {
     let height = (client.bottom - client.top).max(1);
     if !app.is_null() {
         if let Some(state) = (*app).settings_state.as_mut() {
-            // The DC is cheap to create; the full-size bitmap is not. Keep one
-            // bitmap across paints and only recreate it when the client size
-            // actually changes (WM_SIZE / DPI change).
-            if state.buffer_bitmap.is_null()
-                || state.buffer_w != width
-                || state.buffer_h != height
-            {
-                if !state.buffer_bitmap.is_null() {
-                    DeleteObject(state.buffer_bitmap);
-                    state.buffer_bitmap = null_mut();
+            if let Some(previous_dark) = state.backdrop_dark {
+                if previous_dark != state.dark {
+                    state.backdrop_dark = enable_sidebar_backdrop(hwnd, state.dark).then_some(state.dark);
                 }
-                state.buffer_bitmap = CreateCompatibleBitmap(hdc, width, height);
-                state.buffer_w = width;
-                state.buffer_h = height;
             }
-            let memory_dc = CreateCompatibleDC(hdc);
-            if !memory_dc.is_null() && !state.buffer_bitmap.is_null() {
-                // Select our bitmap in, then restore the DC's default bitmap
-                // before deleting the DC so the cached one stays deselected.
-                let previous = SelectObject(memory_dc, state.buffer_bitmap);
-                let mut graphics: *mut GpGraphics = null_mut();
-                if GdipCreateFromHDC(memory_dc, &mut graphics) == 0 && !graphics.is_null() {
-                    GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
-                    GdipSetTextRenderingHint(graphics, TextRenderingHintClearTypeGridFit);
-                    GdipSetPixelOffsetMode(graphics, PixelOffsetModeNone);
-                    GdipSetCompositingQuality(graphics, CompositingQualityHighQuality);
-                    GdipSetInterpolationMode(graphics, InterpolationModeHighQualityBicubic);
-                    paint::paint_settings(graphics, state);
-                    GdipDeleteGraphics(graphics);
+            // Reuse the existing native BGRA surface so DWM receives sidebar
+            // alpha, while retaining the settings window's double buffering.
+            if state.buffer.as_ref().map_or(true, |buffer| buffer.width != width || buffer.height != height) {
+                state.buffer = ui::bitmap::Bitmap::new(width, height);
+            }
+            if let Some(buffer) = state.buffer.take() {
+                if paint_buffer(state, &buffer) {
+                    BitBlt(hdc, 0, 0, width, height, buffer.hdc, 0, 0, SRCCOPY);
+                } else {
+                    crate::logging::error("settings", "无法绘制设置窗口缓冲区");
                 }
-                BitBlt(hdc, 0, 0, width, height, memory_dc, 0, 0, SRCCOPY);
-                SelectObject(memory_dc, previous);
-            }
-            if !memory_dc.is_null() {
-                DeleteDC(memory_dc);
+                state.buffer = Some(buffer);
             }
         }
     }
@@ -429,6 +474,15 @@ unsafe extern "system" fn settings_proc(
         }
         WM_PAINT => {
             paint_window(hwnd, app);
+            0
+        }
+        WM_DWMCOMPOSITIONCHANGED => {
+            if !app.is_null() {
+                if let Some(state) = (*app).settings_state.as_mut() {
+                    state.backdrop_dark = enable_sidebar_backdrop(hwnd, state.dark).then_some(state.dark);
+                }
+                InvalidateRect(hwnd, null_mut(), 0);
+            }
             0
         }
         WM_ERASEBKGND => 1,
@@ -537,4 +591,76 @@ unsafe extern "system" fn settings_edit_proc(
         return 0;
     }
     DefSubclassProc(hwnd, message, wparam, lparam)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{Library, Settings};
+    use crate::search::model::SearchSettings;
+    use crate::settings::model::Thumb;
+    use crate::storage::{AppData, StoragePaths};
+
+    #[test]
+    fn appearance_buffer_preserves_glass_alpha_and_clean_wallpaper_previews() {
+        let data = AppData {
+            settings: Settings::default(),
+            library: Library::default(),
+            paths: StoragePaths::discover().expect("storage locations"),
+        };
+        let _launcher = ui::LauncherUi::new(&data, 96);
+        for scale in [1.0, 1.5] {
+            let width = panel::px(scale, WINDOW_LOGICAL_W - 16);
+            let height = panel::px(scale, WINDOW_LOGICAL_H - 39);
+            let layout = layout::compute(width, height, scale);
+            for dark in [false, true] {
+                let mut state = SettingsState::new(null_mut(), data.settings.clone(), SearchSettings::default(),
+                    dark, scale, width, height, &data.paths, Route::new(layout::Section::Desktop, 0));
+                let reference = "backgrounds/preview-regression.png";
+                state.desktop.theme.background_image = Some(reference.into());
+                state.desktop.theme.mode = if dark { "dark" } else { "light" }.into();
+                let mut sample = null_mut();
+                let mut graphics = null_mut();
+                unsafe {
+                    assert_eq!(GdipCreateBitmapFromScan0(64, 36, 0, 0x000E_200B, null_mut(), &mut sample), 0);
+                    assert_eq!(GdipGetImageGraphicsContext(sample as *mut GpImage, &mut graphics), 0);
+                    assert_eq!(GdipGraphicsClear(graphics, 0xFF40_7090), 0);
+                    GdipDeleteGraphics(graphics);
+                }
+                state.thumbs.insert(reference.into(), Thumb::new(sample as *mut GpImage, 64, 36));
+                let page = layout::build_page(&state, &layout);
+                let theme_rect = page.widgets.iter().find_map(|widget| {
+                    matches!(widget.kind, layout::WidgetKind::ThemeCard { index: 0, .. }).then_some(widget.rect)
+                }).expect("light preview");
+                let wallpaper_rect = page.widgets.iter().find_map(|widget| {
+                    matches!(widget.kind, layout::WidgetKind::BackgroundPreview { .. }).then_some(widget.rect)
+                }).expect("wallpaper preview");
+                let buffer = ui::bitmap::Bitmap::new(width, height).expect("settings buffer");
+                for native in [false, true] {
+                    state.backdrop_dark = native.then_some(dark);
+                    assert!(unsafe { paint_buffer(&mut state, &buffer) });
+                    let pixel = |x: i32, y: i32| unsafe {
+                        *buffer.bits.add((y as usize * width as usize + x as usize) * 4).cast::<u32>()
+                    };
+                    let sidebar_pixel = pixel(layout.sidebar_w / 2, height - panel::px(scale, 100));
+                    if native {
+                        assert!((1..255).contains(&(sidebar_pixel >> 24)), "glass alpha {sidebar_pixel:08x}");
+                    } else {
+                        assert_eq!(sidebar_pixel >> 24, 255);
+                    }
+                    let pixels = unsafe { std::slice::from_raw_parts(buffer.bits, width as usize * height as usize * 4) };
+                    assert!(pixels.chunks_exact(width as usize * 4).all(|row|
+                        row[layout.sidebar_w as usize * 4..].chunks_exact(4).all(|pixel| pixel[3] == 255)));
+                    assert_eq!(pixel(theme_rect.left + panel::px(scale, 40), theme_rect.top + panel::px(scale, 15)),
+                        0xFF40_7090, "wallpaper reaches the top of the theme preview");
+                    assert_eq!(pixel(wallpaper_rect.left + panel::px(scale, 30), wallpaper_rect.bottom - panel::px(scale, 16)),
+                        0xFF40_7090, "wallpaper remains visible where the filename label used to be");
+                    assert!(unsafe { paint_buffer(&mut state, &buffer) });
+                    assert_eq!(pixel(layout.sidebar_w / 2, height - panel::px(scale, 100)), sidebar_pixel,
+                        "repainting keeps the same glass opacity");
+                }
+                assert!(state.sidebar_blur.is_some());
+            }
+        }
+    }
 }

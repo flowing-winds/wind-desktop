@@ -6,8 +6,9 @@ use windows_sys::Win32::Graphics::GdiPlus::{
     CombineModeIntersect, GdipCreateBitmapFromFile, GdipCreateBitmapFromScan0, GdipDeleteGraphics,
     GdipDeletePath, GdipDisposeImage, GdipDrawImageRectI, GdipDrawImageRectRectI,
     GdipGetImageGraphicsContext, GdipGetImageHeight, GdipGetImageWidth, GdipRestoreGraphics,
-    GdipSaveGraphics, GdipSetClipPath, GdipSetClipRectI, GpBitmap, GpGraphics, GpImage, RectF,
-    LinearGradientModeForwardDiagonal, StringAlignmentCenter, StringAlignmentFar, StringAlignmentNear,
+    GdipSaveGraphics, GdipSetClipPath, GdipSetClipRectI, GdipSetInterpolationMode, GpBitmap, GpGraphics, GpImage, RectF,
+    InterpolationModeHighQualityBicubic, LinearGradientModeForwardDiagonal, LinearGradientModeHorizontal,
+    StringAlignmentCenter, StringAlignmentFar, StringAlignmentNear,
 };
 
 use crate::search::icons::EngineIcons;
@@ -24,7 +25,6 @@ const PIXEL_FORMAT_PARGB: i32 = 0x000E_200B;
 
 struct SettingsPalette {
     paper: u32,
-    sidebar: u32,
     surface: u32,
     ink: u32,
     secondary: u32,
@@ -59,7 +59,6 @@ impl SettingsPalette {
         if dark {
             Self {
                 paper: 0xFF1C_1C1E,
-                sidebar: 0xFF27_2729,
                 surface: 0xFF2C_2C2E,
                 ink: 0xFFF5_F5F7,
                 secondary: 0xFFBB_BBC1,
@@ -91,7 +90,6 @@ impl SettingsPalette {
         } else {
             Self {
                 paper: 0xFFF9_F9FA,
-                sidebar: 0xFFEB_ECEE,
                 surface: 0xFFFF_FFFF,
                 ink: 0xFF1D_1D1F,
                 secondary: 0xFF61_6166,
@@ -1683,27 +1681,12 @@ fn paint_theme_card(
     if index == 1 {
         ui::fill_rect(graphics, preview.left, preview.top, preview.right, preview.bottom, 0x4800_0000);
     }
-    let bar_h = px(scale, 14);
-    let bar_color = match index {
-        1 => 0xFF36_363A,
-        2 => 0xB8FF_FFFF,
-        _ => 0xFFF2_F2F5,
-    };
-    let detail_color = if index == 1 { 0xFFE5_E5EA } else { 0xFF68_6870 };
-    ui::fill_rect(graphics, preview.left, preview.top, preview.right, preview.top + bar_h, bar_color);
-    for offset in [9, 19, 29] {
-        let x = preview.left + px(scale, offset);
-        ui::draw_line(graphics, x, preview.top + bar_h / 2, x + px(scale, 5), preview.top + bar_h / 2, detail_color, scale.max(1.0));
-    }
-    ui::draw_line(
-        graphics, preview.right - px(scale, 19), preview.top + bar_h / 2,
-        preview.right - px(scale, 8), preview.top + bar_h / 2, detail_color, scale.max(1.0),
-    );
+    let dock_color = if index == 1 { 0xFF36_363A } else { 0xFFF2_F2F5 };
     let dock_w = px(scale, 108).min(preview.right - preview.left - px(scale, 12));
     let dock_h = px(scale, 22);
     let dock_left = (preview.left + preview.right - dock_w) / 2;
     let dock_top = preview.bottom - dock_h - px(scale, 10);
-    ui::fill_round_rect(graphics, dock_left, dock_top, dock_left + dock_w, dock_top + dock_h, px(scale, 7), bar_color);
+    ui::fill_round_rect(graphics, dock_left, dock_top, dock_left + dock_w, dock_top + dock_h, px(scale, 7), dock_color);
     ui::stroke_round_rect(graphics, dock_left, dock_top, dock_left + dock_w, dock_top + dock_h, px(scale, 7), 0x70FF_FFFF, scale.max(1.0));
     let icon_size = px(scale, 13);
     let icon_gap = px(scale, 5);
@@ -1782,22 +1765,6 @@ fn paint_background_preview(
         }
     }
     let drawn = paint_wallpaper_image(graphics, state, rect, reference, true);
-    if drawn {
-        if let Some(name) = reference.and_then(|value| Path::new(value).file_name()).and_then(|value| value.to_str()) {
-            let font_size = px(scale, 11);
-            let label_w = (estimate_text_width(name, font_size) + px(scale, 16)).min(rect.right - rect.left - px(scale, 16));
-            let label = RECT {
-                left: rect.left + px(scale, 8), top: rect.bottom - px(scale, 34),
-                right: rect.left + px(scale, 8) + label_w, bottom: rect.bottom - px(scale, 8),
-            };
-            ui::fill_round_rect(graphics, label.left, label.top, label.right, label.bottom, px(scale, 4), 0xEFFF_FFFF);
-            text(
-                graphics, &face_mono(), font_size, false, name,
-                RECT { left: label.left + px(scale, 8), right: label.right - px(scale, 8), ..label },
-                0xFF3A_3A40, StringAlignmentNear, StringAlignmentCenter, true,
-            );
-        }
-    }
     unsafe { GdipRestoreGraphics(graphics, saved); }
     if !drawn {
         let size = px(scale, 24);
@@ -1832,10 +1799,77 @@ fn paint_background_preview(
     ui::stroke_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, radius, palette.line, 1.0);
 }
 
+fn paint_sidebar_background(graphics: *mut GpGraphics, state: &mut SettingsState, layout: &Layout) {
+    let rect = RECT { left: 0, top: 0, right: layout.sidebar_w, bottom: layout.client_h };
+    let native = state.backdrop_dark.is_some();
+    if !native {
+        ui::fill_gradient(graphics, rect,
+            if state.dark { 0xFF24_3040 } else { 0xFFDE_E8F2 },
+            if state.dark { 0xFF32_293A } else { 0xFFED_E5F0 }, LinearGradientModeForwardDiagonal);
+        let reference = state.desktop.theme.background_image.clone();
+        let key = format!("{}|{}|{}", reference.as_deref().unwrap_or(""), layout.client_w, layout.client_h);
+        if state.sidebar_blur_key != key {
+            state.sidebar_blur_key = key;
+            state.sidebar_blur = None;
+            if reference.is_some() {
+                // A small cached wallpaper canvas expands into a soft backdrop.
+                // Hover paints reuse it, and resizing or changing the image rebuilds it.
+                let width = (layout.client_w / 24).max(1);
+                let height = (layout.client_h / 24).max(1);
+                let mut bitmap = null_mut();
+                let mut image_graphics = null_mut();
+                if unsafe { GdipCreateBitmapFromScan0(width, height, 0, PIXEL_FORMAT_PARGB, null(), &mut bitmap) } == 0
+                    && !bitmap.is_null() {
+                    let mut drawn = false;
+                    if unsafe { GdipGetImageGraphicsContext(bitmap as *mut GpImage, &mut image_graphics) } == 0
+                        && !image_graphics.is_null() {
+                        unsafe { GdipSetInterpolationMode(image_graphics, InterpolationModeHighQualityBicubic); }
+                        drawn = paint_wallpaper_image(image_graphics, state,
+                            RECT { left: 0, top: 0, right: width, bottom: height }, reference.as_deref(), false);
+                        unsafe { GdipDeleteGraphics(image_graphics); }
+                    }
+                    if drawn {
+                        state.sidebar_blur = Some(Thumb::new(bitmap as *mut GpImage, width, height));
+                    } else {
+                        unsafe { GdipDisposeImage(bitmap as *mut GpImage); }
+                    }
+                }
+            }
+        }
+        if let Some(image) = state.sidebar_blur.as_ref() {
+            let source_w = (image.width * layout.sidebar_w / layout.client_w.max(1)).clamp(1, image.width);
+            unsafe {
+                GdipDrawImageRectRectI(graphics, image.image(), 0, 0, layout.sidebar_w, layout.client_h,
+                    0, 0, source_w, image.height, 2, null(), 0, null_mut());
+            }
+        }
+    }
+    let tint = match (state.dark, native) {
+        (true, true) => 0x9818_202C,
+        (true, false) => 0xD018_202C,
+        (false, true) => 0x64EF_F4F8,
+        (false, false) => 0xBEEF_F4F8,
+    };
+    ui::fill_rect(graphics, 0, 0, rect.right, rect.bottom, tint);
+    ui::fill_gradient(graphics, rect, if state.dark { 0x18FF_FFFF } else { 0x42FF_FFFF },
+        0x02FF_FFFF, LinearGradientModeForwardDiagonal);
+    let edge = px(layout.scale, 16).min(layout.sidebar_w);
+    ui::fill_gradient(graphics, RECT { right: edge, ..rect }, 0x50FF_FFFF, 0x00FF_FFFF, LinearGradientModeHorizontal);
+    ui::fill_gradient(graphics, RECT { left: rect.right - edge, ..rect },
+        0x00FF_FFFF, 0x24FF_FFFF, LinearGradientModeHorizontal);
+    ui::draw_line(graphics, 0, 0, 0, rect.bottom, 0x80FF_FFFF, 1.0);
+    ui::draw_line(graphics, 0, 0, rect.right, 0, 0x60FF_FFFF, 1.0);
+    ui::draw_line(graphics, rect.right - 2, 0, rect.right - 2, rect.bottom, 0x60FF_FFFF, 1.0);
+    ui::draw_line(graphics, rect.right - 1, 0, rect.right - 1, rect.bottom,
+        if state.dark { 0x4000_0000 } else { 0x1800_0000 }, 1.0);
+}
+
 fn paint_sidebar(graphics: *mut GpGraphics, state: &mut SettingsState, palette: &SettingsPalette, face: &[u16], layout: &Layout) {
     let scale = layout.scale;
-    ui::fill_rect(graphics, 0, 0, layout.sidebar_w, layout.client_h, palette.sidebar);
-    ui::draw_line(graphics, layout.sidebar_w - 1, 0, layout.sidebar_w - 1, layout.client_h, palette.line, 1.0);
+    paint_sidebar_background(graphics, state, layout);
+    // GDI+ text retains alpha on the compositor-backed glass surface.
+    let native = state.backdrop_dark.is_some();
+    let sidebar_ink = |color: u32| if native { (color & 0x00FF_FFFF) | 0xFE00_0000 } else { color };
 
     for sep in layout.nav_seps {
         ui::draw_line(graphics, px(scale, 18), sep, layout.sidebar_w - px(scale, 18), sep, palette.line, 1.0);
@@ -1853,7 +1887,7 @@ fn paint_sidebar(graphics: *mut GpGraphics, state: &mut SettingsState, palette: 
         text(
             graphics, face, px(scale, 11).max(9), true, section.label(),
             RECT { left: gx, top: rect.top, right: rect.right - px(scale, 6), bottom: rect.bottom },
-            palette.secondary, StringAlignmentNear, StringAlignmentCenter, true,
+            sidebar_ink(palette.secondary), StringAlignmentNear, StringAlignmentCenter, true,
         );
     }
 
@@ -1867,6 +1901,8 @@ fn paint_sidebar(graphics: *mut GpGraphics, state: &mut SettingsState, palette: 
             let hovered = state.hover == Some(Target::Page(route));
             if active {
                 ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, px(scale, 8), palette.accent_solid);
+                ui::stroke_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom,
+                    px(scale, 8), 0x40FF_FFFF, scale.max(1.0));
             } else if hovered {
                 ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, px(scale, 9), palette.hover_bg);
             }
@@ -1917,7 +1953,7 @@ fn paint_sidebar(graphics: *mut GpGraphics, state: &mut SettingsState, palette: 
             text(
                 graphics, face, px(scale, 14), false, label,
                 RECT { left: tile_left + tile_size + px(scale, 10), top: rect.top, right: rect.right - px(scale, 8), bottom: rect.bottom },
-                color, StringAlignmentNear, StringAlignmentCenter, true,
+                sidebar_ink(color), StringAlignmentNear, StringAlignmentCenter, true,
             );
         }
     }
@@ -1925,7 +1961,7 @@ fn paint_sidebar(graphics: *mut GpGraphics, state: &mut SettingsState, palette: 
     // Version row
     text(
         graphics, face, px(scale, 10).max(8), false, concat!("v", env!("CARGO_PKG_VERSION")), layout.version,
-        palette.muted, StringAlignmentFar, StringAlignmentCenter, true,
+        sidebar_ink(palette.muted), StringAlignmentFar, StringAlignmentCenter, true,
     );
 }
 
@@ -2195,7 +2231,7 @@ pub fn paint_settings(graphics: *mut GpGraphics, state: &mut SettingsState) {
     let face = face_ui();
     let mono = face_mono();
 
-    ui::fill_rect(graphics, 0, 0, layout.client_w, layout.client_h, palette.paper);
+    ui::fill_rect(graphics, layout.sidebar_w, 0, layout.client_w, layout.client_h, palette.paper);
     paint_sidebar(graphics, state, &palette, &face, &layout);
     paint_header(graphics, state, &palette, &face, &layout);
 

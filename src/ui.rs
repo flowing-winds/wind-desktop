@@ -765,8 +765,7 @@ impl LauncherUi {
         let target_w = (client.right - client.left).max(1);
         let target_h = (client.bottom - client.top).max(1);
         let path = background_path(app_data);
-        let key = format!("{}|{}", app_data.settings.theme.mode,
-            path.as_ref().map(|value| value.to_string_lossy().into_owned()).unwrap_or_default());
+        let key = path.as_ref().map(|value| value.to_string_lossy().into_owned()).unwrap_or_default();
         if key == self.background_key && self.background_size == (target_w, target_h) {
             return;
         }
@@ -793,41 +792,6 @@ impl LauncherUi {
         {
             unsafe { GdipDisposeImage(source as *mut GpImage); }
             return;
-        }
-
-        if app_data.settings.theme.mode == "frosted" {
-            // Cache a softened wallpaper once per theme, image or size change.
-            // The final bitmap still has the full canvas dimensions used by
-            // page transitions and the overview thumbnails.
-            let small_w = (target_w / 16).max(1);
-            let small_h = (target_h / 16).max(1);
-            let mut small = null_mut();
-            if unsafe { GdipCreateBitmapFromScan0(small_w, small_h, 0, 0x000E200B, null_mut(), &mut small) } == 0
-                && !small.is_null()
-            {
-                let mut small_graphics = null_mut();
-                let mut drawn = false;
-                if unsafe { GdipGetImageGraphicsContext(small as *mut GpImage, &mut small_graphics) } == 0
-                    && !small_graphics.is_null()
-                {
-                    let (sx, sy, sw, sh) = cover_source(source_w, source_h, target_w, target_h);
-                    unsafe {
-                        GdipSetInterpolationMode(small_graphics, InterpolationModeHighQualityBicubic);
-                        drawn = GdipDrawImageRectRectI(small_graphics, source as *mut GpImage,
-                            0, 0, small_w, small_h, sx, sy, sw, sh, UnitPixel,
-                            null_mut(), 0, null_mut()) == 0;
-                        GdipDeleteGraphics(small_graphics);
-                    }
-                }
-                if drawn {
-                    unsafe { GdipDisposeImage(source as *mut GpImage); }
-                    source = small;
-                    source_w = small_w as u32;
-                    source_h = small_h as u32;
-                } else {
-                    unsafe { GdipDisposeImage(small as *mut GpImage); }
-                }
-            }
         }
 
         let mut scaled = null_mut();
@@ -882,9 +846,6 @@ impl LauncherUi {
                     client.right - client.left,
                     client.bottom - client.top,
                 );
-            }
-            if app_data.settings.theme.mode == "frosted" {
-                fill_rect(graphics, client.left, client.top, client.right, client.bottom, argb(255, 255, 255, 28));
             }
             return;
         }

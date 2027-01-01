@@ -39,8 +39,8 @@ pub const SIZE_MODE_OPTIONS: [&str; 2] = ["跟随壁纸", "固定尺寸"];
 pub const SIZE_MODE_KEYS: [&str; 2] = ["wallpaper", "fixed"];
 pub const RADIUS_SCOPE_OPTIONS: [&str; 2] = ["全部图标", "仅网页图标"];
 pub const ICON_SOURCE_LABELS: [&str; 3] = ["Favicons.page", "Twenty Icons", "Google"];
-pub const THEME_LABELS: [&str; 3] = ["浅色", "深色", "磨砂玻璃"];
-pub const THEME_KEYS: [&str; 3] = ["light", "dark", "frosted"];
+pub const THEME_LABELS: [&str; 2] = ["浅色", "深色"];
+pub const THEME_KEYS: [&str; 2] = ["light", "dark"];
 
 pub const WINDOW_LOGICAL_W: i32 = 1130;
 pub const WINDOW_LOGICAL_H: i32 = 820;
@@ -1672,14 +1672,15 @@ fn build_desktop_appearance(state: &SettingsState, layout: &Layout) -> PageModel
 
     let card = b.card_begin(None, "主题模式");
     let gap = b.px(14);
-    let width = (b.right - b.left - gap * 2) / 3;
+    let count = THEME_KEYS.len() as i32;
+    let width = (b.right - b.left - gap * (count - 1)) / count;
     let height = b.px(166);
     for (index, key) in THEME_KEYS.iter().enumerate() {
         let left = b.left + index as i32 * (width + gap);
         let rect = RECT {
             left,
             top: b.y,
-            right: if index == 2 { b.right } else { left + width },
+            right: if index + 1 == THEME_KEYS.len() { b.right } else { left + width },
             bottom: b.y + height,
         };
         b.hit(Target::Segment(SegmentId::ThemeMode, index), rect);
@@ -2458,6 +2459,8 @@ mod tests {
         for index in 0..THEME_KEYS.len() {
             assert!(appearance.hits.iter().any(|(target, _)| *target == Target::Segment(SegmentId::ThemeMode, index)));
         }
+        assert_eq!(appearance.widgets.iter().filter(|widget| matches!(widget.kind, WidgetKind::ThemeCard { .. })).count(), 2);
+        assert!(!appearance.hits.iter().any(|(target, _)| *target == Target::Segment(SegmentId::ThemeMode, 2)));
         assert_eq!(appearance.widgets.iter().filter(|widget| matches!(widget.kind, WidgetKind::Card { .. })).count(), 2);
         assert_eq!(appearance.widgets.iter().filter(|widget| matches!(widget.kind, WidgetKind::ThemeCard { selected: true, .. })).count(), 1);
         assert!(appearance.hits.iter().any(|(target, _)| *target == Target::Button(ButtonId::PickPageDotColor)));
@@ -2475,10 +2478,14 @@ mod tests {
         assert_eq!(appearance.scroll_rect.right, layout.content.right);
         let (mut state, layout) = state_route(Section::Desktop, 0, 1.0, WINDOW_LOGICAL_W - 16, WINDOW_LOGICAL_H - 39);
         state.desktop.theme.mode = "frosted".into();
+        state.desktop.normalize();
         state.desktop.theme.background_image = Some("backgrounds/sample.png".into());
         let appearance = build_page(&state, &layout);
         assert_eq!(appearance.max_scroll, 0, "appearance fits inside the requested outer window size");
-        assert!(appearance.widgets.iter().any(|widget| matches!(widget.kind, WidgetKind::ThemeCard { index: 2, selected: true, .. })));
+        assert!(appearance.widgets.iter().any(|widget| matches!(widget.kind, WidgetKind::ThemeCard { index: 0, selected: true, .. })));
+        state.desktop.theme.mode = "dark".into();
+        let dark_appearance = build_page(&state, &layout);
+        assert!(dark_appearance.widgets.iter().any(|widget| matches!(widget.kind, WidgetKind::ThemeCard { index: 1, selected: true, .. })));
         assert!(appearance.hits.iter().any(|(target, _)| *target == Target::Button(ButtonId::ClearBackground)));
         let (state, layout) =
             state_route(Section::Desktop, 3, 1.0, WINDOW_LOGICAL_W, WINDOW_LOGICAL_H);

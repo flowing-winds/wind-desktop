@@ -108,7 +108,7 @@ impl Default for Theme {
 
 impl Theme {
     pub fn normalize(&mut self) {
-        if !matches!(self.mode.as_str(), "light" | "dark" | "frosted") {
+        if !matches!(self.mode.as_str(), "light" | "dark") {
             self.mode = "light".to_string();
         }
         self.background_image = self
@@ -515,7 +515,7 @@ mod tests {
 
     #[test]
     fn appearance_modes_and_settings_sync_survive_normalization_and_serialization() {
-        for mode in ["light", "dark", "frosted"] {
+        for mode in ["light", "dark"] {
             let mut settings = Settings::default();
             settings.theme.mode = mode.into();
             settings.theme.sync_settings_theme = false;
@@ -527,6 +527,14 @@ mod tests {
             assert_eq!(restored.theme.mode, mode);
             assert!(!restored.theme.sync_settings_theme);
         }
+        let mut legacy: Settings = serde_json::from_str(
+            r##"{"theme":{"mode":"frosted","syncSettingsTheme":false,"backgroundImage":"backgrounds/sample.png","pageDotColor":"#123456"}}"##,
+        ).unwrap();
+        legacy.normalize();
+        assert_eq!(legacy.theme.mode, "light");
+        assert!(!legacy.theme.sync_settings_theme);
+        assert_eq!(legacy.theme.background_image.as_deref(), Some("backgrounds/sample.png"));
+        assert_eq!(legacy.theme.page_dot_color, "#123456");
     }
 
     #[test]
