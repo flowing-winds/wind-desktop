@@ -525,6 +525,9 @@ unsafe extern "system" fn edit_subclass_proc(
             return 0;
         }
     }
+    if message == WM_CHAR && wparam as u16 == 1 {
+        return 0;
+    }
     DefSubclassProc(hwnd, message, wparam, lparam)
 }
 
@@ -618,7 +621,7 @@ unsafe extern "system" fn search_edit_subclass_proc(
             return 0;
         }
     }
-    if message == WM_CHAR && matches!(wparam as u16, 13 | 27) {
+    if message == WM_CHAR && matches!(wparam as u16, 1 | 13 | 27) {
         return 0;
     }
     if message == WM_MOUSEWHEEL {

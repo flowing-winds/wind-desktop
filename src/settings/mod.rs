@@ -539,7 +539,7 @@ unsafe extern "system" fn settings_edit_proc(
             return 0;
         }
     }
-    if message == WM_CHAR && matches!(wparam as u16, 13 | 27) {
+    if message == WM_CHAR && matches!(wparam as u16, 1 | 13 | 27) {
         return 0;
     }
     if message == WM_MOUSEWHEEL {
