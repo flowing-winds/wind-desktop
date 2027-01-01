@@ -157,21 +157,30 @@ impl Default for ClockSettings {
 }
 
 impl ClockSettings {
+    pub const MIN_SIZE_PX: i32 = 16;
+    pub const MAX_SIZE_PX: i32 = 120;
+    const PX_PER_SCALE: f64 = 16.0;
+
     // Keep the stored scale compatible with existing settings and Python exports.
     // All native UI controls and layout calculations use logical pixels.
     pub fn size_px(&self) -> i32 {
-        (self.size * 16.0).round().clamp(16.0, 320.0) as i32
+        let size = if self.size.is_finite() { self.size } else { Self::default().size };
+        (size * Self::PX_PER_SCALE).round()
+            .clamp(Self::MIN_SIZE_PX as f64, Self::MAX_SIZE_PX as f64) as i32
     }
 
     pub fn set_size_px(&mut self, value: i32) {
-        self.size = value.clamp(16, 320) as f64 / 16.0;
+        self.size = value.clamp(Self::MIN_SIZE_PX, Self::MAX_SIZE_PX) as f64 / Self::PX_PER_SCALE;
     }
 
     fn normalize(&mut self) {
         if !self.size.is_finite() {
-            self.size = 4.5;
+            self.size = Self::default().size;
         }
-        self.size = self.size.clamp(1.0, 20.0);
+        self.size = self.size.clamp(
+            Self::MIN_SIZE_PX as f64 / Self::PX_PER_SCALE,
+            Self::MAX_SIZE_PX as f64 / Self::PX_PER_SCALE,
+        );
         if self.color.trim().is_empty() {
             self.color = "#0f172a".to_string();
         }
@@ -553,10 +562,16 @@ mod tests {
         let loaded: Settings = serde_json::from_value(value).unwrap();
         assert_eq!(loaded.theme.sidebar_width,240);
         assert_eq!(loaded.theme.clock.size_px(),73);
-        for pixel_size in 16..=320 {
+        for pixel_size in ClockSettings::MIN_SIZE_PX..=ClockSettings::MAX_SIZE_PX {
             settings.theme.clock.set_size_px(pixel_size);
             settings.normalize();
             assert_eq!(settings.theme.clock.size_px(),pixel_size);
         }
+        settings.theme.clock.set_size_px(320);
+        assert_eq!(settings.theme.clock.size_px(), 120);
+        let mut legacy: Settings = serde_json::from_str(r#"{"theme":{"clock":{"size":20}}}"#).unwrap();
+        assert_eq!(legacy.theme.clock.size_px(), 120);
+        legacy.normalize();
+        assert_eq!(legacy.theme.clock.size, 7.5);
     }
 }

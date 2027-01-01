@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::Local;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateFontW, CreateSolidBrush,
     DeleteObject, EndPaint, GdiFlush, GetMonitorInfoW, InvalidateRect, MonitorFromPoint, MonitorFromWindow,
@@ -65,6 +66,8 @@ const EM_SETCUEBANNER: u32 = 0x1501;
 const EM_SETSEL: u32 = 0x00B1;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const CLOCK_PREVIEW_TIMER: usize = 1;
+const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+const DWMWCP_ROUND: i32 = 2;
 
 type SubclassProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM, usize, usize) -> LRESULT;
 
@@ -85,6 +88,18 @@ pub struct FetchResult {
 
 fn window_style() -> u32 {
     WS_OVERLAPPED | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_THICKFRAME | WS_CLIPCHILDREN
+}
+
+fn set_rounded_corners(hwnd: HWND) {
+    let preference = DWMWCP_ROUND;
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &preference as *const i32 as *const c_void,
+            size_of::<i32>() as u32,
+        );
+    }
 }
 
 fn register_class() -> Result<(), String> {
@@ -232,6 +247,7 @@ pub fn open(app: *mut AppState, route: Route) {
             crate::logging::error("settings", "CreateWindowExW failed for settings");
             return;
         }
+        set_rounded_corners(hwnd);
         // Move onto the cursor monitor first so GetDpiForWindow reports its DPI.
         let work = work_rect_at_cursor();
         SetWindowPos(hwnd, null_mut(), work.left + 40, work.top + 40, 640, 480, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -865,12 +881,12 @@ mod tests {
         let small_red_count = count_color(true, false);
         assert!(small_red_count > 0, "visible clock uses the selected red color");
 
-        state.desktop.theme.clock.set_size_px(144);
+        state.desktop.theme.clock.set_size_px(80);
         assert!(unsafe { paint_buffer(&mut state, &buffer, false) });
         let medium_red_count = count_color(true, false);
         assert!(medium_red_count > small_red_count, "larger size grows the preview clock");
 
-        state.desktop.theme.clock.set_size_px(320);
+        state.desktop.theme.clock.set_size_px(120);
         assert!(unsafe { paint_buffer(&mut state, &buffer, false) });
         assert!(count_color(true, false) > medium_red_count, "maximum clock size remains visible and larger");
 

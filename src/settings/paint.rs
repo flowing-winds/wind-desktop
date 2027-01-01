@@ -46,14 +46,12 @@ struct SettingsPalette {
     red: u32,
     red_line: u32,
     red_wash: u32,
-    amber: u32,
     field_bg: u32,
     segment_bg: u32,
     segment_active: u32,
     hover_bg: u32,
     info_bg: u32,
     info_ink: u32,
-    footer: u32,
     shadow: u32,
 }
 
@@ -81,14 +79,12 @@ impl SettingsPalette {
                 red: 0xFFF8_7171,
                 red_line: 0xFF4A_2A33,
                 red_wash: 0xFF2A_1C24,
-                amber: 0xFFFB_BF24,
                 field_bg: 0xFF23_2326,
                 segment_bg: 0xFF44_444A,
                 segment_active: 0xFF54_545A,
                 hover_bg: 0xFF34_3438,
                 info_bg: 0xFF26_2630,
                 info_ink: 0xFFBB_BBC1,
-                footer: 0xFF1C_1C1E,
                 shadow: 0x1000_0000,
             }
         } else {
@@ -113,14 +109,12 @@ impl SettingsPalette {
                 red: 0xFFDC_5260,
                 red_line: 0xFFF4_D6DA,
                 red_wash: 0xFFFF_F4F5,
-                amber: 0xFFA5_7B40,
                 field_bg: 0xFFF5_F5F7,
                 segment_bg: 0xFFDF_DFE4,
                 segment_active: 0xFFFF_FFFF,
                 hover_bg: 0xFFE1_E2E5,
                 info_bg: 0xFFF1_F5FA,
                 info_ink: 0xFF61_6166,
-                footer: 0xFFF9_F9FA,
                 shadow: 0x0500_0000,
             }
         }
@@ -1907,7 +1901,7 @@ fn paint_background_preview(
             GdipDeletePath(path);
         }
     }
-    let drawn = paint_wallpaper_image(graphics, state, rect, reference, true);
+    let drawn = paint_wallpaper_image(graphics, state, rect, reference, false);
     unsafe { GdipRestoreGraphics(graphics, saved); }
     if !drawn {
         let size = px(scale, 24);
@@ -2035,7 +2029,13 @@ fn paint_sidebar(graphics: *mut GpGraphics, state: &mut SettingsState, palette: 
 
     // Version row
     text(
-        graphics, face, px(scale, 10).max(8), false, concat!("v", env!("CARGO_PKG_VERSION")), layout.version,
+        graphics, face, px(scale, 10).max(8), true, "Wind Desktop",
+        RECT { right: layout.version.right - px(scale, 48), ..layout.version },
+        palette.muted, StringAlignmentNear, StringAlignmentCenter, true,
+    );
+    text(
+        graphics, face, px(scale, 10).max(8), false, concat!("v", env!("CARGO_PKG_VERSION")),
+        RECT { left: layout.version.right - px(scale, 48), ..layout.version },
         palette.muted, StringAlignmentFar, StringAlignmentCenter, true,
     );
 }
@@ -2086,8 +2086,9 @@ pub fn paint_titlebar(graphics: *mut GpGraphics, state: &SettingsState, layout: 
                 ui::stroke_round_rect(graphics, cx - half, cy - half, cx + half, cy + half, px(scale, 1), ink, line);
             }
             layout::CaptionButton::Close => {
-                ui::draw_line(graphics, cx - half, cy - half, cx + half, cy + half, ink, line);
-                ui::draw_line(graphics, cx + half, cy - half, cx - half, cy + half, ink, line);
+                let close_line = (line * 1.45).max(1.2);
+                ui::draw_line(graphics, cx - half, cy - half, cx + half, cy + half, ink, close_line);
+                ui::draw_line(graphics, cx + half, cy - half, cx - half, cy + half, ink, close_line);
             }
         }
     }
@@ -2108,12 +2109,6 @@ fn paint_header(graphics: *mut GpGraphics, state: &SettingsState, palette: &Sett
         graphics, face, px(scale, 24), true, route.title(), layout.title,
         palette.ink, StringAlignmentNear, StringAlignmentCenter, true,
     );
-    if state.section != Section::Desktop || state.page != 0 {
-        text(
-            graphics, face, px(scale, 11).max(9), false, route.hint(), layout.hint,
-            palette.muted, StringAlignmentNear, StringAlignmentCenter, true,
-        );
-    }
     if !route.is_data() {
         draw_button(
             graphics, palette, face, scale, layout.reset_button, "恢复默认",
@@ -2289,7 +2284,7 @@ fn paint_preview_card(
     // Note
     let note = layout.preview_note;
     let note_font = px(scale, 10).max(8);
-    let note_text = "预览已按比例缩放，设置会自动保存并应用";
+    let note_text = "预览已按比例缩放";
     let text_w = estimate_text_width(note_text, note_font);
     let gs = px(scale, 13);
     let gap = px(scale, 5);
@@ -2308,34 +2303,8 @@ fn paint_preview_card(
     );
 }
 
-fn paint_footer(graphics: *mut GpGraphics, state: &SettingsState, palette: &SettingsPalette, face: &[u16], layout: &Layout) {
+fn paint_message(graphics: *mut GpGraphics, state: &SettingsState, palette: &SettingsPalette, face: &[u16], layout: &Layout) {
     let scale = layout.scale;
-    ui::fill_rect(graphics, layout.sidebar_w, layout.footer_top, layout.client_w, layout.client_h, palette.footer);
-    ui::draw_line(graphics, layout.sidebar_w, layout.footer_top, layout.client_w, layout.footer_top, palette.line, 1.0);
-
-    let dirty = state.is_dirty();
-    let save_state = layout.save_state;
-    let cy = (save_state.top + save_state.bottom) / 2;
-    if dirty {
-        fill_circle(graphics, save_state.left + px(scale, 6), cy, px(scale, 3).max(2), palette.amber);
-        text(
-            graphics, face, px(scale, 11).max(9), false, "更改待自动保存",
-            RECT { left: save_state.left + px(scale, 16), top: save_state.top, right: save_state.right, bottom: save_state.bottom },
-            palette.amber, StringAlignmentNear, StringAlignmentCenter, true,
-        );
-    } else {
-        let gs = px(scale, 13);
-        draw_glyph(
-            graphics, Glyph::Check,
-            RECT { left: save_state.left, top: cy - gs / 2, right: save_state.left + gs, bottom: cy + gs / 2 },
-            palette.green, scale,
-        );
-        text(
-            graphics, face, px(scale, 11).max(9), false, "自动保存已启用",
-            RECT { left: save_state.left + px(scale, 18), top: save_state.top, right: save_state.right, bottom: save_state.bottom },
-            palette.muted, StringAlignmentNear, StringAlignmentCenter, true,
-        );
-    }
     if !state.message.is_empty() {
         let color = if state.message_error { palette.red } else { palette.accent };
         text(
@@ -2423,7 +2392,7 @@ pub fn paint_settings(graphics: *mut GpGraphics, state: &mut SettingsState) {
         ui::fill_round_rect(graphics, x_left, top, x_right, top + thumb_height, px(scale, 2), palette.line_strong);
     }
 
-    paint_footer(graphics, state, &palette, &face, &layout);
+    paint_message(graphics, state, &palette, &face, &layout);
 
     // Focus ring
     let ring = |rect: RECT| {

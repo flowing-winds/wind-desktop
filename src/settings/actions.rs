@@ -130,7 +130,8 @@ fn apply_slider(state: &mut SettingsState, id: SliderId, track: RECT, x: i32) {
             state.draft.icon.radius = (fraction * 32.0).round() as i32;
         }
         SliderId::ClockSize => {
-            let value = 16 + (fraction * 304.0).round() as i32;
+            let range = ClockSettings::MAX_SIZE_PX - ClockSettings::MIN_SIZE_PX;
+            let value = ClockSettings::MIN_SIZE_PX + (fraction * range as f32).round() as i32;
             state.desktop.theme.clock.set_size_px(value);
         }
         SliderId::ShadowBlur => {
@@ -342,7 +343,6 @@ fn apply_target(app: *mut AppState, target: Target, click_x: i32, click_y: i32) 
                 }
                 refresh_wallpaper_state(state, &paths);
                 state.clear_message();
-                state.set_message("已删除壁纸，相关设置会自动保存。", false);
                 clamp_scroll(state);
             }
             Err(error) => state.set_message(error, true),
@@ -835,7 +835,7 @@ pub fn on_icon_fetched(app: *mut AppState) {
         if result.done {
             state.fetch_busy = None;
             if !state.message_error {
-                state.set_message("图标补全完成，设置会自动保存。", false);
+                state.set_message("图标补全完成。", false);
             }
             changed = true;
             continue;
@@ -902,7 +902,7 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
                     Ok(reference) => {
                         state.draft.wallpaper.image = Some(reference);
                         refresh_wallpaper_state(state, paths);
-                        state.set_message("已更换壁纸，正在自动保存。", false);
+                        state.clear_message();
                     }
                     Err(error) => state.set_message(error, true),
                 }
@@ -911,7 +911,7 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
         ButtonId::ClearWallpaper => {
             state.draft.wallpaper.image = None;
             refresh_wallpaper_state(state, paths);
-            state.set_message("已清除壁纸，正在自动保存。", false);
+            state.clear_message();
         }
         ButtonId::NewEngine => {
             if state.draft.engines.len() >= MAX_ENGINES {
@@ -944,7 +944,7 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
             if confirm(
                 state.hwnd,
                 "恢复默认引擎",
-                "恢复默认的 24 个搜索引擎？当前列表会被替换并自动保存。",
+                "恢复默认的 24 个搜索引擎？当前列表会被替换。",
             ) {
                 state.draft.engines = crate::search::model::default_engines();
                 state.engine_search.clear();
@@ -1006,7 +1006,7 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
                 if confirm(
                     state.hwnd,
                     "删除搜索引擎",
-                    &format!("删除搜索引擎“{name}”？此更改会自动保存。"),
+                    &format!("删除搜索引擎“{name}”？"),
                 ) {
                     state.draft.engines.remove(index);
                     state.selected_engine = if state.draft.engines.is_empty() {
@@ -1200,7 +1200,7 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
                         if confirm(
                             state.hwnd,
                             "导入数据",
-                            "载入文件中的搜索面板设置并替换当前设置？此更改会自动保存。",
+                            "载入文件中的搜索面板设置并替换当前设置？",
                         ) {
                             state.draft = loaded;
                             state.engine_search.clear();
@@ -1213,7 +1213,6 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
                             state.scroll = 0;
                             refresh_wallpaper_state(state, paths);
                             state.clear_message();
-                            state.set_message("数据已载入，正在自动保存。", false);
                         }
                     }
                     Err(error) => state.set_message(error, true),
@@ -1225,7 +1224,7 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
             if route.is_data() {
                 return;
             }
-            if confirm(state.hwnd, "恢复默认", "恢复当前页面的默认设置？此更改会自动保存。") {
+            if confirm(state.hwnd, "恢复默认", "恢复当前页面的默认设置？") {
                 match route.section {
                     Section::Desktop => match route.page {
                         0 => {
@@ -1291,7 +1290,6 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
                 state.scroll = 0;
                 state.edits_dirty = true;
                 state.clear_message();
-                state.set_message("当前页面已恢复默认，正在自动保存。", false);
                 clamp_scroll(state);
             }
         }
@@ -1299,7 +1297,7 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
             if confirm(
                 state.hwnd,
                 "恢复默认设置",
-                "恢复搜索面板的默认设置？\n壁纸、搜索引擎、图标与快捷键都会重置并自动保存。",
+                "恢复搜索面板的默认设置？\n壁纸、搜索引擎、图标与快捷键都会重置。",
             ) {
                 let extra = state.draft.extra.clone();
                 let mut fresh = SearchSettings::default();
@@ -1311,7 +1309,6 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
                 state.capturing = None;
                 state.edits_dirty = true;
                 state.clear_message();
-                state.set_message("已恢复默认设置，正在自动保存。", false);
                 refresh_wallpaper_state(state, paths);
             }
         }
@@ -1331,7 +1328,6 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
                         Ok(reference) => {
                             state.desktop.theme.background_image = Some(reference);
                             state.clear_message();
-                            state.set_message("已选择背景图片，正在自动保存。", false);
                         }
                         Err(error) => state.set_message(error, true),
                     }
@@ -1341,7 +1337,6 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
         ButtonId::ClearBackground => {
             state.desktop.theme.background_image = None;
             state.clear_message();
-            state.set_message("已清除背景图片，正在自动保存。", false);
         }
         ButtonId::PickPageDotColor => {
             let current = state.desktop.theme.page_dot_color.clone();
@@ -1363,24 +1358,6 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
                 state.desktop.theme.clock.shadow_color = value;
                 state.clear_message();
             }
-        }
-        ButtonId::PickNameColor => {
-            let current = state.desktop.theme.icon.name_color.clone();
-            let initial: &str = if current.trim().is_empty() { "#0f172a" } else { current.as_str() };
-            if let Some(value) = unsafe { crate::pick_icon_color(state.hwnd, Some(initial)) } {
-                state.desktop.theme.icon.name_color = value;
-                state.clear_message();
-            }
-        }
-        ButtonId::DefaultNameColor => {
-            state.desktop.theme.icon.name_color.clear();
-            state.clear_message();
-        }
-        ButtonId::ResetDesktopIcons => {
-            let extra = state.desktop.theme.icon.extra.clone();
-            state.desktop.theme.icon = IconSettings { extra, ..IconSettings::default() };
-            state.clear_message();
-            state.set_message("图标设置已恢复默认，正在自动保存。", false);
         }
         ButtonId::ExportSettings => {
             let picked = unsafe {
@@ -1413,7 +1390,6 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
                         let dark = state.desktop.theme.mode == "dark";
                         set_dark_mode(state, dark);
                         state.clear_message();
-                        state.set_message("已载入设置，正在自动保存。", false);
                     }
                     Err(error) => state.set_message(error, true),
                 }
@@ -1446,7 +1422,7 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
             if confirm(
                 state.hwnd,
                 "恢复默认设置",
-                "恢复桌面启动器的默认设置？\n外观、时钟、图标和全局热键都会重置并自动保存。",
+                "恢复桌面启动器的默认设置？\n外观、时钟、图标和全局热键都会重置。",
             ) {
                 let defaults = Settings::default();
                 let theme_extra = state.desktop.theme.extra.clone();
@@ -1469,7 +1445,6 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
                 state.scroll = 0;
                 state.capturing = None;
                 state.clear_message();
-                state.set_message("已恢复默认设置，正在自动保存。", false);
             }
         }
     }
@@ -1620,7 +1595,7 @@ pub fn save_settings(app_ptr: *mut AppState) -> bool {
                 hotkey::unregister((*app_ptr).search.panel_hwnd, next_search_id);
             }
             if let Some(state) = (*app_ptr).settings_state.as_mut() {
-                state.set_message(format!("自动保存失败：{error}"), true);
+                state.set_message(format!("无法保存搜索面板设置：{error}"), true);
             }
             invalidate_hwnd(hwnd);
             return false;
@@ -1666,7 +1641,6 @@ pub fn save_settings(app_ptr: *mut AppState) -> bool {
             state.edits_dirty |= edits_changed_by_normalization;
             state.capturing = None;
             state.clear_message();
-            state.set_message("设置已自动保存。", false);
         }
         crate::logging::info("settings", "settings saved");
         sync_edits(app_ptr);

@@ -2,6 +2,7 @@ use std::path::Path;
 
 use windows_sys::Win32::Foundation::RECT;
 
+use crate::models::ClockSettings;
 use crate::search::model::{SearchEngine, SearchSettings};
 use crate::search::panel::px;
 use crate::settings::model::{CaptureTarget, FieldId, SettingsState};
@@ -19,20 +20,6 @@ pub const DESKTOP_NAV_LABELS: [&str; DESKTOP_PAGE_COUNT] = ["外观", "时钟", 
 pub const NAV_LABELS: [&str; PAGE_COUNT] = ["壁纸与外观", "搜索引擎", "图标样式", "快捷键", "数据管理"];
 pub const DESKTOP_PAGE_TITLES: [&str; DESKTOP_PAGE_COUNT] = ["外观", "时钟", "图标", "快捷键", "数据管理"];
 pub const PAGE_TITLES: [&str; PAGE_COUNT] = ["壁纸与外观", "搜索引擎", "图标样式", "快捷键", "数据管理"];
-pub const DESKTOP_PAGE_HINTS: [&str; DESKTOP_PAGE_COUNT] = [
-    "调整桌面启动器的主题与背景。",
-    "设置桌面时钟的显示、大小、颜色和文字阴影。",
-    "调整桌面图标的大小、圆角、透明度、间距和名称样式。",
-    "设置显示或隐藏桌面启动器的全局快捷键。",
-    "管理桌面设置的导入、导出、诊断与重置。",
-];
-pub const PAGE_HINTS: [&str; PAGE_COUNT] = [
-    "打造属于你的搜索面板，所有调整都将实时预览。",
-    "管理常用搜索服务、快捷别名和显示顺序。",
-    "调整搜索引擎图标的外观与展示效果。",
-    "设置唤出搜索面板的快捷键及相关行为。",
-    "管理本地配置、资源与设置备份。",
-];
 pub const FIT_OPTIONS: [&str; 3] = ["填充", "适应", "拉伸"];
 pub const FIT_KEYS: [&str; 3] = ["cover", "contain", "stretch"];
 pub const SIZE_MODE_OPTIONS: [&str; 2] = ["跟随壁纸", "固定尺寸"];
@@ -132,13 +119,6 @@ impl Route {
         match self.section {
             Section::Desktop => DESKTOP_PAGE_TITLES[self.page],
             Section::Search => PAGE_TITLES[self.page],
-        }
-    }
-
-    pub fn hint(self) -> &'static str {
-        match self.section {
-            Section::Desktop => DESKTOP_PAGE_HINTS[self.page],
-            Section::Search => PAGE_HINTS[self.page],
         }
     }
 
@@ -297,9 +277,6 @@ pub enum ButtonId {
     CaptureDesktopHotkey,
     PickClockColor,
     PickShadowColor,
-    PickNameColor,
-    DefaultNameColor,
-    ResetDesktopIcons,
     ExportSettings,
     ImportSettings,
     ExportDiagnostics,
@@ -334,7 +311,6 @@ pub struct Layout {
     pub content: RECT,
     pub breadcrumb: RECT,
     pub title: RECT,
-    pub hint: RECT,
     pub reset_button: RECT,
     pub body: RECT,
     pub wall_left: RECT,
@@ -349,8 +325,6 @@ pub struct Layout {
     pub engine_list_footer: RECT,
     pub engine_editor: RECT,
     pub narrow: RECT,
-    pub footer_top: i32,
-    pub save_state: RECT,
     pub message: RECT,
     pub row_h: i32,
 }
@@ -383,8 +357,6 @@ pub fn compute(client_w: i32, client_h: i32, scale: f32) -> Layout {
         right: caption_right - p(46) * (2 - index as i32),
         bottom: caption_h,
     });
-    let footer_h = p(36);
-    let footer_top = client_h - footer_h;
 
     // Sidebar navigation: two top-level sections, each with nested pages.
     let nav_left = p(14);
@@ -426,7 +398,7 @@ pub fn compute(client_w: i32, client_h: i32, scale: f32) -> Layout {
     };
 
     // Workspace header
-    let content = RECT { left: sidebar_w, top: 0, right: client_w, bottom: footer_top };
+    let content = RECT { left: sidebar_w, top: 0, right: client_w, bottom: client_h };
     let pad_x = p(30);
     let inner_left = sidebar_w + pad_x;
     let inner_right = client_w - pad_x;
@@ -438,23 +410,23 @@ pub fn compute(client_w: i32, client_h: i32, scale: f32) -> Layout {
     };
     let title = RECT {
         left: inner_left,
-        top: breadcrumb.bottom + p(2),
+        top: breadcrumb.bottom + p(10),
         right: breadcrumb.right,
-        bottom: breadcrumb.bottom + p(2) + p(32),
+        bottom: breadcrumb.bottom + p(10) + p(32),
     };
-    let hint = RECT { left: inner_left, top: title.bottom, right: breadcrumb.right, bottom: title.bottom + p(20) };
     let reset_button = RECT {
         left: inner_right - p(104),
         top: caption.bottom + p(8),
         right: inner_right,
         bottom: caption.bottom + p(8) + p(28),
     };
-    let header_bottom = hint.bottom + p(14);
+    let header_bottom = title.bottom + p(40);
+    let message = RECT { left: inner_left, top: client_h - p(28), right: inner_right, bottom: client_h - p(4) };
     let body = RECT {
         left: inner_left,
         top: header_bottom,
         right: inner_right,
-        bottom: footer_top - p(16),
+        bottom: message.top - p(6),
     };
     let body_w = (body.right - body.left).max(1);
     let gap = p(18);
@@ -522,10 +494,6 @@ pub fn compute(client_w: i32, client_h: i32, scale: f32) -> Layout {
     let narrow_left = body.left + (body_w - narrow_w) / 2;
     let narrow = RECT { left: narrow_left, top: body.top, right: narrow_left + narrow_w, bottom: body.bottom };
 
-    // Slim footer for automatic-save feedback only.
-    let save_state = RECT { left: inner_left, top: footer_top, right: inner_left + p(190), bottom: client_h };
-    let message = RECT { left: save_state.right + p(12), top: footer_top, right: inner_right, bottom: client_h };
-
     Layout {
         scale,
         client_w,
@@ -540,7 +508,6 @@ pub fn compute(client_w: i32, client_h: i32, scale: f32) -> Layout {
         content,
         breadcrumb,
         title,
-        hint,
         reset_button,
         body,
         wall_left,
@@ -555,8 +522,6 @@ pub fn compute(client_w: i32, client_h: i32, scale: f32) -> Layout {
         engine_list_footer,
         engine_editor,
         narrow,
-        footer_top,
-        save_state,
         message,
         row_h: p(42),
     }
@@ -1460,7 +1425,7 @@ fn build_data(state: &SettingsState, layout: &Layout) -> PageModel {
     b.divider();
     b.between_row(
         "导入数据",
-        "从 JSON 文件载入搜索面板设置，变更会自动保存。",
+        "从 JSON 文件载入搜索面板设置。",
         BetweenControl::Button {
             target: Target::Button(ButtonId::ImportConfig),
             label: "导入数据".to_string(),
@@ -1488,7 +1453,7 @@ fn build_data(state: &SettingsState, layout: &Layout) -> PageModel {
     let card = b.card_begin_danger(Some(Glyph::AlertTriangle), "重置设置");
     b.between_row(
         "恢复全部默认设置",
-        "重置壁纸、引擎、图标和快捷键，并自动保存。",
+        "重置壁纸、引擎、图标和快捷键。",
         BetweenControl::Button {
             target: Target::Button(ButtonId::ResetAll),
             label: "恢复默认".to_string(),
@@ -1756,14 +1721,12 @@ fn build_desktop_appearance(state: &SettingsState, layout: &Layout) -> PageModel
     );
     b.card_end(card);
 
-    let card = b.card_begin(None, "");
-    let preview_w = (b.right - b.left) * 34 / 100;
-    let preview_h = preview_w * 9 / 16;
+    let card = b.card_begin(None, "桌面背景壁纸");
     let preview = RECT {
         left: b.left,
         top: b.y,
-        right: b.left + preview_w,
-        bottom: b.y + preview_h,
+        right: b.right,
+        bottom: b.y + b.px(220),
     };
     b.push(
         preview,
@@ -1771,19 +1734,8 @@ fn build_desktop_appearance(state: &SettingsState, layout: &Layout) -> PageModel
         "",
         WidgetKind::BackgroundPreview { reference: draft.theme.background_image.clone() },
     );
-    let text_left = preview.right + b.px(22);
-    let text_top = b.y + (preview_h - b.px(104)).max(0) / 2;
-    let title = RECT { left: text_left, top: text_top, right: b.right, bottom: text_top + b.px(26) };
-    b.push(
-        title,
-        title,
-        "",
-        WidgetKind::CardHeader { glyph: None, title: "桌面背景壁纸".to_string(), danger: false },
-    );
-    let note = RECT { top: title.bottom + b.px(2), bottom: title.bottom + b.px(24), ..title };
-    b.push(note, note, "", WidgetKind::Note { text: "支持 PNG、JPG、WebP 格式，自动适配屏幕。".to_string() });
-    let button_top = note.bottom + b.px(12);
-    let mut button_left = text_left;
+    let button_top = preview.bottom + b.px(12);
+    let mut button_left = b.right - b.px(108) * 2 - b.px(10);
     for (id, label, style, glyph) in [
         (ButtonId::PickBackground, "选择图片", ButtonStyle::Primary, Glyph::Upload),
         (ButtonId::ClearBackground, "清除背景", ButtonStyle::Secondary, Glyph::Eraser),
@@ -1807,7 +1759,7 @@ fn build_desktop_appearance(state: &SettingsState, layout: &Layout) -> PageModel
         );
         button_left = rect.right + b.px(10);
     }
-    b.y = preview.bottom.max(button_top + b.px(34)) + b.px(8);
+    b.y = button_top + b.px(34);
     b.divider();
     let title = RECT { left: b.left, top: b.y, right: b.right - b.px(150), bottom: b.y + b.px(24) };
     b.push(
@@ -1921,8 +1873,8 @@ fn build_desktop_clock(state: &SettingsState, layout: &Layout) -> PageModel {
         "时钟大小",
         Target::Slider(SliderId::ClockSize),
         clock.size_px(),
-        16,
-        320,
+        ClockSettings::MIN_SIZE_PX,
+        ClockSettings::MAX_SIZE_PX,
         format!("{} px", clock.size_px()),
     );
     display.compact_divider();
@@ -2024,8 +1976,8 @@ fn build_desktop_icons(state: &SettingsState, layout: &Layout) -> PageModel {
     let opacity = (icon.opacity * 100.0).round().clamp(0.0, 100.0) as i32;
     let mut b = Builder::new(layout, layout.narrow, state.scroll);
 
-    let card = b.card_begin(Some(Glyph::Shapes), "图标外观");
-    b.slider_row(
+    let card = b.card_begin_compact(None, "");
+    b.slider_row_compact(
         "图标大小",
         Target::Slider(SliderId::DesktopIconSize),
         icon.size,
@@ -2033,7 +1985,7 @@ fn build_desktop_icons(state: &SettingsState, layout: &Layout) -> PageModel {
         200,
         format!("{} px", icon.size),
     );
-    b.slider_row(
+    b.slider_row_compact(
         "图标圆角",
         Target::Slider(SliderId::DesktopIconRadius),
         icon.radius,
@@ -2041,14 +1993,7 @@ fn build_desktop_icons(state: &SettingsState, layout: &Layout) -> PageModel {
         100,
         format!("{} px", icon.radius),
     );
-    b.segment_row(
-        "圆角范围",
-        SegmentId::RadiusScope,
-        &RADIUS_SCOPE_OPTIONS,
-        if icon.radius_scope == "web" { 1 } else { 0 },
-        220,
-    );
-    b.slider_row(
+    b.slider_row_compact(
         "图标不透明度",
         Target::Slider(SliderId::IconOpacity),
         opacity,
@@ -2056,7 +2001,7 @@ fn build_desktop_icons(state: &SettingsState, layout: &Layout) -> PageModel {
         100,
         format!("{opacity}%"),
     );
-    b.slider_row(
+    b.slider_row_compact(
         "图标间距",
         Target::Slider(SliderId::IconGap),
         icon.gap,
@@ -2064,9 +2009,17 @@ fn build_desktop_icons(state: &SettingsState, layout: &Layout) -> PageModel {
         240,
         format!("{} px", icon.gap),
     );
+    b.divider();
+    b.segment_row(
+        "圆角范围",
+        SegmentId::RadiusScope,
+        &RADIUS_SCOPE_OPTIONS,
+        if icon.radius_scope == "web" { 1 } else { 0 },
+        186,
+    );
     b.card_end(card);
 
-    let card = b.card_begin(Some(Glyph::Pencil), "名称与文字");
+    let card = b.card_begin_compact(None, "");
     b.between_row(
         "显示项目名称",
         "在图标下方显示项目名称。",
@@ -2075,57 +2028,16 @@ fn build_desktop_icons(state: &SettingsState, layout: &Layout) -> PageModel {
             on: icon.show_name,
         },
         44,
-        54,
+        44,
     );
     b.divider();
-    b.slider_row(
+    b.slider_row_compact(
         "名称字号",
         Target::Slider(SliderId::NameSize),
         icon.name_size,
         8,
         48,
         format!("{} px", icon.name_size),
-    );
-    b.divider();
-    b.between_row(
-        "名称颜色",
-        "自定义项目名称文字颜色。",
-        BetweenControl::Button {
-            target: Target::Button(ButtonId::PickNameColor),
-            label: desktop_color_label(&icon.name_color),
-            style: ButtonStyle::Secondary,
-            glyph: Some(Glyph::Sparkles),
-        },
-        104,
-        54,
-    );
-    b.divider();
-    b.between_row(
-        "名称颜色跟随主题",
-        "恢复为当前主题的默认文字颜色。",
-        BetweenControl::Button {
-            target: Target::Button(ButtonId::DefaultNameColor),
-            label: "使用默认颜色".to_string(),
-            style: ButtonStyle::Secondary,
-            glyph: Some(Glyph::RotateCcw),
-        },
-        128,
-        54,
-    );
-    b.card_end(card);
-
-    let card = b.card_begin(Some(Glyph::RotateCcw), "图标默认值");
-    b.between_row(
-        "恢复默认图标设置",
-        "重置图标大小、圆角、透明度、间距和名称样式。",
-        BetweenControl::Button {
-            target: Target::Button(ButtonId::ResetDesktopIcons),
-            label: "恢复默认".to_string(),
-            style: ButtonStyle::Secondary,
-            glyph: Some(Glyph::RotateCcw),
-        },
-        104,
-        54,
     );
     b.card_end(card);
 
@@ -2167,7 +2079,7 @@ fn build_desktop_data(state: &SettingsState, layout: &Layout) -> PageModel {
     b.divider();
     b.between_row(
         "导入设置和背景",
-        "从 JSON 文件载入桌面设置，变更会自动保存。",
+        "从 JSON 文件载入桌面设置。",
         BetweenControl::Button {
             target: Target::Button(ButtonId::ImportSettings),
             label: "导入数据".to_string(),
@@ -2196,7 +2108,7 @@ fn build_desktop_data(state: &SettingsState, layout: &Layout) -> PageModel {
         false,
     );
     b.info_box(
-        vec!["桌面设置只保存在本机，不会上传到网络；修改后会自动保存并生效。".to_string()],
+        vec!["桌面设置只保存在本机，不会上传到网络。".to_string()],
         Glyph::Lock,
     );
     b.card_end(card);
@@ -2219,7 +2131,7 @@ fn build_desktop_data(state: &SettingsState, layout: &Layout) -> PageModel {
     let card = b.card_begin_danger(Some(Glyph::AlertTriangle), "重置设置");
     b.between_row(
         "恢复默认设置",
-        "重置桌面外观、时钟、图标和全局热键，并自动保存。",
+        "重置桌面外观、时钟、图标和全局热键。",
         BetweenControl::Button {
             target: Target::Button(ButtonId::ResetDesktop),
             label: "恢复默认".to_string(),
@@ -2344,7 +2256,7 @@ mod tests {
             assert!(layout.nav.iter().all(|rect| rect.bottom < layout.version.top));
             assert!(layout.wall_left.right < layout.wall_preview.left);
             assert!(layout.engine_list_card.right < layout.engine_editor.left);
-            assert!(layout.engine_editor.right <= width && layout.engine_editor.bottom < layout.footer_top);
+            assert!(layout.engine_editor.right <= width && layout.engine_editor.bottom < layout.client_h);
             assert!(layout.stage.right <= layout.wall_preview.right && layout.stage.bottom < layout.preview_info.top);
             assert!(layout.preview_note.bottom <= layout.wall_preview.bottom);
             assert!(layout.message.right <= width);
@@ -2544,7 +2456,6 @@ mod tests {
         assert!(!appearance.hits.iter().any(|(target, _)| *target == Target::Segment(SegmentId::ThemeMode, 2)));
         assert_eq!(appearance.widgets.iter().filter(|widget| matches!(widget.kind, WidgetKind::Card { .. })).count(), 2);
         assert_eq!(appearance.widgets.iter().filter(|widget| matches!(widget.kind, WidgetKind::ThemeCard { selected: true, .. })).count(), 1);
-        assert!(appearance.hits.iter().any(|(target, _)| *target == Target::Button(ButtonId::PickPageDotColor)));
         assert!(!appearance.hits.iter().any(|(target, _)| *target == Target::Button(ButtonId::ClearBackground)));
         assert!(appearance.hits.iter().any(|(target, _)| *target == Target::Button(ButtonId::PickBackground)));
         assert!(appearance
@@ -2562,7 +2473,16 @@ mod tests {
         state.desktop.normalize();
         state.desktop.theme.background_image = Some("backgrounds/sample.png".into());
         let appearance = build_page(&state, &layout);
-        assert_eq!(appearance.max_scroll, 0, "appearance fits inside the requested outer window size");
+        assert!(appearance.max_scroll > 0, "full-width wallpaper preview can scroll to the remaining controls");
+        let preview = appearance.widgets.iter().find_map(|widget| {
+            matches!(widget.kind, WidgetKind::BackgroundPreview { .. }).then_some(widget.rect)
+        }).expect("desktop wallpaper preview");
+        assert_eq!(preview.left, layout.narrow.left + layout.px(18));
+        assert_eq!(preview.right, layout.narrow.right - layout.px(18));
+        state.scroll = appearance.max_scroll;
+        let scrolled = build_page(&state, &layout);
+        assert!(scrolled.hits.iter().any(|(target, _)| *target == Target::Button(ButtonId::PickPageDotColor)));
+        state.scroll = 0;
         assert!(appearance.widgets.iter().any(|widget| matches!(widget.kind, WidgetKind::ThemeCard { index: 0, selected: true, .. })));
         state.desktop.theme.mode = "dark".into();
         let dark_appearance = build_page(&state, &layout);
@@ -2576,14 +2496,15 @@ mod tests {
             .hits
             .iter()
             .any(|(target, _)| *target == Target::Button(ButtonId::CaptureDesktopHotkey)));
-        let (mut state, layout) =
+        let (state, layout) =
             state_route(Section::Desktop, 2, 1.0, WINDOW_LOGICAL_W, WINDOW_LOGICAL_H);
         let model = build_page(&state, &layout);
         assert!(model.hits.iter().any(|(target, _)| *target == Target::Segment(SegmentId::RadiusScope, 0)));
-        // The reset card sits below the fold on the icon page.
-        state.scroll = model.max_scroll;
-        let icons = build_page(&state, &layout);
-        assert!(icons.hits.iter().any(|(target, _)| *target == Target::Button(ButtonId::ResetDesktopIcons)));
+        assert_eq!(model.widgets.iter().filter(|widget| matches!(widget.kind, WidgetKind::Card { .. })).count(), 2);
+        assert!(model.hits.iter().any(|(target, _)| *target == Target::Slider(SliderId::DesktopIconSize)));
+        assert!(model.hits.iter().any(|(target, _)| *target == Target::Slider(SliderId::IconOpacity)));
+        assert!(model.hits.iter().any(|(target, _)| *target == Target::Toggle(ToggleId::ShowNames)));
+        assert!(model.hits.iter().any(|(target, _)| *target == Target::Slider(SliderId::NameSize)));
     }
 
     #[test]
