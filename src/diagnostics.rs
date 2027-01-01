@@ -39,7 +39,7 @@ pub fn build_report(app_data: &AppData, dpi: u32) -> String {
         "图标: 大小={}, 圆角={}, 不透明度={}%, 间距={}, 显示名称={}\n",
         icon.size, icon.radius, (icon.opacity * 100.0).round() as i32, icon.gap, icon.show_name
     ));
-    out.push_str(&format!("侧栏宽度: {}\n", settings.theme.sidebar_width));
+    out.push_str(&format!("固定项目数量: {}\n", library.items.iter().filter(|item| item.pinned).count()));
     out.push_str(&format!("全局热键: {}\n", settings.hotkey.label()));
 
     out.push_str("\n[数据概况]\n");

@@ -45,7 +45,7 @@ pub fn save_category(
 // Reserve existing target positions, then fill its holes in source display order.
 // Keep every item, ID, resource reference, unknown field and global order entry.
 pub fn delete_category(
-    library: &mut Library, source: &str, target: &str, columns: u32,
+    library: &mut Library, source: &str, target: &str, size: desktop::PageSize,
 ) -> Result<usize, String> {
     if source == "General" { return Err("默认分组不能删除。".to_string()); }
     if source == target { return Err("请选择其他分组接收项目。".to_string()); }
@@ -55,9 +55,12 @@ pub fn delete_category(
     if !library.categories.iter().any(|category| category.id == target) {
         return Err("接收项目的分组已不存在。".to_string());
     }
-    let selected: HashSet<_> = library.items.iter().filter(|item| item.category == source)
+    let selected: HashSet<_> = library.items.iter().filter(|item| item.category == source && !item.pinned)
         .map(|item| item.id.clone()).collect();
-    let moving = desktop::transfer_items(library, source, target, &selected, columns)?;
+    let moving = desktop::transfer_items(library, source, target, &selected, size)?;
+    for item in library.items.iter_mut().filter(|i| i.pinned && i.category == source) {
+        item.category = target.to_string();
+    }
     library.categories.retain(|category| category.id != source);
     Ok(moving.len())
 }
@@ -101,7 +104,7 @@ mod tests {
         assert!(save_category(&mut library, "new", &"字".repeat(21), "star", false).is_err());
         for (source, target) in [("General", "work"), ("work", "work"),
             ("missing", "General"), ("work", "missing")] {
-            assert!(delete_category(&mut library, source, target, 4).is_err());
+            assert!(delete_category(&mut library, source, target, desktop::PageSize::new(4, 8)).is_err());
         }
         assert_eq!(serde_json::to_value(&library).unwrap(), before);
     }
@@ -121,7 +124,7 @@ mod tests {
         }
         let original_order = library.item_order.clone();
         let unrelated = serde_json::to_value(&library.items[4]).unwrap();
-        assert_eq!(delete_category(&mut library, "work", "General", 4).unwrap(), 2);
+        assert_eq!(delete_category(&mut library, "work", "General", desktop::PageSize::new(4, 8)).unwrap(), 2);
         assert_eq!(library.items.len(), 5);
         assert_eq!(library.item_order, original_order);
         assert_eq!(serde_json::to_value(&library.items[4]).unwrap(), unrelated);
@@ -144,7 +147,7 @@ mod tests {
         library.items.push(Item { id: "a".into(), category: "General".into(),
             grid_position: Some(GridPosition { row: 12, column: 2 }), ..Item::default() });
         let before = serde_json::to_value(&library.items).unwrap();
-        assert_eq!(delete_category(&mut library, "work", "other", 0).unwrap(), 0);
+        assert_eq!(delete_category(&mut library, "work", "other", desktop::PageSize::new(0, 8)).unwrap(), 0);
         assert_eq!(serde_json::to_value(&library.items).unwrap(), before);
     }
 }

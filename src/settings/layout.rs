@@ -20,7 +20,7 @@ pub const NAV_LABELS: [&str; PAGE_COUNT] = ["壁纸与外观", "搜索引擎", "
 pub const DESKTOP_PAGE_TITLES: [&str; DESKTOP_PAGE_COUNT] = ["外观", "时钟", "图标", "快捷键", "数据管理"];
 pub const PAGE_TITLES: [&str; PAGE_COUNT] = ["壁纸与外观", "搜索引擎", "图标样式", "快捷键", "数据管理"];
 pub const DESKTOP_PAGE_HINTS: [&str; DESKTOP_PAGE_COUNT] = [
-    "调整桌面启动器的主题、背景与左侧栏宽度。",
+    "调整桌面启动器的主题与背景。",
     "设置桌面时钟的显示、大小、颜色和文字阴影。",
     "调整桌面图标的大小、圆角、透明度、间距和名称样式。",
     "设置显示或隐藏桌面启动器的全局快捷键。",
@@ -246,7 +246,6 @@ pub enum SliderId {
     PanelShadowY,
     IconSize,
     IconRadius,
-    SidebarWidth,
     ClockSize,
     ShadowBlur,
     ShadowY,
@@ -255,7 +254,6 @@ pub enum SliderId {
     DesktopIconRadius,
     IconOpacity,
     IconGap,
-    IconMaxWidth,
     NameSize,
 }
 
@@ -1756,17 +1754,6 @@ fn build_desktop_appearance(state: &SettingsState, layout: &Layout) -> PageModel
     );
     b.card_end(card);
 
-    let card = b.card_begin(Some(Glyph::Grid), "启动器布局");
-    b.slider_row(
-        "左侧栏宽度",
-        Target::Slider(SliderId::SidebarWidth),
-        draft.theme.sidebar_width,
-        96,
-        320,
-        format!("{} px", draft.theme.sidebar_width),
-    );
-    b.card_end(card);
-
     let max_scroll = b.max_scroll();
     PageModel {
         widgets: b.widgets,
@@ -1970,14 +1957,6 @@ fn build_desktop_icons(state: &SettingsState, layout: &Layout) -> PageModel {
         0,
         240,
         format!("{} px", icon.gap),
-    );
-    b.slider_row(
-        "网格最大宽度",
-        Target::Slider(SliderId::IconMaxWidth),
-        icon.max_width,
-        40,
-        100,
-        format!("{}%", icon.max_width),
     );
     b.card_end(card);
 
@@ -2449,7 +2428,7 @@ mod tests {
                 assert!(model.max_scroll >= 0);
             }
         }
-        let (mut state, layout) =
+        let (state, layout) =
             state_route(Section::Desktop, 0, 1.0, WINDOW_LOGICAL_W, WINDOW_LOGICAL_H);
         let appearance = build_page(&state, &layout);
         assert!(appearance.hits.iter().any(|(target, _)| *target == Target::Toggle(ToggleId::ThemeDark)));
@@ -2464,13 +2443,6 @@ mod tests {
             .iter()
             .any(|(target, _)| *target == Target::Button(ButtonId::CaptureDesktopHotkey)));
         assert_eq!(appearance.scroll_rect.right, layout.content.right);
-        // The background preview pushes the sidebar width slider below the fold.
-        state.scroll = appearance.max_scroll;
-        let scrolled = build_page(&state, &layout);
-        assert!(scrolled
-            .hits
-            .iter()
-            .any(|(target, _)| *target == Target::Slider(SliderId::SidebarWidth)));
         let (state, layout) =
             state_route(Section::Desktop, 3, 1.0, WINDOW_LOGICAL_W, WINDOW_LOGICAL_H);
         let hotkeys = build_page(&state, &layout);

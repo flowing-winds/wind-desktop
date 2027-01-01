@@ -42,7 +42,7 @@ impl Drop for CaptureGuard {
     fn drop(&mut self) { CAPTURING.with(|cell| cell.set(self.0)); }
 }
 
-/// Only the visible card viewport is retained; wallpaper, clock and rail stay live.
+/// Only the visible card viewport is retained; wallpaper, clock, dots and pinned row stay live.
 struct Layer {
     image: *mut GpImage,
     bitmap: Bitmap,
@@ -65,7 +65,6 @@ struct CachedPage {
     placements: Vec<Placement>,
     hits: Vec<CardHit>,
     missing_paths: HashMap<String, bool>,
-    max_scroll: i32,
     grid_top: i32,
     grid_bottom: i32,
 }
@@ -162,12 +161,12 @@ impl Layer {
         let destination = unsafe { std::slice::from_raw_parts_mut(target.bitmap.bits,
             (target.bitmap.width * target.bitmap.height * 4) as usize) };
         for rect in &self.regions {
-            let moved = RECT { left: self.bounds.left + rect.left, top: self.bounds.top + rect.top + offset,
-                right: self.bounds.left + rect.right, bottom: self.bounds.top + rect.bottom + offset };
+            let moved = RECT { left: self.bounds.left + rect.left + offset, top: self.bounds.top + rect.top,
+                right: self.bounds.left + rect.right + offset, bottom: self.bounds.top + rect.bottom };
             let Some(visible) = super::intersect_rect(moved, target.bounds) else { continue; };
             for y in visible.top..visible.bottom {
-                let source_start = (((y - self.bounds.top - offset) * self.bitmap.width
-                    + visible.left - self.bounds.left) * 4) as usize;
+                let source_start = (((y - self.bounds.top) * self.bitmap.width
+                    + visible.left - self.bounds.left - offset) * 4) as usize;
                 let target_start = (((y - target.bounds.top) * target.bitmap.width
                     + visible.left - target.bounds.left) * 4) as usize;
                 let bytes = ((visible.right - visible.left) * 4) as usize;
@@ -187,8 +186,8 @@ impl Layer {
         let opacity = (alpha.clamp(0.0, 1.0)*255.0).round() as u8;
         if opacity == 0 { return; }
         for rect in &self.regions {
-            let moved = RECT { left: self.bounds.left+rect.left, top: self.bounds.top+rect.top+offset,
-                right: self.bounds.left+rect.right, bottom: self.bounds.top+rect.bottom+offset };
+            let moved = RECT { left: self.bounds.left + rect.left + offset, top: self.bounds.top + rect.top,
+                right: self.bounds.left + rect.right + offset, bottom: self.bounds.top + rect.bottom };
             let Some(visible) = super::intersect_rect(moved, target.bounds) else { continue; };
             let width = visible.right-visible.left;
             let height = visible.bottom-visible.top;
@@ -196,7 +195,7 @@ impl Layer {
             // alpha channel, so rapid retargets need no Rust pixel-by-pixel loop.
             unsafe { AlphaBlend(target.bitmap.hdc, visible.left-target.bounds.left,
                 visible.top-target.bounds.top, width, height, self.bitmap.hdc,
-                visible.left-self.bounds.left, visible.top-self.bounds.top-offset, width, height,
+                visible.left-self.bounds.left-offset, visible.top-self.bounds.top, width, height,
                 BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0,
                     SourceConstantAlpha: opacity, AlphaFormat: AC_SRC_ALPHA as u8 }); }
         }
@@ -210,14 +209,14 @@ impl Layer {
                 let Some(clip) = super::intersect_rect(self.bounds, dirty) else { return; };
                 let alpha = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
                 for rect in &self.regions {
-                    let destination = RECT { left: rect.left + self.bounds.left,
-                        top: rect.top + self.bounds.top + offset,
-                        right: rect.right + self.bounds.left, bottom: rect.bottom + self.bounds.top + offset };
+                    let destination = RECT { left: rect.left + self.bounds.left + offset,
+                        top: rect.top + self.bounds.top,
+                        right: rect.right + self.bounds.left + offset, bottom: rect.bottom + self.bounds.top };
                     let Some(visible) = super::intersect_rect(destination, clip) else { continue; };
                     let width = visible.right - visible.left;
                     let height = visible.bottom - visible.top;
                     unsafe { AlphaBlend(target.hdc, visible.left, visible.top, width, height, self.bitmap.hdc,
-                        visible.left - self.bounds.left, visible.top - self.bounds.top - offset, width, height,
+                        visible.left - self.bounds.left - offset, visible.top - self.bounds.top, width, height,
                         BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0,
                             SourceConstantAlpha: alpha, AlphaFormat: AC_SRC_ALPHA as u8 }); }
                 }
@@ -229,7 +228,7 @@ impl Layer {
         let width = self.bounds.right - self.bounds.left;
         let height = self.bounds.bottom - self.bounds.top;
         unsafe {
-            GdipDrawImageRectRectI(graphics, self.image, self.bounds.left, self.bounds.top + offset,
+            GdipDrawImageRectRectI(graphics, self.image, self.bounds.left + offset, self.bounds.top,
                 width, height, 0, 0, width, height, UnitPixel, opacity.0 as _, 0, null_mut());
         }
     }
@@ -249,21 +248,21 @@ pub(super) struct GroupTransition {
 
 #[derive(Debug)]
 struct Frame {
-    outgoing_y: i32,
-    incoming_y: i32,
+    outgoing_x: i32,
+    incoming_x: i32,
 }
 
 impl Frame {
     fn at(elapsed: Duration, direction: i32, distance: i32) -> Self {
         let progress = (elapsed.as_secs_f32() / DURATION.as_secs_f32()).clamp(0.0, 1.0);
         // Smootherstep starts and ends with zero velocity and acceleration,
-        // keeping a full-page push calm even when the viewport is tall.
+        // keeping a full-page push calm even when the viewport is wide.
         let eased = progress * progress * progress
             * (progress * (progress * 6.0 - 15.0) + 10.0);
         let travel = (eased * distance as f32).round() as i32;
         Self {
-            outgoing_y: -travel * direction,
-            incoming_y: (distance - travel) * direction,
+            outgoing_x: -travel * direction,
+            incoming_x: (distance - travel) * direction,
         }
     }
 }
@@ -284,16 +283,16 @@ impl GroupTransition {
             // background afterwards, retaining native ClearType subpixels.
             GdipSetInterpolationMode(graphics, InterpolationModeNearestNeighbor);
         }
-        self.outgoing.paint(graphics, frame.outgoing_y, 1.0);
-        self.incoming.paint(graphics, frame.incoming_y, 1.0);
+        self.outgoing.paint(graphics, frame.outgoing_x, 1.0);
+        self.incoming.paint(graphics, frame.incoming_x, 1.0);
         unsafe { GdipRestoreGraphics(graphics, saved); }
     }
 
     fn paint(&self, graphics: *mut GpGraphics, names: &mut NameLabels, now: Instant) {
         let frame = self.frame(now);
         self.paint_images(graphics, &frame);
-        names.paint(graphics, &self.outgoing.labels, frame.outgoing_y, 1.0, self.incoming.bounds);
-        names.paint(graphics, &self.incoming.labels, frame.incoming_y, 1.0, self.incoming.bounds);
+        names.paint(graphics, &self.outgoing.labels, frame.outgoing_x, 1.0, self.incoming.bounds);
+        names.paint(graphics, &self.incoming.labels, frame.incoming_x, 1.0, self.incoming.bounds);
     }
 
     fn snapshot(&self, bounds: RECT, now: Instant) -> Option<Layer> {
@@ -301,19 +300,19 @@ impl GroupTransition {
         // into an RGBA snapshot would lose its destination-dependent coverage.
         let frame = self.frame(now);
         let mut layer = Layer::capture(bounds, |_| {})?;
-        self.outgoing.blend_native_into(&mut layer, frame.outgoing_y, 1.0);
-        self.incoming.blend_native_into(&mut layer, frame.incoming_y, 1.0);
+        self.outgoing.blend_native_into(&mut layer, frame.outgoing_x, 1.0);
+        self.incoming.blend_native_into(&mut layer, frame.incoming_x, 1.0);
         unsafe { GdiFlush(); }
         layer.regions = layer.occupied_regions();
-        for (source, offset) in [(&self.outgoing, frame.outgoing_y),
-            (&self.incoming, frame.incoming_y)] {
+        for (source, offset) in [(&self.outgoing, frame.outgoing_x),
+            (&self.incoming, frame.incoming_x)] {
             layer.labels.extend(source.labels.iter().filter_map(|label| label.transformed(offset, 1.0, bounds)));
         }
         Some(layer)
     }
 }
 
-/// Preserve the actual old poses, scroll and selection until the next paint can
+/// Preserve the actual old poses and selection until the next paint can
 /// capture them. Swapping this state avoids rebuilding the old group at its top.
 pub(super) struct OutgoingPage {
     category: String,
@@ -327,8 +326,6 @@ pub(super) struct OutgoingPage {
     hover_animations: HashMap<String, HoverAnimation>,
     missing_paths: HashMap<String, bool>,
     hits: Vec<CardHit>,
-    scroll: i32,
-    max_scroll: i32,
     grid_top: i32,
     grid_bottom: i32,
 }
@@ -347,7 +344,6 @@ impl OutgoingPage {
             hover_animations: std::mem::take(&mut ui.hover_animations),
             missing_paths: std::mem::take(&mut ui.missing_paths),
             hits: std::mem::take(&mut ui.card_hits),
-            scroll: ui.scroll_offset, max_scroll: ui.max_scroll,
             grid_top: ui.grid_top, grid_bottom: ui.grid_bottom,
         }
     }
@@ -364,8 +360,6 @@ impl OutgoingPage {
         swap(&mut self.hover_animations, &mut ui.hover_animations);
         swap(&mut self.missing_paths, &mut ui.missing_paths);
         swap(&mut self.hits, &mut ui.card_hits);
-        swap(&mut self.scroll, &mut ui.scroll_offset);
-        swap(&mut self.max_scroll, &mut ui.max_scroll);
         swap(&mut self.grid_top, &mut ui.grid_top);
         swap(&mut self.grid_bottom, &mut ui.grid_bottom);
     }
@@ -410,7 +404,7 @@ impl LauncherUi {
         let key = if reusable {
             serde_json::to_vec(&(&self.current_category, self.dpi,
                 [client.left,client.top,client.right,client.bottom,bounds.left,bounds.top,bounds.right,bounds.bottom],
-                self.scroll_offset, &app_data.settings.theme.icon, &app_data.settings.theme.mode,
+                &app_data.settings.theme.icon, &app_data.settings.theme.mode,
                 &app_data.paths.assets_dir, super::visible_items(&app_data.library, &self.current_category),
                 selection)).ok()
         } else { None };
@@ -421,7 +415,6 @@ impl LauncherUi {
             self.placements = cached.placements.clone();
             self.card_hits = cached.hits.clone();
             self.missing_paths = cached.missing_paths.clone();
-            self.max_scroll = cached.max_scroll;
             self.grid_top = cached.grid_top; self.grid_bottom = cached.grid_bottom;
             self.sync_card_motions(now);
             let layer = Rc::clone(&cached.layer);
@@ -442,7 +435,7 @@ impl LauncherUi {
         if let Some(key) = key {
             self.group_pages.insert(CachedPage { key, layer: Rc::clone(&layer), grid: self.grid,
                 placements: self.placements.clone(), hits: self.card_hits.clone(),
-                missing_paths: self.missing_paths.clone(), max_scroll: self.max_scroll,
+                missing_paths: self.missing_paths.clone(),
                 grid_top: self.grid_top, grid_bottom: self.grid_bottom });
         }
         Some(layer)
@@ -478,7 +471,7 @@ impl LauncherUi {
                 if let Some(incoming) = self.capture_group_layer(client, app_data, bounds) {
                     // Push the entire icon viewport as one page. Keeping both
                     // layers opaque removes the fade-out/disappearance effect.
-                    let distance = (bounds.bottom - bounds.top).max(1);
+                    let distance = (bounds.right - bounds.left).max(1);
                     self.group_transition = Some(GroupTransition {
                         outgoing, incoming, started: Instant::now(), direction,
                         distance,
@@ -654,7 +647,7 @@ mod tests {
             println!("transition_prepare_cached {width}x{height}: {:.2} ms", before.elapsed().as_secs_f64()*1000.0);
             assert!(Rc::ptr_eq(&incoming, &repeated));
             let transition = GroupTransition { outgoing, incoming, started: Instant::now(), direction: 1,
-                distance: bounds.bottom - bounds.top };
+                distance: bounds.right - bounds.left };
             let scene = Bitmap::new(width,height).unwrap();
             let target = Bitmap::new(width,height).unwrap();
             let mut graphics = null_mut();
@@ -719,7 +712,7 @@ mod tests {
             let incoming = ui.capture_group_layer(client(), &data, bounds).unwrap();
             assert!(!incoming.labels.is_empty());
             let transition = GroupTransition { outgoing, incoming, started: Instant::now(), direction: 1,
-                distance: bounds.bottom - bounds.top };
+                distance: bounds.right - bounds.left };
             for elapsed in [Duration::ZERO, DURATION] {
                 let actual = super::super::name_labels::tests::render(800, 600, 0xFF123751, |graphics|
                     transition.paint(graphics, &mut ui.name_labels, transition.started + elapsed));
@@ -760,13 +753,10 @@ mod tests {
         data.settings.theme.icon.size += 4;
         let restyled = ui.capture_group_layer(client(), &data, bounds).unwrap();
         assert!(!Rc::ptr_eq(&edited, &restyled));
-        ui.scroll_offset = 80;
-        let scrolled = ui.capture_group_layer(client(), &data, bounds).unwrap();
-        assert!(!Rc::ptr_eq(&restyled, &scrolled));
         let larger = RECT { right: 900, ..client() };
         let bounds = ui.cards_viewport(larger, &data.settings.theme);
         let resized = ui.capture_group_layer(larger, &data, bounds).unwrap();
-        assert!(!Rc::ptr_eq(&scrolled, &resized));
+        assert!(!Rc::ptr_eq(&restyled, &resized));
         assert!(ui.group_pages.pages.len() <= 3 && ui.group_pages.bytes() <= 64*1024*1024);
         ui.set_dpi(144);
         assert!(ui.group_pages.pages.is_empty());
@@ -794,43 +784,57 @@ mod tests {
     fn full_page_push_reverses_without_fading_and_settles_at_exact_endpoints() {
         let distance = 480;
         let start = Frame::at(Duration::ZERO, 1, distance);
-        assert_eq!((start.outgoing_y, start.incoming_y), (0, distance));
+        assert_eq!((start.outgoing_x, start.incoming_x), (0, distance));
         let end = Frame::at(DURATION, 1, distance);
-        assert_eq!((end.outgoing_y, end.incoming_y), (-distance, 0));
+        assert_eq!((end.outgoing_x, end.incoming_x), (-distance, 0));
         let first = Frame::at(Duration::from_millis(1), 1, distance);
         let middle = Frame::at(DURATION / 2, 1, distance);
-        assert!(first.outgoing_y.abs() <= 1, "the page starts gently");
-        assert!(middle.outgoing_y.abs() > first.outgoing_y.abs(), "the page gains speed smoothly");
+        assert!(first.outgoing_x.abs() <= 1, "the page starts gently");
+        assert!(middle.outgoing_x.abs() > first.outgoing_x.abs(), "the page gains speed smoothly");
         let mut previous_travel = 0;
         for millis in 0..=400 {
             let forward = Frame::at(Duration::from_millis(millis), 1, distance);
             let reverse = Frame::at(Duration::from_millis(millis), -1, distance);
-            let travel = -forward.outgoing_y;
+            let travel = -forward.outgoing_x;
             assert!(travel >= previous_travel && travel <= distance);
-            assert_eq!(forward.outgoing_y, -reverse.outgoing_y);
-            assert_eq!(forward.incoming_y, -reverse.incoming_y);
-            assert_eq!(forward.incoming_y - forward.outgoing_y, distance);
+            assert_eq!(forward.outgoing_x, -reverse.outgoing_x);
+            assert_eq!(forward.incoming_x, -reverse.incoming_x);
+            assert_eq!(forward.incoming_x - forward.outgoing_x, distance);
             previous_travel = travel;
         }
     }
 
     #[test]
-    fn switching_preserves_the_old_scroll_blocks_cards_and_releases_the_final_frame() {
+    fn page_capture_omits_pinned_labels_but_retains_their_hit_targets() {
+        let mut data = data();
+        data.library.items[1].pinned = true;
+        let mut ui = LauncherUi::new(&data, 96);
+        let bounds = ui.cards_viewport(client(), &data.settings.theme);
+        for category in ["General", "work"] {
+            ui.current_category = category.into();
+            let layer = ui.capture_group_layer(client(), &data, bounds).unwrap();
+            assert_eq!(layer.labels.len(), 1);
+            let fixed = ui.card_hits.iter().find(|hit| hit.item_id == "b").unwrap();
+            assert!(fixed.rect.top >= bounds.bottom);
+            assert_eq!(ui.item_at(fixed.rect.left + 1, fixed.rect.top + 1).as_deref(), Some("b"));
+        }
+    }
+
+    #[test]
+    fn switching_preserves_the_old_selection_blocks_cards_and_releases_the_final_frame() {
         let data = data();
         for dpi in [96, 144, 192] {
             let mut ui = LauncherUi::new(&data, dpi);
             let bounds = ui.cards_viewport(client(), &data.settings.theme);
             let _first = ui.capture_group_layer(client(), &data, bounds).expect("initial page");
-            ui.scroll_offset = ui.max_scroll.min(120);
             ui.select_item("b");
             assert!(ui.select_category("work"));
             let pending = ui.pending_group.as_ref().expect("old state");
-            assert!(pending.scroll > 0);
+            assert!(pending.grid.is_some());
             assert!(pending.selection.contains("b"));
-            assert_eq!(ui.scroll_offset, 0);
             assert!(paint_transition(&mut ui, &data, true));
             assert!(ui.pending_group.is_none());
-            assert_eq!(ui.group_transition.as_ref().unwrap().distance, bounds.bottom - bounds.top);
+            assert_eq!(ui.group_transition.as_ref().unwrap().distance, bounds.right - bounds.left);
             let hit = ui.card_hits.first().expect("incoming layout").rect;
             assert!(ui.item_at(hit.left+1, hit.top+1).is_none());
             assert!(!ui.pointer_down(hit.left+1, hit.top+1, false, false));

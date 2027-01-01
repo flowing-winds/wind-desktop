@@ -41,10 +41,10 @@ impl Label {
 
     pub(super) fn transformed(&self, offset: i32, opacity: f32, bounds: RECT) -> Option<Self> {
         let mut label = self.clone();
-        label.rect.top += offset;
-        label.rect.bottom += offset;
-        label.clip.top += offset;
-        label.clip.bottom += offset;
+        label.rect.left += offset;
+        label.rect.right += offset;
+        label.clip.left += offset;
+        label.clip.right += offset;
         label.clip = intersect_rect(label.clip, bounds)?;
         label.opacity *= opacity;
         if ((label.color >> 24) as f32 * label.opacity).round() <= 0.0
@@ -82,7 +82,7 @@ impl Label {
 }
 
 fn moved(rect: RECT, offset: i32) -> RECT {
-    RECT { top: rect.top + offset, bottom: rect.bottom + offset, ..rect }
+    RECT { left: rect.left + offset, right: rect.right + offset, ..rect }
 }
 
 fn visible(label: &Label, offset: i32, clip: RECT) -> Option<RECT> {
@@ -411,6 +411,8 @@ pub(super) mod tests {
         assert_eq!(names.layouts.len(), LAYOUT_LIMIT);
         let bounds = RECT { left: 0, top: 0, right: 300, bottom: 100 };
         let snapshot = first[0].transformed(7, 0.5, bounds).unwrap();
+        assert_eq!(snapshot.rect.left, first[0].rect.left + 7);
+        assert_eq!(snapshot.rect.top, first[0].rect.top);
         assert!(Rc::ptr_eq(first[0].prepared.as_ref().unwrap(), snapshot.prepared.as_ref().unwrap()));
         names.clear();
         let expected = render(300, 100, 0xFF172135, |graphics| native(graphics, &first[0]));

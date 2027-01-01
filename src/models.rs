@@ -374,6 +374,7 @@ pub struct Item {
     pub icon_scale: i32,
     pub color: Option<String>,
     pub category: String,
+    pub pinned: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grid_position: Option<GridPosition>,
     #[serde(flatten)]
@@ -392,6 +393,7 @@ impl Default for Item {
             icon_scale: 100,
             color: None,
             category: "General".to_string(),
+            pinned: false,
             grid_position: None,
             extra: ExtraFields::new(),
         }

@@ -115,9 +115,6 @@ fn apply_slider(state: &mut SettingsState, id: SliderId, track: RECT, x: i32) {
         SliderId::IconRadius => {
             state.draft.icon.radius = (fraction * 32.0).round() as i32;
         }
-        SliderId::SidebarWidth => {
-            state.desktop.theme.sidebar_width = 96 + (fraction * 224.0).round() as i32;
-        }
         SliderId::ClockSize => {
             let value = 16 + (fraction * 304.0).round() as i32;
             state.desktop.theme.clock.set_size_px(value);
@@ -142,9 +139,6 @@ fn apply_slider(state: &mut SettingsState, id: SliderId, track: RECT, x: i32) {
         }
         SliderId::IconGap => {
             state.desktop.theme.icon.gap = (fraction * 240.0).round() as i32;
-        }
-        SliderId::IconMaxWidth => {
-            state.desktop.theme.icon.max_width = 40 + (fraction * 60.0).round() as i32;
         }
         SliderId::NameSize => {
             state.desktop.theme.icon.name_size = 8 + (fraction * 40.0).round() as i32;

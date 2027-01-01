@@ -32,7 +32,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW,
     CreateSolidBrush, DeleteDC, DeleteObject, EndPaint, GetMonitorInfoW, InvalidateRect,
     MonitorFromPoint, MonitorFromWindow, ScreenToClient, SelectObject, SetBkColor, SetBkMode,
-    SetTextColor, UpdateWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
+    SetTextColor, UpdateWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     PAINTSTRUCT, SRCCOPY,
 };
 use windows_sys::Win32::System::Com::{
@@ -48,7 +48,7 @@ use windows_sys::Win32::UI::HiDpi::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, GetKeyState, RegisterHotKey, ReleaseCapture, SetActiveWindow, SetCapture, SetFocus,
     TrackMouseEvent, UnregisterHotKey, TRACKMOUSEEVENT, TME_LEAVE,
-    MOD_NOREPEAT, VK_A, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F, VK_F11, VK_LEFT,
+    MOD_NOREPEAT, VK_A, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F, VK_LEFT,
     VK_RETURN, VK_RIGHT, VK_UP,
 };
 use windows_sys::Win32::UI::Controls::Dialogs::{
@@ -71,8 +71,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos,
     SetWindowTextW, SendMessageW, ShowWindow, TrackPopupMenu, TranslateMessage,
     CS_DBLCLKS,
-    CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HTCAPTION, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
-    HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, ICON_BIG, ICON_SMALL, IDC_ARROW,
+    CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HTCLIENT, ICON_BIG, ICON_SMALL, IDC_ARROW,
     MB_ICONERROR,
     MB_OK, MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE,
     SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
@@ -80,13 +79,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     TPM_RIGHTBUTTON, TPM_RETURNCMD,
     HWND_TOP,
     WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY,
-    WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HOTKEY,
+    WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_DISPLAYCHANGE, WM_GETMINMAXINFO, WM_HOTKEY,
     WM_KEYDOWN,
     WM_NCCALCSIZE, WM_NCHITTEST, WM_SYSKEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SETFONT, WM_SETICON,
     WM_SIZE, WM_TIMER,
-    WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX,
-    WS_OVERLAPPEDWINDOW, WS_TABSTOP,
+    WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_POPUP, WS_TABSTOP,
 };
 
 type SubclassProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM, usize, usize) -> LRESULT;
@@ -144,8 +142,6 @@ extern "system" {
 const TIMER_ID: usize = 1;
 const PREVIEW_TIMER_ID: usize = 2;
 const HOVER_TIMER_ID: usize = 3;
-const POINTER_TIMER_ID: usize = 4;
-const POINTER_SCROLL_MS: u32 = 30;
 const PREVIEW_REDRAW_DELAY_MS: u32 = 32;
 // WM_TIMER rounds to the system tick. A 16 ms request can take two
 // 15.6 ms ticks (about 32 FPS); the minimum request allows one tick per frame.
@@ -160,19 +156,8 @@ const WINDOW_TITLE: &str = "Wind Desktop";
 // not depend on Win11-only constant names exposed by windows-sys.
 const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
 const DWMWCP_DONOTROUND: i32 = 1;
-const DWMWCP_ROUND: i32 = 2;
 const DWMWA_BORDER_COLOR: u32 = 34;
 const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
-// F11 toggles between a monitor-sized surface and a floating window. Both
-// modes stay borderless; the windowed size is 96 DPI logical pixels.
-const WINDOWED_WIDTH: i32 = 1280;
-const WINDOWED_HEIGHT: i32 = 720;
-const WINDOWED_MIN_WIDTH: i32 = 720;
-const WINDOWED_MIN_HEIGHT: i32 = 480;
-// Strip at the top of the windowed surface that behaves like a caption.
-const WINDOW_DRAG_BAR: i32 = 28;
-// Grip width used for hit-testing the resize edges.
-const WINDOW_RESIZE_BORDER: i32 = 6;
 const MUTEX_NAME: &str = "Local\\WindDesktop.Rust.SingleInstance";
 const TASKBAR_CREATED_MESSAGE: &str = "TaskbarCreated";
 const WM_APP: u32 = 0x8000;
@@ -195,10 +180,12 @@ const ID_MENU_ADD_FILE: usize = 2001;
 const ID_MENU_ADD_FOLDER: usize = 2002;
 const ID_MENU_ADD_URL: usize = 2003;
 const ID_MENU_SEARCH: usize = 2004;
+const ID_MENU_OVERVIEW: usize = 2005;
 const ID_ITEM_OPEN: usize = 2101;
 const ID_ITEM_REVEAL: usize = 2102;
 const ID_ITEM_EDIT: usize = 2103;
 const ID_ITEM_DELETE: usize = 2104;
+const ID_ITEM_PIN: usize = 2105;
 const ID_CATEGORY_EDIT: usize = 2202;
 const ID_CATEGORY_DESTINATION_BASE: usize = 5001;
 const EDIT_CATEGORY_NAME_ID: usize = 3010;
@@ -249,22 +236,9 @@ impl Drop for OwnedHandle {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum WindowMode {
-    Fullscreen,
-    Windowed,
-}
-
-impl WindowMode {
-    fn is_fullscreen(self) -> bool {
-        matches!(self, Self::Fullscreen)
-    }
-}
-
 struct AppState {
     hwnd: HWND,
     monitor_rect: RECT,
-    window_mode: WindowMode,
     tray_added: bool,
     hotkey_registered: bool,
     hotkey_id: i32,
@@ -714,29 +688,8 @@ fn monitor_rect_of_window(hwnd: HWND) -> RECT {
         .unwrap_or_else(|| monitor_rect_at_cursor())
 }
 
-fn work_rect_of_window(hwnd: HWND) -> RECT {
-    monitor_info_at(hwnd)
-        .map(|info| info.rcWork)
-        .unwrap_or_else(|| monitor_rect_at_cursor())
-}
-
-/// Centre the floating window inside the monitor work area. `WINDOWED_*` are
-/// 96 DPI logical pixels, so the window keeps the same visual size on scaled
-/// displays instead of shrinking.
-fn windowed_rect(work: RECT, dpi: u32) -> RECT {
-    let work_width = (work.right - work.left).max(1);
-    let work_height = (work.bottom - work.top).max(1);
-    let width = scale_px(WINDOWED_WIDTH, dpi).min(work_width);
-    let height = scale_px(WINDOWED_HEIGHT, dpi).min(work_height);
-    let left = work.left + (work_width - width) / 2;
-    let top = work.top + (work_height - height) / 2;
-    RECT { left, top, right: left + width, bottom: top + height }
-}
-
-/// A monitor-sized surface must stay square; the floating window looks better
-/// with the Windows 11 system corners.
-fn set_window_corners(hwnd: HWND, mode: WindowMode) {
-    let preference = if mode.is_fullscreen() { DWMWCP_DONOTROUND } else { DWMWCP_ROUND };
+fn set_window_corners(hwnd: HWND) {
+    let preference = DWMWCP_DONOTROUND;
     unsafe {
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -747,44 +700,7 @@ fn set_window_corners(hwnd: HWND, mode: WindowMode) {
     }
 }
 
-unsafe fn toggle_window_mode(hwnd: HWND) {
-    let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState;
-    if state.is_null() {
-        return;
-    }
-
-    cancel_pointer_window(state);
-    if GetCapture() == hwnd {
-        ReleaseCapture();
-    }
-
-    let next = if (*state).window_mode.is_fullscreen() {
-        WindowMode::Windowed
-    } else {
-        WindowMode::Fullscreen
-    };
-
-    let monitor = monitor_rect_of_window(hwnd);
-    (*state).monitor_rect = monitor;
-    let rect = if next.is_fullscreen() {
-        monitor
-    } else {
-        windowed_rect(work_rect_of_window(hwnd), (*state).ui.dpi())
-    };
-
-    (*state).window_mode = next;
-    set_window_corners(hwnd, next);
-    apply_monitor_rect(hwnd, rect);
-    (*state).ui.reset_hover();
-    (*state).ui.hide_sidebar();
-    (*state).scene_dirty = true;
-    invalidate_window(hwnd);
-}
-
-/// Push the current pointer position through the hit tables right after the
-/// window appears. Windows only sends WM_MOUSEMOVE when the pointer actually
-/// moves, so a freshly shown window would otherwise keep stale hover state and
-/// ignore the sidebar hot zone until the user jiggles the mouse.
+/// Refresh hover on show even if the pointer has not moved.
 unsafe fn sync_pointer_hover(hwnd: HWND) {
     let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState;
     if state.is_null() {
@@ -850,17 +766,9 @@ unsafe fn show_window(hwnd: HWND) {
     let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState;
     if !state.is_null() {
         (*state).ui.prepare_add_dialog_icon(&(*state).app_data);
-        if (*state).window_mode.is_fullscreen() {
-            let rect = monitor_rect_at_cursor();
-            (*state).monitor_rect = rect;
-            apply_monitor_rect(hwnd, rect);
-        } else if MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL).is_null() {
-            // The floating window lost its monitor; bring it back on the one
-            // under the pointer instead of leaving it off-screen.
-            let rect = monitor_rect_at_cursor();
-            (*state).monitor_rect = rect;
-            apply_monitor_rect(hwnd, windowed_rect(rect, (*state).ui.dpi()));
-        }
+        let rect = monitor_rect_at_cursor();
+        (*state).monitor_rect = rect;
+        apply_monitor_rect(hwnd, rect);
     }
     // Mark the whole client area dirty and paint synchronously: the card hit
     // table and grid bounds are rebuilt inside paint, and a mouse message that
@@ -1097,11 +1005,6 @@ unsafe fn invalidate_dialog_preview(state: *mut AppState) {
     }
 }
 
-unsafe fn invalidate_sidebar(state: *mut AppState) {
-    let rect = (*state).ui.sidebar_paint_rect(dialog_client_rect((*state).hwnd));
-    InvalidateRect((*state).hwnd, &rect, 0);
-}
-
 unsafe fn invalidate_canvas(state: *mut AppState) {
     if let Some(rect) = (*state).ui.canvas_rect() {
         InvalidateRect((*state).hwnd, &rect, 0);
@@ -1110,15 +1013,13 @@ unsafe fn invalidate_canvas(state: *mut AppState) {
 
 unsafe fn invalidate_group_switch(state: *mut AppState) {
     // Group changes do not alter wallpaper or clock. Keep the scene cache and
-    // refresh only the moving content and the selected rail button.
+    // refresh only the moving content and pagination dots.
     if let Some(rect) = (*state).ui.canvas_rect() { InvalidateRect((*state).hwnd, &rect, 0); }
     else { InvalidateRect((*state).hwnd, null(), 0); }
-    invalidate_sidebar(state);
     schedule_hover_frame(state);
 }
 
 unsafe fn cancel_pointer_window(state: *mut AppState) {
-    KillTimer((*state).hwnd, POINTER_TIMER_ID);
     if (*state).ui.cancel_pointer() {
         if GetCapture() == (*state).hwnd { ReleaseCapture(); }
         invalidate_window((*state).hwnd);
@@ -1128,7 +1029,8 @@ unsafe fn cancel_pointer_window(state: *mut AppState) {
 
 unsafe fn save_desktop_placement(state: *mut AppState, placements: &[desktop::Placement]) {
     let previous = (*state).app_data.library.clone();
-    desktop::save_positions(&mut (*state).app_data.library, placements);
+    desktop::save_screen(&mut (*state).app_data.library, (*state).ui.current_category(),
+        placements, (*state).ui.page_size());
     if let Err(error) = (*state).app_data.save_library() {
         (*state).app_data.library = previous;
         (*state).ui.restore_positions(&(*state).app_data.library);
@@ -1137,8 +1039,8 @@ unsafe fn save_desktop_placement(state: *mut AppState, placements: &[desktop::Pl
 }
 
 unsafe fn save_category_transfer(state: *mut AppState, source: &str, target: &str, ids: &[String]) {
-    let columns = (*state).ui.columns();
-    match (*state).app_data.transfer_items(source, target, ids, columns) {
+    let page_size = (*state).ui.page_size();
+    match (*state).app_data.transfer_items(source, target, ids, page_size) {
         Ok(moved) => {
             for id in &moved { (*state).ui.remove_item(id); }
             (*state).ui.restore_positions(&(*state).app_data.library);
@@ -1159,11 +1061,11 @@ unsafe fn import_dropped_files(state: *mut AppState, drop: HDROP) {
     cancel_pointer_window(state);
     let mut point: POINT = zeroed();
     if DragQueryPoint(files.0, &mut point) == 0 { return; }
-    let target = (*state).ui.drop_position(point.x, point.y);
+    let Some(target) = (*state).ui.drop_position(point.x, point.y) else { return; };
     let category = (*state).ui.current_category().to_string();
-    let columns = (*state).ui.columns();
+    let size = (*state).ui.page_size();
     let mut existing: HashSet<String> = (*state).app_data.library.items.iter()
-        .filter(|item| item.category == category)
+        .filter(|item| item.pinned || item.category == category)
         .map(|item| item.path.to_lowercase()).collect();
     let count = DragQueryFileW(files.0, u32::MAX, null_mut(), 0);
     let mut items = Vec::new();
@@ -1188,7 +1090,10 @@ unsafe fn import_dropped_files(state: *mut AppState, drop: HDROP) {
     }
     if !items.is_empty() {
         let previous = (*state).app_data.library.clone();
-        let ids = desktop::insert_items(&mut (*state).app_data.library, &category, items, target, columns);
+        let ids = match desktop::insert_items(&mut (*state).app_data.library, &category, items, Some(target), size) {
+            Ok(ids) => ids,
+            Err(error) => { show_error((*state).hwnd, "未添加项目", &error); return; }
+        };
         if let Err(error) = (*state).app_data.save_library() {
             (*state).app_data.library = previous;
             show_error((*state).hwnd, "添加失败", &format!("无法保存拖入的项目：{error}"));
@@ -1203,9 +1108,6 @@ unsafe fn import_dropped_files(state: *mut AppState, drop: HDROP) {
 
 unsafe fn schedule_hover_frame(state: *mut AppState) {
     for rect in (*state).ui.hover_dirty_rects() {
-        InvalidateRect((*state).hwnd, &rect, 0);
-    }
-    if let Some(rect) = (*state).ui.sidebar_dirty_rect(dialog_client_rect((*state).hwnd)) {
         InvalidateRect((*state).hwnd, &rect, 0);
     }
     sync_interaction_timer(state);
@@ -1362,6 +1264,21 @@ unsafe fn close_add_dialog_window(state: *mut AppState) {
     invalidate_window((*state).hwnd);
 }
 
+unsafe fn open_overview_window(state: *mut AppState) {
+    if state.is_null() || (*state).ui.modal_active() { return; }
+    cancel_pointer_window(state);
+    (*state).ui.open_overview(&(*state).app_data.library);
+    sync_interaction_timer(state);
+    (*state).scene_dirty = true;
+    SetFocus((*state).hwnd);
+    invalidate_window((*state).hwnd);
+}
+
+unsafe fn close_overview_window(state: *mut AppState) {
+    (*state).ui.close_overview();
+    invalidate_window((*state).hwnd);
+}
+
 unsafe fn open_category_dialog_window(state: *mut AppState, mode: ui::CategoryDialogMode) {
     if state.is_null() || (*state).ui.modal_active() { return; }
     if matches!(&mode, ui::CategoryDialogMode::Delete(id) if id == "General") { return; }
@@ -1407,7 +1324,7 @@ unsafe fn save_category_dialog(state: *mut AppState) {
     }
     let Some(data) = (*state).ui.category_dialog_data() else { return; };
     let previous = (*state).app_data.library.clone();
-    let columns = (*state).ui.columns();
+    let size = (*state).ui.page_size();
     let mut next_category = (*state).ui.current_category().to_string();
     let result = match &data.mode {
         ui::CategoryDialogMode::Create => {
@@ -1418,7 +1335,7 @@ unsafe fn save_category_dialog(state: *mut AppState) {
             categories::save_category(&mut (*state).app_data.library, id, &data.label, &data.icon, true),
         ui::CategoryDialogMode::Delete(id) => {
             if next_category == *id { next_category = data.target_id.clone(); }
-            categories::delete_category(&mut (*state).app_data.library, id, &data.target_id, columns).map(|_| ())
+            categories::delete_category(&mut (*state).app_data.library, id, &data.target_id, size).map(|_| ())
         }
     };
     let result = result.and_then(|_| (*state).app_data.save_library());
@@ -1429,7 +1346,6 @@ unsafe fn save_category_dialog(state: *mut AppState) {
         return;
     }
     (*state).ui.select_category(&next_category);
-    (*state).ui.reveal_category(&next_category, &(*state).app_data.library);
     (*state).ui.restore_positions(&(*state).app_data.library);
     close_category_dialog_window(state);
 }
@@ -1468,6 +1384,7 @@ unsafe fn show_category_menu(state: *mut AppState, category_id: &str) {
     DestroyMenu(menu);
     PostMessageW((*state).hwnd, WM_NULL, 0, 0);
     if command as usize == ID_CATEGORY_EDIT {
+        if (*state).ui.overview_active() { close_overview_window(state); }
         open_category_dialog_window(state, ui::CategoryDialogMode::Edit(category_id.into()));
     }
 }
@@ -1492,6 +1409,7 @@ unsafe fn show_launcher_menu(state: *mut AppState) {
     AppendMenuW(menu, MF_STRING, ID_MENU_ADD_FOLDER, add_folder.as_ptr());
     AppendMenuW(menu, MF_STRING, ID_MENU_ADD_URL, add_url.as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
+    AppendMenuW(menu, MF_STRING, ID_MENU_OVERVIEW, wide("屏幕总览").as_ptr());
     AppendMenuW(menu, MF_STRING, ID_MENU_SEARCH, wide("搜索\tCtrl+F").as_ptr());
     AppendMenuW(menu, MF_STRING, ID_SETTINGS, wide("设置").as_ptr());
     SetForegroundWindow(hwnd);
@@ -1510,6 +1428,7 @@ unsafe fn show_launcher_menu(state: *mut AppState) {
         ID_MENU_ADD_FILE => open_add_dialog_window(state, ui::AddItemKind::File),
         ID_MENU_ADD_FOLDER => open_add_dialog_window(state, ui::AddItemKind::Folder),
         ID_MENU_ADD_URL => open_add_dialog_window(state, ui::AddItemKind::Url),
+        ID_MENU_OVERVIEW => open_overview_window(state),
         ID_MENU_SEARCH => open_search_window(state),
         ID_SETTINGS => open_settings_window(state),
         _ => {}
@@ -1551,6 +1470,8 @@ unsafe fn show_item_menu(state: *mut AppState, item_id: &str) {
         AppendMenuW(menu, MF_STRING, ID_ITEM_REVEAL, reveal.as_ptr());
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
+    AppendMenuW(menu, MF_STRING, ID_ITEM_PIN,
+        wide(if item.pinned { "移到当前屏幕" } else { "固定到底部" }).as_ptr());
     if !multiple { AppendMenuW(menu, MF_STRING, ID_ITEM_EDIT, edit.as_ptr()); }
     AppendMenuW(menu, MF_STRING, ID_ITEM_DELETE, delete.as_ptr());
 
@@ -1573,6 +1494,14 @@ unsafe fn show_item_menu(state: *mut AppState, item_id: &str) {
         }
         ID_ITEM_REVEAL => reveal_item(hwnd, &item),
         ID_ITEM_EDIT => open_edit_dialog_window(state, &item),
+        ID_ITEM_PIN => {
+            match (*state).ui.pin_selection(&item.id, !item.pinned) {
+                Ok(entries) => save_desktop_placement(state, &entries),
+                Err(error) => show_error(hwnd, "无法移动项目", &error),
+            }
+            invalidate_window(hwnd);
+            schedule_hover_frame(state);
+        }
         ID_ITEM_DELETE => {
             let _ = delete_items(state, &selected, true);
         }
@@ -1628,7 +1557,8 @@ unsafe fn delete_items(state: *mut AppState, item_ids: &[String], confirm: bool)
     }
 
     let previous_library = (*state).app_data.library.clone();
-    desktop::save_positions(&mut (*state).app_data.library, (*state).ui.placements());
+    desktop::save_screen(&mut (*state).app_data.library, (*state).ui.current_category(),
+        (*state).ui.placements(), (*state).ui.page_size());
     (*state).app_data.library.items.retain(|item| !ids.contains(item.id.as_str()));
     (*state).app_data.library.item_order.retain(|id| !ids.contains(id.as_str()));
     if let Err(error) = (*state).app_data.save_library() {
@@ -1992,8 +1922,12 @@ unsafe fn save_dialog_item(state: *mut AppState) -> bool {
         }
     } else {
         let category = item.category.clone();
-        let columns = (*state).ui.columns();
-        desktop::insert_items(&mut (*state).app_data.library, &category, vec![item], None, columns);
+        let size = (*state).ui.page_size();
+        if let Err(error) = desktop::insert_items(&mut (*state).app_data.library, &category, vec![item], None, size) {
+            (*state).ui.set_add_dialog_error(&error);
+            invalidate_window((*state).hwnd);
+            return false;
+        }
     }
     if let Err(error) = (*state).app_data.save_library() {
         (*state).app_data.library = previous_library;
@@ -2189,6 +2123,7 @@ unsafe extern "system" fn window_proc(
                 }
                 let scene_redrawn = (*state).scene_dirty;
                 if scene_redrawn {
+                    (*state).ui.prepare_layout(client, &mut (*state).app_data);
                     if let Some(scene) = (*state).scene_buffer.as_ref() {
                         (*state).ui.paint(scene.hdc, client, &(*state).app_data);
                         (*state).scene_dirty = false;
@@ -2320,73 +2255,23 @@ unsafe extern "system" fn window_proc(
             }
             0
         }
-        WM_TIMER if wparam == POINTER_TIMER_ID => {
-            if !state.is_null() && (*state).ui.pointer_scroll_tick() {
-                invalidate_window(hwnd);
-            }
-            0
-        }
         // Borderless launcher: the client area covers the whole window.
         // Both cases must return 0 without touching lParam. With wParam ==
         // FALSE, falling through to DefWindowProc shrinks the client area by
         // the caption height and the system then caches it, so the title bar
         // never disappears.
         WM_NCCALCSIZE => 0,
-        // Fullscreen: every point stays in the client area, because sizing and
-        // dragging are locked. Windowed: expose resize grips on the edges and a
-        // caption strip on top so the floating window can be moved around.
-        WM_NCHITTEST => {
-            if state.is_null() || (*state).window_mode.is_fullscreen() {
-                return HTCLIENT as LRESULT;
-            }
-            let (screen_x, screen_y) = point_from_lparam(lparam);
-            let mut point = POINT { x: screen_x, y: screen_y };
-            if ScreenToClient(hwnd, &mut point) == 0 {
-                return HTCLIENT as LRESULT;
-            }
-            let dpi = (*state).ui.dpi();
-            let mut client: RECT = zeroed();
-            GetClientRect(hwnd, &mut client);
-            let border = scale_px(WINDOW_RESIZE_BORDER, dpi);
-            let near_left = point.x < border;
-            let near_right = point.x >= client.right - border;
-            let near_top = point.y < border;
-            let near_bottom = point.y >= client.bottom - border;
-            if near_top && near_left { return HTTOPLEFT as LRESULT; }
-            if near_top && near_right { return HTTOPRIGHT as LRESULT; }
-            if near_bottom && near_left { return HTBOTTOMLEFT as LRESULT; }
-            if near_bottom && near_right { return HTBOTTOMRIGHT as LRESULT; }
-            if near_left { return HTLEFT as LRESULT; }
-            if near_right { return HTRIGHT as LRESULT; }
-            if near_top { return HTTOP as LRESULT; }
-            if near_bottom { return HTBOTTOM as LRESULT; }
-            if point.y < scale_px(WINDOW_DRAG_BAR, dpi) {
-                return HTCAPTION as LRESULT;
-            }
-            HTCLIENT as LRESULT
-        }
-        // Pin the surface to the monitor in fullscreen; in windowed mode only
-        // bound the minimum and maximum track size.
+        WM_NCHITTEST => HTCLIENT as LRESULT,
         WM_GETMINMAXINFO => {
             if !state.is_null() {
                 let monitor = (*state).monitor_rect;
                 let monitor_width = (monitor.right - monitor.left).max(1);
                 let monitor_height = (monitor.bottom - monitor.top).max(1);
                 let info = &mut *(lparam as *mut MINMAXINFO);
-                if (*state).window_mode.is_fullscreen() {
-                    info.ptMaxTrackSize = POINT { x: monitor_width, y: monitor_height };
-                    info.ptMinTrackSize = POINT { x: monitor_width, y: monitor_height };
-                    info.ptMaxSize = POINT { x: monitor_width, y: monitor_height };
-                    info.ptMaxPosition = POINT { x: 0, y: 0 };
-                } else {
-                    let dpi = (*state).ui.dpi();
-                    let min_width = scale_px(WINDOWED_MIN_WIDTH, dpi).min(monitor_width);
-                    let min_height = scale_px(WINDOWED_MIN_HEIGHT, dpi).min(monitor_height);
-                    info.ptMinTrackSize = POINT { x: min_width, y: min_height };
-                    info.ptMaxTrackSize = POINT { x: monitor_width, y: monitor_height };
-                    info.ptMaxSize = POINT { x: monitor_width, y: monitor_height };
-                    info.ptMaxPosition = POINT { x: 0, y: 0 };
-                }
+                info.ptMaxTrackSize = POINT { x: monitor_width, y: monitor_height };
+                info.ptMinTrackSize = info.ptMaxTrackSize;
+                info.ptMaxSize = info.ptMaxTrackSize;
+                info.ptMaxPosition = POINT { x: 0, y: 0 };
             }
             0
         }
@@ -2404,21 +2289,16 @@ unsafe extern "system" fn window_proc(
                 (*state).scene_buffer = None;
                 let monitor = monitor_rect_of_window(hwnd);
                 (*state).monitor_rect = monitor;
-                let rect = if (*state).window_mode.is_fullscreen() {
-                    monitor
-                } else {
-                    windowed_rect(work_rect_of_window(hwnd), dpi)
-                };
-                apply_monitor_rect(hwnd, rect);
+                apply_monitor_rect(hwnd, monitor);
                 invalidate_window(hwnd);
             }
             0
         }
-        WM_EXITSIZEMOVE => {
+        WM_DISPLAYCHANGE => {
             if !state.is_null() {
-                // A dragged window may have landed on another monitor; refresh
-                // the bounds that WM_GETMINMAXINFO and F11 rely on.
-                (*state).monitor_rect = monitor_rect_of_window(hwnd);
+                let monitor = monitor_rect_of_window(hwnd);
+                (*state).monitor_rect = monitor;
+                apply_monitor_rect(hwnd, monitor);
             }
             0
         }
@@ -2456,6 +2336,10 @@ unsafe extern "system" fn window_proc(
                         return 0;
                     }
                     return DefWindowProcW(hwnd,message,wparam,lparam);
+                }
+                if (*state).ui.overview_active() {
+                    if wparam as u16 == VK_ESCAPE { close_overview_window(state); }
+                    return 0;
                 }
                 if (*state).ui.category_dialog_active() {
                     match wparam as u16 {
@@ -2539,11 +2423,6 @@ unsafe extern "system" fn window_proc(
                             }
                         }
                     }
-                    VK_F11 => {
-                        if !(*state).ui.pointer_active() {
-                            toggle_window_mode(hwnd);
-                        }
-                    }
                     _ => {}
                 }
             }
@@ -2557,7 +2436,9 @@ unsafe extern "system" fn window_proc(
                 };
                 TrackMouseEvent(&mut tracking);
                 let (x, y) = point_from_lparam(lparam);
-                if (*state).ui.search_active() {
+                if (*state).ui.overview_active() {
+                    if (*state).ui.overview_mouse_move(x, y) { invalidate_window(hwnd); }
+                } else if (*state).ui.search_active() {
                     if (*state).ui.search_mouse_move(x, y, dialog_client_rect(hwnd)) { invalidate_window(hwnd); }
                 } else if (*state).ui.category_dialog_active() {
                     let client = dialog_client_rect(hwnd);
@@ -2567,9 +2448,8 @@ unsafe extern "system" fn window_proc(
                 } else if (*state).ui.pointer_active() {
                     (*state).ui.pointer_move(x, y);
                     invalidate_canvas(state);
-                    invalidate_sidebar(state);
                 } else if (*state).ui.mouse_move(x, y) {
-                    invalidate_sidebar(state);
+                    invalidate_canvas(state);
                 }
                 if !(*state).ui.modal_active()
                     && ((*state).ui.interaction_animation_active() || (*state).hover_timer_running) {
@@ -2584,7 +2464,7 @@ unsafe extern "system" fn window_proc(
                     if (*state).ui.search_mouse_leave() { invalidate_window(hwnd); }
                 } else if (*state).ui.mouse_leave() {
                     if (*state).ui.modal_active() { invalidate_window(hwnd); }
-                    else { invalidate_sidebar(state); }
+                    else { invalidate_canvas(state); }
                 }
                 if !(*state).ui.modal_active() { schedule_hover_frame(state); }
             }
@@ -2593,6 +2473,25 @@ unsafe extern "system" fn window_proc(
         WM_LBUTTONDOWN => {
             if !state.is_null() {
                 let (x, y) = point_from_lparam(lparam);
+                if (*state).ui.overview_active() {
+                    match (*state).ui.overview_action(x, y) {
+                        ui::OverviewAction::Close => close_overview_window(state),
+                        ui::OverviewAction::Create => {
+                            close_overview_window(state);
+                            open_category_dialog_window(state, ui::CategoryDialogMode::Create);
+                        }
+                        ui::OverviewAction::Select(id) => {
+                            close_overview_window(state);
+                            if (*state).ui.select_category(&id) { invalidate_group_switch(state); }
+                        }
+                        ui::OverviewAction::Page(page) => {
+                            (*state).ui.overview_page(page);
+                            invalidate_window(hwnd);
+                        }
+                        ui::OverviewAction::None => {}
+                    }
+                    return 0;
+                }
                 if (*state).ui.search_active() {
                     let client = dialog_client_rect(hwnd);
                     match (*state).ui.search_click(x, y, client) {
@@ -2638,9 +2537,8 @@ unsafe extern "system" fn window_proc(
                     invalidate_window(hwnd);
                 } else {
                     SetFocus(hwnd);
-                    if (*state).ui.sidebar_settings_at(x,y) { open_settings_window(state); return 0; }
-                    if (*state).ui.sidebar_add_at(x, y) {
-                        open_category_dialog_window(state, ui::CategoryDialogMode::Create);
+                    if (*state).ui.clock_at(x, y, dialog_client_rect(hwnd), &(*state).app_data.settings.theme) {
+                        open_overview_window(state);
                         return 0;
                     }
                     let previous_category = (*state).ui.current_category().to_string();
@@ -2650,7 +2548,6 @@ unsafe extern "system" fn window_proc(
                     }
                     if (*state).ui.pointer_active() {
                         SetCapture(hwnd);
-                        SetTimer(hwnd, POINTER_TIMER_ID, POINTER_SCROLL_MS, None);
                     }
                 }
             }
@@ -2660,12 +2557,12 @@ unsafe extern "system" fn window_proc(
             if !state.is_null() && (*state).ui.pointer_active() {
                 let (x, y) = point_from_lparam(lparam);
                 let drop = (*state).ui.pointer_up(x, y);
-                KillTimer(hwnd, POINTER_TIMER_ID);
                 ReleaseCapture();
                 match drop {
                     Some(ui::PointerDrop::Positions(placements)) => save_desktop_placement(state, &placements),
                     Some(ui::PointerDrop::Category { source, target, item_ids }) =>
                         save_category_transfer(state, &source, &target, &item_ids),
+                    Some(ui::PointerDrop::Full(error)) => show_error(hwnd, "无法移动项目", &error),
                     None => {}
                 }
                 invalidate_window(hwnd);
@@ -2702,22 +2599,10 @@ unsafe extern "system" fn window_proc(
                     }
                     return 0;
                 }
-                if (*state).ui.modal_active() {
-                    return 0;
-                }
                 let delta = wheel_delta_from_wparam(wparam);
-                if (*state).ui.pointer_over_sidebar() {
-                    if (*state).ui.sidebar_wheel(delta, (*state).app_data.library.categories.len()) {
-                        invalidate_sidebar(state);
-                    }
-                    return 0;
-                }
-                // The icon area has no scrollbar: a group that fits on screen
-                // hands the wheel to the group rail, and only content that
-                // really overflows scrolls first.
-                if (*state).ui.wheel(delta) {
-                    invalidate_window(hwnd);
-                } else if !(*state).ui.pointer_active()
+                if (*state).ui.overview_active() {
+                    if (*state).ui.overview_wheel(delta, &(*state).app_data.library) { invalidate_window(hwnd); }
+                } else if !(*state).ui.modal_active() && !(*state).ui.pointer_active()
                     && (*state).ui.wheel_category(delta, &(*state).app_data.library) {
                     invalidate_group_switch(state);
                 }
@@ -2726,15 +2611,17 @@ unsafe extern "system" fn window_proc(
         }
         WM_RBUTTONUP => {
             if !state.is_null() {
-                if (*state).ui.modal_active() {
+                let (x, y) = point_from_lparam(lparam);
+                if (*state).ui.overview_active() {
+                    if let ui::OverviewAction::Select(id) = (*state).ui.overview_action(x, y) {
+                        show_category_menu(state, &id);
+                    }
                     return 0;
                 }
-                let (x, y) = point_from_lparam(lparam);
+                if (*state).ui.modal_active() { return 0; }
                 cancel_pointer_window(state);
                 if let Some(category_id) = (*state).ui.category_at(x, y) {
                     show_category_menu(state, &category_id);
-                } else if (*state).ui.sidebar_at(x, y) {
-                    return 0;
                 } else if let Some(item_id) = (*state).ui.item_at(x, y) {
                     if !(*state).ui.is_selected(&item_id) { (*state).ui.select_item(&item_id); }
                     invalidate_window(hwnd);
@@ -2756,7 +2643,9 @@ unsafe extern "system" fn window_proc(
             0
         }
         WM_CLOSE => {
-            if !state.is_null() && (*state).ui.search_active() {
+            if !state.is_null() && (*state).ui.overview_active() {
+                close_overview_window(state);
+            } else if !state.is_null() && (*state).ui.search_active() {
                 close_search_window(state);
             } else if !state.is_null() && (*state).ui.category_dialog_active() {
                 close_category_dialog_window(state);
@@ -2918,7 +2807,7 @@ fn run() -> Result<(), String> {
             WS_EX_TOOLWINDOW,
             class_name.as_ptr(),
             title.as_ptr(),
-            (WS_OVERLAPPEDWINDOW & !WS_MAXIMIZEBOX) | WS_CLIPCHILDREN,
+            WS_POPUP | WS_CLIPCHILDREN,
             monitor_rect.left,
             monitor_rect.top,
             width,
@@ -2937,9 +2826,8 @@ fn run() -> Result<(), String> {
         SendMessageW(hwnd, WM_SETICON, ICON_BIG as WPARAM, app_icon::large() as LPARAM);
         SendMessageW(hwnd, WM_SETICON, ICON_SMALL as WPARAM, app_icon::small() as LPARAM);
 
-        // The launcher starts fullscreen, so the surface stays square and the
-        // DWM border line is dropped. F11 switches to a rounded floating window.
-        set_window_corners(hwnd, WindowMode::Fullscreen);
+        // Keep the fullscreen surface square and borderless.
+        set_window_corners(hwnd);
         let border = DWMWA_COLOR_NONE;
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -2955,7 +2843,6 @@ fn run() -> Result<(), String> {
         let mut state = AppState {
             hwnd,
             monitor_rect,
-            window_mode: WindowMode::Fullscreen,
             tray_added: false,
             hotkey_registered: false,
             hotkey_id: HOTKEY_ID,

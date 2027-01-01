@@ -276,7 +276,7 @@ impl LauncherUi {
         self.cancel_pointer();
         self.card_motions.clear();
         self.reset_hover();
-        self.hide_sidebar();
+        self.overview = None;
         self.search = Some(SearchState::default());
     }
 
@@ -849,7 +849,7 @@ mod tests {
         assert!(!ui.click(100, 250));
         assert!(!ui.mouse_move(100, 250));
         assert!(!ui.move_selection(super::super::SelectionMove::Right));
-        assert!(!ui.sidebar_settings_at(20, 20));
+        assert!(!ui.overview_active());
         ui.set_search_query("code", &library);
         ui.close_search();
         assert!(!ui.search_active());

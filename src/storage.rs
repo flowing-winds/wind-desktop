@@ -287,11 +287,11 @@ impl AppData {
     }
 
     pub fn transfer_items(
-        &mut self, source: &str, target: &str, ids: &[String], columns: u32,
+        &mut self, source: &str, target: &str, ids: &[String], size: desktop::PageSize,
     ) -> Result<Vec<String>, String> {
         let previous = self.library.clone();
         let selected = ids.iter().cloned().collect();
-        let moving = desktop::transfer_items(&mut self.library, source, target, &selected, columns)?;
+        let moving = desktop::transfer_items(&mut self.library, source, target, &selected, size)?;
         if !moving.is_empty() {
             if let Err(error) = self.save_library() {
                 self.library = previous;
@@ -967,7 +967,7 @@ mod tests {
             Item { id: "b".into(), ..Item::default() }];
         data.library.normalize();
         data.save_library().unwrap();
-        assert_eq!(data.transfer_items("General", "work", &["b".into(), "a".into()], 4).unwrap(), ["a", "b"]);
+        assert_eq!(data.transfer_items("General", "work", &["b".into(), "a".into()], crate::desktop::PageSize::new(4, 8)).unwrap(), ["a", "b"]);
         let persisted: Library = read_json_file(&data.paths.library_file).unwrap();
         let before = serde_json::to_value(&data.library).unwrap();
         assert_eq!(serde_json::to_value(persisted).unwrap(), before);
@@ -976,7 +976,7 @@ mod tests {
         let blocked = root.join("blocked");
         fs::write(&blocked, b"not a directory").unwrap();
         data.paths.backups_dir = blocked;
-        assert!(data.transfer_items("work", "General", &["a".into(), "b".into()], 4).is_err());
+        assert!(data.transfer_items("work", "General", &["a".into(), "b".into()], crate::desktop::PageSize::new(4, 8)).is_err());
         assert_eq!(serde_json::to_value(&data.library).unwrap(), before);
         assert_eq!(fs::read(&data.paths.library_file).unwrap(), bytes);
         fs::remove_dir_all(root).unwrap();

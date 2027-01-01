@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 
-use crate::models::{GridPosition, Item, Library};
+use crate::models::{Category, GridPosition, Item, Library};
 
 // Bound imported coordinates before converting them into pixel coordinates.
 pub const MAX_GRID_ROW: u32 = 10_000;
@@ -20,14 +20,114 @@ pub fn position_at(index: usize, columns: u32) -> GridPosition {
     GridPosition { column: (index % columns) as u32, row: (index / columns) as u32 }
 }
 
-pub fn ordered_items<'a>(library: &'a Library, category: &str) -> Vec<&'a Item> {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PageSize {
+    pub columns: u32,
+    pub rows: u32,
+}
+
+impl PageSize {
+    pub fn new(columns: u32, rows: u32) -> Self {
+        Self { columns: columns.max(1), rows: rows.max(1) }
+    }
+
+    pub fn capacity(self) -> usize { self.columns as usize * self.rows as usize }
+
+    fn check(self, pinned: bool, used: usize, adding: usize) -> Result<(), String> {
+        let limit = if pinned { self.columns as usize } else { self.capacity() };
+        if used.saturating_add(adding) > limit {
+            let area = if pinned { "固定行" } else { "该分组" };
+            return Err(format!("{area}最多放 {limit} 个图标，剩余 {} 个空位。", limit.saturating_sub(used)));
+        }
+        Ok(())
+    }
+}
+
+pub fn visible_items<'a>(library: &'a Library, category: &str) -> Vec<&'a Item> {
     let by_id: std::collections::HashMap<&str, &Item> = library.items.iter()
         .map(|item| (item.id.as_str(), item)).collect();
     let mut seen = HashSet::new();
     library.item_order.iter().filter_map(|id| by_id.get(id.as_str()).copied())
         .chain(library.items.iter())
-        .filter(|item| item.category == category && seen.insert(item.id.as_str()))
+        .filter(|item| (item.pinned || item.category == category) && seen.insert(item.id.as_str()))
         .collect()
+}
+
+pub fn ordered_items<'a>(library: &'a Library, category: &str) -> Vec<&'a Item> {
+    visible_items(library, category).into_iter().filter(|item| !item.pinned).collect()
+}
+
+// Retain valid saved cells first, then wrap displaced and out-of-bounds icons
+// into holes. Only legacy data can exceed capacity, handled by split_overflow.
+fn fit(mut entries: Vec<Placement>, size: PageSize) -> Vec<Placement> {
+    let mut occupied: HashSet<_> = entries.iter().map(|p| slot(p.position, size.columns)).collect();
+    let mut next = 0;
+    for entry in &mut entries {
+        if entry.position.row < size.rows { continue; }
+        while occupied.contains(&next) { next += 1; }
+        entry.position = position_at(next, size.columns);
+        occupied.insert(next);
+    }
+    entries.sort_by_key(|p| slot(p.position, size.columns));
+    entries
+}
+
+pub fn screen(items: &[&Item], size: PageSize) -> Vec<Placement> {
+    let (fixed, page): (Vec<_>, Vec<_>) = items.iter().copied().partition(|i| i.pinned);
+    let mut result = fit(arrange(&page, size.columns), size);
+    let pins = fit(arrange(&fixed, size.columns), PageSize::new(size.columns, 1));
+    result.extend(pins.into_iter().map(|mut p| { p.position.row = size.rows; p }));
+    result
+}
+
+// A smaller display or a legacy library must never make items inaccessible.
+// Run on layout changes only. The normal library save path persists edits.
+pub fn split_overflow(library: &mut Library, size: PageSize) {
+    let mut counts = std::collections::HashMap::<String, usize>::new();
+    let mut pins = 0;
+    for item in &library.items {
+        if item.pinned { pins += 1; }
+        else { *counts.entry(item.category.clone()).or_default() += 1; }
+    }
+    if pins > size.columns as usize {
+        let saved: Vec<_> = visible_items(library, "").into_iter().filter(|item| item.pinned).collect();
+        let extra: HashSet<_> = arrange(&saved, size.columns).into_iter().skip(size.columns as usize)
+            .map(|entry| entry.item_id).collect();
+        for item in library.items.iter_mut().filter(|i| extra.contains(&i.id)) {
+            item.pinned = false;
+            item.grid_position = None;
+            *counts.entry(item.category.clone()).or_default() += 1;
+        }
+    }
+    let mut destinations = std::collections::HashMap::new();
+    for category in library.categories.clone() {
+        if counts.get(&category.id).copied().unwrap_or(0) <= size.capacity() { continue; }
+        let page = arrange(&ordered_items(library, &category.id), size.columns);
+        let mut number = 1;
+        for chunk in page.chunks(size.capacity()).skip(1) {
+            let (id, label) = loop {
+                number += 1;
+                let suffix = format!(" ({number})");
+                let base: String = category.label.chars()
+                    .take(crate::categories::MAX_LABEL_LENGTH.saturating_sub(suffix.len())).collect();
+                let label = format!("{base}{suffix}");
+                let id = format!("{}-page-{number}", category.id);
+                if !library.categories.iter().any(|c| c.id == id || c.label.to_lowercase() == label.to_lowercase()) {
+                    break (id, label);
+                }
+            };
+            library.categories.push(Category { id: id.clone(), label, icon: category.icon.clone(), ..Default::default() });
+            for (index, entry) in chunk.iter().enumerate() {
+                destinations.insert(entry.item_id.clone(), (id.clone(), position_at(index, size.columns)));
+            }
+        }
+    }
+    for item in &mut library.items {
+        if let Some((category, position)) = destinations.remove(&item.id) {
+            item.category = category;
+            item.grid_position = Some(position);
+        }
+    }
 }
 
 pub fn arrange(items: &[&Item], columns: u32) -> Vec<Placement> {
@@ -117,25 +217,108 @@ fn place_destinations(
     }).collect()
 }
 
+// The last logical row represents the shared strip in the UI only. Persist
+// pinned cells relative to that strip so that DPI changes cannot unpin them.
+pub fn save_screen(library: &mut Library, category: &str, entries: &[Placement], size: PageSize) {
+    let mut normal = Vec::new();
+    let mut fixed = Vec::new();
+    for entry in entries {
+        if entry.position.row == size.rows {
+            fixed.push(Placement { item_id: entry.item_id.clone(),
+                position: GridPosition { column: entry.position.column, row: 0 } });
+        } else { normal.push(entry.clone()); }
+    }
+    let pins: HashSet<_> = fixed.iter().map(|entry| &entry.item_id).collect();
+    let page: HashSet<_> = normal.iter().map(|entry| &entry.item_id).collect();
+    for item in &mut library.items {
+        if pins.contains(&item.id) { item.pinned = true; }
+        else if page.contains(&item.id) {
+            item.pinned = false;
+            item.category = category.to_string();
+        }
+    }
+    save_positions(library, &normal);
+    save_positions(library, &fixed);
+}
+
+pub fn move_on_screen(
+    entries: &[Placement], selected: &HashSet<String>, anchor: &str,
+    target: GridPosition, size: PageSize,
+) -> Result<Vec<Placement>, String> {
+    let pinned = target.row == size.rows;
+    let region = if pinned { PageSize::new(size.columns, 1) } else { size };
+    let mut result = Vec::new();
+    let mut local = Vec::new();
+    let mut moving = Vec::new();
+    let mut crossing = false;
+    for entry in entries {
+        let same = (entry.position.row == size.rows) == pinned;
+        if selected.contains(&entry.item_id) {
+            moving.push(entry.item_id.clone());
+            crossing |= !same;
+        } else if !same {
+            result.push(entry.clone());
+            continue;
+        }
+        if same {
+            let mut entry = entry.clone();
+            if pinned { entry.position.row = 0; }
+            local.push(entry);
+        }
+    }
+    let used = local.iter().filter(|e| !selected.contains(&e.item_id)).count();
+    size.check(pinned, used, moving.len())?;
+    let cell = GridPosition { column: target.column, row: target.row.min(region.rows - 1) };
+    let mut placed = if crossing {
+        let occupied = local.iter().filter(|e| !selected.contains(&e.item_id))
+            .map(|e| (slot(e.position, size.columns), e.item_id.clone())).collect();
+        let start = slot(cell, size.columns);
+        let destinations = moving.into_iter().enumerate().map(|(i,id)| ((start+i) % region.capacity(), id)).collect();
+        place_destinations(occupied, destinations, size.columns)
+    } else {
+        let mut target = cell;
+        if let Some(origin) = local.iter().find(|e| e.item_id == anchor) {
+            let last = local.iter().filter(|e| selected.contains(&e.item_id))
+                .map(|e| e.position.row).max().unwrap_or(origin.position.row);
+            target.row = target.row.min(region.rows - 1 - last.saturating_sub(origin.position.row));
+        }
+        move_items(&local, selected, anchor, target, size.columns)
+    };
+    placed = fit(placed, region);
+    if pinned { for entry in &mut placed { entry.position.row = size.rows; } }
+    result.extend(placed);
+    result.sort_by_key(|e| slot(e.position, size.columns));
+    Ok(result)
+}
+
 pub fn insert_items(
-    library: &mut Library, category: &str, items: Vec<Item>, target: Option<GridPosition>, columns: u32,
-) -> Vec<String> {
-    let placements = arrange(&ordered_items(library, category), columns);
-    let target = target.unwrap_or_else(|| first_free(&placements, columns));
-    let start = slot(target, columns);
+    library: &mut Library, category: &str, mut items: Vec<Item>, target: Option<GridPosition>, size: PageSize,
+) -> Result<Vec<String>, String> {
+    let pinned = target.is_some_and(|t| t.row == size.rows);
+    let columns = size.columns;
+    let region = if pinned { PageSize::new(columns, 1) } else { size };
+    let current: Vec<_> = visible_items(library, category).into_iter().filter(|i| i.pinned == pinned).collect();
+    size.check(pinned, current.len(), items.len())?;
+    let placements = fit(arrange(&current, columns), region);
+    let cell = target.unwrap_or_else(|| first_free(&placements, columns));
+    let start = slot(cell, columns) % region.capacity();
     let occupied = placements.iter().map(|entry| (slot(entry.position, columns), entry.item_id.clone())).collect();
     let ids: Vec<_> = items.iter().map(|item| item.id.clone()).collect();
-    let destinations = ids.iter().enumerate().map(|(index, id)| (start + index, id.clone())).collect();
+    let destinations = ids.iter().enumerate().map(|(i, id)| ((start + i) % region.capacity(), id.clone())).collect();
+    for item in &mut items {
+        item.pinned = pinned;
+        item.category = category.to_string();
+    }
     library.item_order.extend(ids.iter().cloned());
     library.items.extend(items);
-    save_positions(library, &place_destinations(occupied, destinations, columns));
-    ids
+    save_positions(library, &fit(place_destinations(occupied, destinations, columns), region));
+    Ok(ids)
 }
 
 // Fill target holes in source display order. Freeze both layouts before changing
 // categories so legacy items in the source do not slide into the vacated cells.
 pub fn transfer_items(
-    library: &mut Library, source: &str, target: &str, selected: &HashSet<String>, columns: u32,
+    library: &mut Library, source: &str, target: &str, selected: &HashSet<String>, size: PageSize,
 ) -> Result<Vec<String>, String> {
     if !library.categories.iter().any(|category| category.id == source) {
         return Err("来源分组已不存在。".to_string());
@@ -144,17 +327,19 @@ pub fn transfer_items(
         return Err("接收项目的分组已不存在。".to_string());
     }
     if source == target || selected.is_empty() { return Ok(Vec::new()); }
-    let columns = columns.max(1);
-    let original = arrange(&ordered_items(library, source), columns);
+    let columns = size.columns;
+    let original = screen(&visible_items(library, source), size);
     let moving: Vec<_> = original.iter().filter(|entry| selected.contains(&entry.item_id))
         .map(|entry| entry.item_id.clone()).collect();
     if moving.len() != selected.len() {
         return Err("部分项目已不在来源分组，请重新选择。".to_string());
     }
-    let existing = arrange(&ordered_items(library, target), columns);
+    let existing = fit(arrange(&ordered_items(library, target), columns), size);
+    size.check(false, existing.len(), moving.len())?;
     let mut occupied: HashSet<_> = existing.iter()
         .map(|entry| (entry.position.row, entry.position.column)).collect();
-    let mut positions: std::collections::HashMap<_, _> = original.into_iter().chain(existing)
+    let mut positions: std::collections::HashMap<_, _> = original.into_iter()
+        .filter(|e| e.position.row != size.rows).chain(existing)
         .map(|entry| (entry.item_id, entry.position)).collect();
     let mut next = 0;
     for id in &moving {
@@ -167,7 +352,7 @@ pub fn transfer_items(
     }
     for item in &mut library.items {
         if let Some(position) = positions.get(&item.id) { item.grid_position = Some(*position); }
-        if selected.contains(&item.id) { item.category = target.to_string(); }
+        if selected.contains(&item.id) { item.category = target.to_string(); item.pinned = false; }
     }
     Ok(moving)
 }
@@ -295,7 +480,7 @@ mod tests {
         let ids = insert_items(&mut library, "General", vec![
             Item { id: "file".into(), path: "C:\\桌面\\file.txt".into(), ..Item::default() },
             Item { id: "folder".into(), kind: "folder".into(), path: "C:\\桌面\\folder".into(), ..Item::default() },
-        ], Some(position_at(3, 4)), 4);
+        ], Some(position_at(3, 4)), PageSize::new(4, 8)).unwrap();
         assert_eq!(ids, ["file", "folder"]);
         let arranged = arrange(&ordered_items(&library, "General"), 4);
         assert_eq!(index_of(&arranged, "file"), 3);
@@ -327,7 +512,7 @@ mod tests {
         let mut library = transfer_library();
         let before = library.clone();
         let selected = HashSet::from(["a".into(), "b".into()]);
-        assert_eq!(transfer_items(&mut library, "General", "work", &selected, 4).unwrap(), ["b", "a"]);
+        assert_eq!(transfer_items(&mut library, "General", "work", &selected, PageSize::new(4, 8)).unwrap(), ["b", "a"]);
         assert_eq!(library.item_order, before.item_order);
         for (id, category, index) in [("a", "work", 2), ("b", "work", 1), ("legacy", "General", 0),
             ("saved", "work", 3), ("target-legacy", "work", 0), ("unrelated", "other", 2)] {
@@ -349,12 +534,12 @@ mod tests {
         library.items.push(Item { id: "legacy-2".into(), ..Item::default() });
         library.item_order.push("legacy-2".into());
         let selected = HashSet::from(["legacy".into()]);
-        assert_eq!(transfer_items(&mut library, "General", "empty", &selected, 4).unwrap(), ["legacy"]);
+        assert_eq!(transfer_items(&mut library, "General", "empty", &selected, PageSize::new(4, 8)).unwrap(), ["legacy"]);
         let source = arrange(&ordered_items(&library, "General"), 4);
         assert_eq!(source.iter().find(|entry| entry.item_id == "legacy-2").unwrap().position, position_at(2, 4));
         let moved = library.items.iter().find(|item| item.id == "legacy").unwrap();
         assert_eq!(moved.grid_position, Some(position_at(0, 4)));
-        assert_eq!(transfer_items(&mut library, "empty", "General", &selected, 0).unwrap(), ["legacy"]);
+        assert_eq!(transfer_items(&mut library, "empty", "General", &selected, PageSize::new(0, 8)).unwrap(), ["legacy"]);
         assert_eq!(library.items.iter().find(|item| item.id == "legacy").unwrap().category, "General");
     }
 
@@ -366,12 +551,103 @@ mod tests {
             ("General", "missing", vec!["a"]), ("General", "work", vec!["a", "unrelated"]),
             ("General", "work", vec!["a", "missing"])] {
             let selected = ids.into_iter().map(String::from).collect();
-            assert!(transfer_items(&mut library, source, target, &selected, 4).is_err());
+            assert!(transfer_items(&mut library, source, target, &selected, PageSize::new(4, 8)).is_err());
             assert_eq!(serde_json::to_value(&library).unwrap(), before);
         }
-        assert!(transfer_items(&mut library, "General", "General", &HashSet::from(["a".into()]), 4).unwrap().is_empty());
-        assert!(transfer_items(&mut library, "General", "work", &HashSet::new(), 4).unwrap().is_empty());
+        assert!(transfer_items(&mut library, "General", "General", &HashSet::from(["a".into()]), PageSize::new(4, 8)).unwrap().is_empty());
+        assert!(transfer_items(&mut library, "General", "work", &HashSet::new(), PageSize::new(4, 8)).unwrap().is_empty());
         assert_eq!(serde_json::to_value(library).unwrap(), before);
+    }
+
+    #[test]
+    fn full_pages_reject_batches_transfers_and_group_deletion_atomically() {
+        let mut library = transfer_library();
+        let size = PageSize::new(3, 1);
+        let before = serde_json::to_value(&library).unwrap();
+        let new_items = vec![Item { id: "one".into(), ..Item::default() },
+            Item { id: "two".into(), ..Item::default() }];
+        assert!(insert_items(&mut library, "work", new_items, None, size).is_err());
+        let selected = HashSet::from(["a".into(), "b".into()]);
+        assert!(transfer_items(&mut library, "General", "work", &selected, size).is_err());
+        assert!(crate::categories::delete_category(&mut library, "work", "General", size).is_err());
+        assert_eq!(serde_json::to_value(&library).unwrap(), before);
+    }
+
+    #[test]
+    fn pinned_icons_survive_reload_and_can_return_to_another_page() {
+        let mut library = transfer_library();
+        let size = PageSize::new(4, 2);
+        let positions = screen(&visible_items(&library, "General"), size);
+        let selected = HashSet::from(["b".to_string()]);
+        let moved = move_on_screen(&positions, &selected, "b", position_at(11, 4), size).unwrap();
+        save_screen(&mut library, "General", &moved, size);
+        let mut library: Library = serde_json::from_value(serde_json::to_value(library).unwrap()).unwrap();
+        library.normalize();
+        let other_size = PageSize::new(4, 3);
+        let other = screen(&visible_items(&library, "work"), other_size);
+        assert_eq!(index_of(&other, "b"), 15);
+        assert_eq!(ordered_items(&library, "General").len(), 2);
+        let moved = move_on_screen(&other, &selected, "b", position_at(2, 4), other_size).unwrap();
+        save_screen(&mut library, "work", &moved, other_size);
+        assert!(!visible_items(&library, "General").iter().any(|item| item.id == "b"));
+        assert!(ordered_items(&library, "work").iter().any(|item| item.id == "b" && !item.pinned));
+    }
+
+    #[test]
+    fn last_cell_wraps_into_a_hole_without_spilling_into_fixed_icons() {
+        let size = PageSize::new(4, 1);
+        let base = vec![placed("a", 0), placed("b", 1), placed("c", 2), placed("d", 3), placed("p", 4)];
+        let moved = move_on_screen(&base, &HashSet::from(["a".into()]), "a", position_at(3, 4), size).unwrap();
+        assert_eq!(index_of(&moved, "a"), 3);
+        assert_eq!(index_of(&moved, "d"), 0);
+        assert_eq!(index_of(&moved, "p"), 4);
+        assert!(move_on_screen(&base, &HashSet::from(["p".into()]), "p", position_at(3, 4), size).is_err());
+        let all = HashSet::from(["a".into(), "b".into(), "c".into(), "d".into()]);
+        assert!(move_on_screen(&base, &all, "a", position_at(6, 4), size).is_err());
+    }
+
+    #[test]
+    fn old_overflow_and_narrower_displays_preserve_every_item_once() {
+        let mut library = Library::default();
+        for i in 0..15 {
+            library.items.push(Item { id: i.to_string(), pinned: i < 5,
+                grid_position: Some(position_at(i, 5)), ..Item::default() });
+        }
+        library.normalize();
+        let size = PageSize::new(3, 2);
+        let order = library.item_order.clone();
+        split_overflow(&mut library, size);
+        assert_eq!(library.item_order, order);
+        assert_eq!(library.categories.len(), 2);
+        assert_eq!(library.items.iter().filter(|item| item.pinned).count(), 3);
+        let mut ids = HashSet::new();
+        for category in &library.categories {
+            let page = screen(&visible_items(&library, &category.id), size);
+            assert_eq!(page.len(), size.capacity()+3);
+            let slots: HashSet<_> = page.iter().map(|p| slot(p.position, size.columns)).collect();
+            assert_eq!(slots.len(), page.len());
+            assert!(slots.iter().all(|i| *i < 9));
+            ids.extend(page.into_iter().map(|p| p.item_id));
+        }
+        assert_eq!(ids.len(), 15);
+        let before = serde_json::to_value(&library).unwrap();
+        split_overflow(&mut library, size);
+        assert_eq!(serde_json::to_value(library).unwrap(), before);
+    }
+
+    #[test]
+    fn deleting_group_with_pins_keeps_shared_icons_even_when_target_is_full() {
+        let mut library = Library::default();
+        library.categories.push(Category { id: "work".into(), ..Category::default() });
+        let size = PageSize::new(1, 1);
+        let make = |id: &str| Item { id: id.into(), ..Item::default() };
+        insert_items(&mut library, "General", vec![make("normal")], None, size).unwrap();
+        insert_items(&mut library, "work", vec![make("pin")], Some(position_at(1, 1)), size).unwrap();
+        assert!(insert_items(&mut library, "General", vec![make("extra")], Some(position_at(1, 1)), size).is_err());
+        crate::categories::delete_category(&mut library, "work", "General", size).unwrap();
+        assert_eq!(library.items.len(), 2);
+        assert!(library.items[1].pinned);
+        assert_eq!(library.items[1].category, "General");
     }
 
     #[test]
