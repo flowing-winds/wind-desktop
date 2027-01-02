@@ -2500,6 +2500,13 @@ fn static_appearance_widget(widget: &Widget) -> bool {
         | WidgetKind::Divider | WidgetKind::BackgroundPreview { .. } | WidgetKind::PageDotsPreview)
 }
 
+fn should_paint_widget(widget: &Widget, dirty: Option<RECT>, scale: f32) -> bool {
+    // Selected theme cards have a badge above and to the right of their bounds.
+    // A nearby partial clear must redraw those pixels as well.
+    let margin = if matches!(widget.kind, WidgetKind::ThemeCard { selected: true, .. }) { 12 } else { 3 };
+    should_paint_rect(widget.rect, dirty, px(scale, margin))
+}
+
 fn appearance_key(state: &SettingsState) -> String {
     let theme = &state.desktop.theme;
     format!("{:?}", (state.client_w, state.client_h, state.scale.to_bits(), state.dark,
@@ -2547,7 +2554,7 @@ fn prepare_appearance_cache(state: &mut SettingsState, layout: &Layout) -> bool 
     // would blend its first row and column with the bitmap's initial black.
     unsafe { GdipGraphicsClear(graphics, palette.paper); }
     for widget in &cache_page.widgets {
-        if static_appearance_widget(widget) && should_paint_rect(widget.rect, Some(cache_rect), px(state.scale, 3)) {
+        if static_appearance_widget(widget) && should_paint_widget(widget, Some(cache_rect), state.scale) {
             paint_widget(graphics, state, &palette, &face, &mono, layout, widget, true);
         }
     }
@@ -2664,7 +2671,7 @@ fn paint_settings_impl(graphics: *mut GpGraphics, state: &mut SettingsState, dir
     let split = page.scroll_start.min(page.widgets.len());
     if let Some(scroll_clip) = page.scroll_clip {
         for widget in &page.widgets[..split] {
-            if should_paint_rect(widget.rect, dirty, px(scale, 3)) {
+            if should_paint_widget(widget, dirty, scale) {
                 paint_widget(graphics, state, &palette, &face, &mono, &layout, widget, cache_images);
             }
         }
@@ -2680,7 +2687,7 @@ fn paint_settings_impl(graphics: *mut GpGraphics, state: &mut SettingsState, dir
         }
         let saved_scroll_clip = ui::push_text_clip(scroll_clip);
         for widget in &page.widgets[split..] {
-            if should_paint_rect(widget.rect, dirty, px(scale, 3)) {
+            if should_paint_widget(widget, dirty, scale) {
                 paint_widget(graphics, state, &palette, &face, &mono, &layout, widget, cache_images);
             }
         }
@@ -2689,7 +2696,7 @@ fn paint_settings_impl(graphics: *mut GpGraphics, state: &mut SettingsState, dir
     } else {
         for widget in &page.widgets {
             if (!appearance_copied || !static_appearance_widget(widget))
-                && should_paint_rect(widget.rect, dirty, px(scale, 3))
+                && should_paint_widget(widget, dirty, scale)
             {
                 paint_widget(graphics, state, &palette, &face, &mono, &layout, widget, cache_images);
             }

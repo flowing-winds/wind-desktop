@@ -102,6 +102,8 @@ assert 'cache.bitmap.hdc, rect.left, rect.top + state.scroll - cache.scroll_star
 assert 'MAX_APPEARANCE_CACHE_BYTES: usize = 32 * 1024 * 1024' in paint
 assert 'MAX_WALLPAPER_PREVIEW_PIXELS: usize = 4 * 1024 * 1024' in paint
 assert 'InterpolationModeNearestNeighbor' in paint
+assert 'WidgetKind::ThemeCard { selected: true, .. }) { 12 } else { 3 }' in paint
+assert 'should_paint_widget(widget, dirty, scale)' in paint
 assert 'appearance_scroll_cache_matches_reference_and_keeps_feedback_live' in module
 assert 'appearance_cache_rebuilds_for_visual_changes_and_bounds_portrait_memory' in module
 assert 'measure_settings_appearance_scroll' in module

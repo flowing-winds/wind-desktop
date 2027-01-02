@@ -938,6 +938,25 @@ mod tests {
         }
     }
 
+    fn assert_portrait_rgb_equal(actual: &ui::bitmap::Bitmap, expected: &ui::bitmap::Bitmap, rect: RECT, wallpaper: RECT) {
+        for y in rect.top..rect.bottom {
+            for x in rect.left..rect.right {
+                let offset = (y as usize * actual.width as usize + x as usize) * 4;
+                let actual = unsafe { std::slice::from_raw_parts(actual.bits.add(offset), 3) };
+                let expected = unsafe { std::slice::from_raw_parts(expected.bits.add(offset), 3) };
+                // GDI+ can round a resampled channel by one when a very tall
+                // destination moves far offscreen. All UI pixels remain exact.
+                let tolerance = u8::from(x >= wallpaper.left && x < wallpaper.right
+                    && y >= wallpaper.top && y < wallpaper.bottom);
+                for channel in 0..3 {
+                    assert!(actual[channel].abs_diff(expected[channel]) <= tolerance,
+                        "portrait at {x},{y}, channel {channel}, cached {}, reference {}, tolerance {tolerance}",
+                        actual[channel], expected[channel]);
+                }
+            }
+        }
+    }
+
     #[test]
     fn appearance_scroll_cache_matches_reference_and_keeps_feedback_live() {
         let data = appearance_data();
@@ -1068,7 +1087,10 @@ mod tests {
             assert_eq!(state.appearance_cache_builds, builds + 1, "leaving the cached strip rebuilds it once");
             assert_outside_unchanged(&before, &buffer, layout.body);
             paint_reference_buffer(&mut state, &expected, true);
-            assert_rgb_equal(&buffer, &expected, layout.body, "portrait scrolling matches uncached rendering");
+            let page = layout::build_page(&state, &layout);
+            let wallpaper = page.widgets.iter().find(|widget|
+                matches!(widget.kind, layout::WidgetKind::BackgroundPreview { .. })).expect("portrait preview").rect;
+            assert_portrait_rgb_equal(&buffer, &expected, layout.body, wallpaper);
         }
     }
 
