@@ -291,8 +291,7 @@ unsafe fn paint_menu(hwnd: HWND, state: &mut MenuState) {
                     ui::fill_round_rect(graphics, row.left, row.top, row.right, row.bottom,
                         layout.px(7), ACCENT);
                 }
-                draw_icon(graphics, *action, row, layout, if selected { WHITE } else { ICON });
-                let left = row.left + layout.px(40);
+                let left = layout.px(20);
                 ui::draw_text_cached(graphics, &state.face, layout.px(14), false, action.label(),
                     RectF { X: left as f32, Y: row.top as f32,
                         Width: (row.right - layout.px(12) - left) as f32,
