@@ -813,9 +813,7 @@ impl LauncherUi {
                 dirty.bottom - dirty.top, CombineModeReplace);
         }
         let saved_clip = push_text_clip(dirty);
-        if let Some(menu) = self.launcher_menu.as_ref() {
-            menu.paint(graphics, &self.ui_face);
-        } else if self.overview.is_some() {
+        if self.overview.is_some() {
             self.paint_overview(graphics, client, app_data);
         } else if self.search.is_some() {
             self.paint_search(graphics, client, app_data);
@@ -836,6 +834,11 @@ impl LauncherUi {
                     &app_data.paths.assets_dir, if refresh_scene && !transitioning { None } else { Some(region) });
             }
             self.paint_page_dots(graphics, &app_data.library, &app_data.settings.theme);
+        }
+        // Paint the menu last so the cards underneath remain intact and show
+        // through the antialiased rounded corners.
+        if let Some(menu) = self.launcher_menu.as_ref() {
+            menu.paint(graphics, &self.ui_face);
         }
         pop_text_clip(saved_clip);
         unsafe { GdipDeleteGraphics(graphics); }
@@ -2035,6 +2038,10 @@ impl LauncherUi {
 
     pub fn launcher_menu_active(&self) -> bool {
         self.launcher_menu.is_some()
+    }
+
+    pub fn launcher_menu_bounds(&self, client: RECT) -> Option<RECT> {
+        self.launcher_menu.as_ref().map(|menu| menu.bounds(client))
     }
 
     pub fn open_launcher_menu(&mut self, x: i32, y: i32, client: RECT) {

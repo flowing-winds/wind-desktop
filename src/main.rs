@@ -994,6 +994,19 @@ unsafe fn invalidate_window(hwnd: HWND) {
     InvalidateRect(hwnd, null(), 0);
 }
 
+unsafe fn invalidate_menu_bounds(hwnd: HWND, bounds: Option<RECT>) {
+    if let Some(rect) = bounds {
+        InvalidateRect(hwnd, &rect, 0);
+    }
+}
+
+unsafe fn invalidate_launcher_menu(state: *mut AppState) {
+    if state.is_null() { return; }
+    let hwnd = (*state).hwnd;
+    let bounds = (*state).ui.launcher_menu_bounds(dialog_client_rect(hwnd));
+    invalidate_menu_bounds(hwnd, bounds);
+}
+
 unsafe fn invalidate_dialog_preview(state: *mut AppState) {
     let hwnd = (*state).hwnd;
     if let Some(rect) = (*state).ui.add_dialog_preview_rect(dialog_client_rect(hwnd)) {
@@ -1389,7 +1402,7 @@ unsafe fn show_launcher_menu(state: *mut AppState, x: i32, y: i32) {
     let hwnd = (*state).hwnd;
     (*state).ui.open_launcher_menu(x, y, dialog_client_rect(hwnd));
     SetFocus(hwnd);
-    invalidate_window(hwnd);
+    invalidate_launcher_menu(state);
 }
 
 unsafe fn handle_launcher_menu_action(state: *mut AppState, action: popup_menu::Action) {
@@ -2043,8 +2056,9 @@ unsafe extern "system" fn window_proc(
     match message {
         WM_ACTIVATE_MESSAGE => {
             if !state.is_null() && (wparam & 0xFFFF) == 0 && (*state).ui.launcher_menu_active() {
+                let bounds = (*state).ui.launcher_menu_bounds(dialog_client_rect(hwnd));
                 (*state).ui.close_launcher_menu();
-                invalidate_window(hwnd);
+                invalidate_menu_bounds(hwnd, bounds);
             }
             let result = DefWindowProcW(hwnd, message, wparam, lparam);
             // A hidden tool window can be shown while Windows is still
@@ -2299,12 +2313,13 @@ unsafe extern "system" fn window_proc(
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             if !state.is_null() {
                 if (*state).ui.launcher_menu_active() {
+                    let bounds = (*state).ui.launcher_menu_bounds(dialog_client_rect(hwnd));
                     let action = (*state).ui.launcher_menu_key_down(
                         wparam as u16,
                         GetKeyState(VK_CONTROL as i32) < 0,
                         GetKeyState(VK_SHIFT as i32) < 0,
                     );
-                    invalidate_window(hwnd);
+                    invalidate_menu_bounds(hwnd, bounds);
                     if let Some(action) = action {
                         handle_launcher_menu_action(state, action);
                     }
@@ -2422,7 +2437,7 @@ unsafe extern "system" fn window_proc(
                 TrackMouseEvent(&mut tracking);
                 let (x, y) = point_from_lparam(lparam);
                 if (*state).ui.launcher_menu_active() {
-                    if (*state).ui.launcher_menu_mouse_move(x, y) { invalidate_window(hwnd); }
+                    if (*state).ui.launcher_menu_mouse_move(x, y) { invalidate_launcher_menu(state); }
                     return 0;
                 } else if (*state).ui.overview_active() {
                     if (*state).ui.overview_mouse_move(x, y) { invalidate_window(hwnd); }
@@ -2449,7 +2464,7 @@ unsafe extern "system" fn window_proc(
         WM_MOUSELEAVE => {
             if !state.is_null() {
                 if (*state).ui.launcher_menu_active() {
-                    if (*state).ui.launcher_menu_mouse_move(-1, -1) { invalidate_window(hwnd); }
+                    if (*state).ui.launcher_menu_mouse_move(-1, -1) { invalidate_launcher_menu(state); }
                 } else if (*state).ui.search_active() {
                     if (*state).ui.search_mouse_leave() { invalidate_window(hwnd); }
                 } else if (*state).ui.mouse_leave() {
@@ -2464,8 +2479,9 @@ unsafe extern "system" fn window_proc(
             if !state.is_null() {
                 let (x, y) = point_from_lparam(lparam);
                 if (*state).ui.launcher_menu_active() {
+                    let bounds = (*state).ui.launcher_menu_bounds(dialog_client_rect(hwnd));
                     (*state).ui.launcher_menu_mouse_down(x, y);
-                    invalidate_window(hwnd);
+                    invalidate_menu_bounds(hwnd, bounds);
                     return 0;
                 }
                 if (*state).ui.overview_active() {
@@ -2551,8 +2567,9 @@ unsafe extern "system" fn window_proc(
         WM_LBUTTONUP => {
             if !state.is_null() && (*state).ui.launcher_menu_active() {
                 let (x, y) = point_from_lparam(lparam);
+                let bounds = (*state).ui.launcher_menu_bounds(dialog_client_rect(hwnd));
                 let action = (*state).ui.launcher_menu_mouse_up(x, y);
-                invalidate_window(hwnd);
+                invalidate_menu_bounds(hwnd, bounds);
                 if let Some(action) = action { handle_launcher_menu_action(state, action); }
                 return 0;
             }
@@ -2576,8 +2593,9 @@ unsafe extern "system" fn window_proc(
             if !state.is_null() {
                 cancel_pointer_window(state);
                 if (*state).ui.launcher_menu_active() {
+                    let bounds = (*state).ui.launcher_menu_bounds(dialog_client_rect(hwnd));
                     (*state).ui.close_launcher_menu();
-                    invalidate_window(hwnd);
+                    invalidate_menu_bounds(hwnd, bounds);
                 }
             }
             0
@@ -2603,7 +2621,7 @@ unsafe extern "system" fn window_proc(
             if !state.is_null() {
                 if (*state).ui.launcher_menu_active() {
                     (*state).ui.launcher_menu_wheel(wheel_delta_from_wparam(wparam));
-                    invalidate_window(hwnd);
+                    invalidate_launcher_menu(state);
                     return 0;
                 }
                 if (*state).ui.search_active() {
@@ -2633,8 +2651,9 @@ unsafe extern "system" fn window_proc(
             if !state.is_null() {
                 let (x, y) = point_from_lparam(lparam);
                 if (*state).ui.launcher_menu_active() {
+                    let bounds = (*state).ui.launcher_menu_bounds(dialog_client_rect(hwnd));
                     let action = (*state).ui.launcher_menu_right_up(x, y);
-                    invalidate_window(hwnd);
+                    invalidate_menu_bounds(hwnd, bounds);
                     if let Some(action) = action { handle_launcher_menu_action(state, action); }
                     return 0;
                 }

@@ -130,6 +130,16 @@ impl MenuOverlay {
         }
     }
 
+    /// Dirty bounds for repainting the menu and its antialiased shadow.
+    pub fn bounds(&self, client: RECT) -> RECT {
+        RECT {
+            left: self.origin.x.max(client.left),
+            top: self.origin.y.max(client.top),
+            right: (self.origin.x + self.layout.width + self.layout.px(3)).min(client.right),
+            bottom: (self.origin.y + self.layout.height + self.layout.px(5)).min(client.bottom),
+        }
+    }
+
     fn contains(&self, x: i32, y: i32) -> bool {
         x >= self.origin.x
             && x < self.origin.x + self.layout.width
@@ -392,5 +402,23 @@ mod tests {
         let mut menu = MenuOverlay::new(96, POINT { x: 20, y: 20 }, client);
         assert_eq!(menu.key_down(VK_DOWN, false, false), KeyResult::Handled);
         assert_eq!(menu.key_down(VK_RETURN, false, false), KeyResult::Activate(Action::AddFile));
+    }
+
+    #[test]
+    fn menu_dirty_bounds_include_shadow_and_stay_inside_client() {
+        let client = RECT { left: 0, top: 0, right: 1280, bottom: 720 };
+        let menu = MenuOverlay::new(144, POINT { x: 1270, y: 710 }, client);
+        let bounds = menu.bounds(client);
+        assert!(bounds.left >= client.left && bounds.top >= client.top);
+        assert!(bounds.right <= client.right && bounds.bottom <= client.bottom);
+        assert_eq!(bounds.right, client.right);
+        assert_eq!(bounds.bottom, client.bottom);
+
+        let menu = MenuOverlay::new(96, POINT { x: 20, y: 20 }, client);
+        let bounds = menu.bounds(client);
+        assert_eq!(bounds.left, 20);
+        assert_eq!(bounds.top, 20);
+        assert_eq!(bounds.right, 20 + MENU_WIDTH + 3);
+        assert_eq!(bounds.bottom, 20 + 214 + 5);
     }
 }
