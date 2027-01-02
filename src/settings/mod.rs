@@ -939,6 +939,7 @@ mod tests {
     }
 
     fn assert_portrait_rgb_equal(actual: &ui::bitmap::Bitmap, expected: &ui::bitmap::Bitmap, rect: RECT, wallpaper: RECT) {
+        let mut worst = [(0u8, 0i32, 0i32, 0usize, 0u8, 0u8); 2];
         for y in rect.top..rect.bottom {
             for x in rect.left..rect.right {
                 let offset = (y as usize * actual.width as usize + x as usize) * 4;
@@ -946,15 +947,18 @@ mod tests {
                 let expected = unsafe { std::slice::from_raw_parts(expected.bits.add(offset), 3) };
                 // GDI+ can round a resampled channel by one when a very tall
                 // destination moves far offscreen. All UI pixels remain exact.
-                let tolerance = u8::from(x >= wallpaper.left && x < wallpaper.right
+                let region = usize::from(x >= wallpaper.left && x < wallpaper.right
                     && y >= wallpaper.top && y < wallpaper.bottom);
                 for channel in 0..3 {
-                    assert!(actual[channel].abs_diff(expected[channel]) <= tolerance,
-                        "portrait at {x},{y}, channel {channel}, cached {}, reference {}, tolerance {tolerance}",
-                        actual[channel], expected[channel]);
+                    let difference = actual[channel].abs_diff(expected[channel]);
+                    if difference > worst[region].0 {
+                        worst[region] = (difference, x, y, channel, actual[channel], expected[channel]);
+                    }
                 }
             }
         }
+        assert_eq!(worst[0].0, 0, "portrait UI maximum difference {:?}, wallpaper maximum {:?}", worst[0], worst[1]);
+        assert!(worst[1].0 <= 1, "assertion failed for portrait sampling, maximum difference {:?}", worst[1]);
     }
 
     #[test]
