@@ -6,14 +6,16 @@ use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateRoundRectRgn, DeleteObject, EndPaint, GetMonitorInfoW,
-    InvalidateRect, MonitorFromPoint, SetWindowRgn, UpdateWindow, MONITORINFO,
+    BeginPaint, BitBlt, EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromPoint,
+    UpdateWindow, MONITORINFO,
     MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, SRCCOPY,
 };
 use windows_sys::Win32::Graphics::GdiPlus::{
-    GdipCreateFromHDC, GdipCreatePen1, GdipDeleteGraphics, GdipDeletePen, GdipDrawEllipseI,
-    GdipSetSmoothingMode, GpGraphics, GpPen, RectF, SmoothingModeAntiAlias,
+    GdipCreateFromHDC, GdipCreatePen1, GdipDeleteGraphics, GdipDeletePen, GdipDrawArc,
+    GdipDrawEllipse, GdipDrawLine, GdipSetPixelOffsetMode, GdipSetSmoothingMode, GpGraphics,
+    GpPen, PixelOffsetModeNone, RectF, SmoothingModeAntiAlias,
     StringAlignmentCenter, StringAlignmentNear, UnitPixel,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -42,10 +44,12 @@ const ROW_HEIGHT: i32 = 32;
 const PADDING: i32 = 6;
 const SEPARATOR_HEIGHT: i32 = 10;
 const CORNER_RADIUS: i32 = 12;
+const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+const DWMWCP_ROUND: i32 = 2;
 const SURFACE: u32 = 0xFFFA_FAFC;
 const BORDER: u32 = 0xFFE2_E4E8;
 const INK: u32 = 0xFF27_292D;
-const ICON: u32 = 0xFF6B_6F76;
+const ICON: u32 = 0xFF5B_6068;
 const ACCENT: u32 = 0xFF00_7AFF;
 const WHITE: u32 = 0xFFFF_FFFF;
 
@@ -168,64 +172,99 @@ fn register_class() -> Result<(), String> {
 }
 
 fn draw_icon(graphics: *mut GpGraphics, action: Action, row: RECT, layout: &Layout, color: u32) {
-    let size = layout.px(20);
-    let x = row.left + layout.px(10);
-    let y = (row.top + row.bottom - size) / 2;
-    let unit = size as f32 / 24.0;
-    let p = |value: i32| (value as f32 * unit).round() as i32;
-    let stroke = 1.7 * layout.dpi as f32 / 96.0;
-    let line = |x1, y1, x2, y2| ui::draw_line(graphics, x + p(x1), y + p(y1),
-        x + p(x2), y + p(y2), color, stroke);
-    let polyline = |points: &[(i32, i32)]| {
-        for pair in points.windows(2) { line(pair[0].0, pair[0].1, pair[1].0, pair[1].1); }
-    };
-    let outline = |left, top, right, bottom, radius| ui::stroke_round_rect(graphics,
-        x + p(left), y + p(top), x + p(right), y + p(bottom), p(radius), color, stroke);
-    let ellipse = |left, top, right, bottom| unsafe {
+    let size = layout.px(20) as f32;
+    let x = row.left as f32 + layout.px(10) as f32;
+    let y = (row.top + row.bottom - size as i32) as f32 / 2.0;
+    let unit = size / 24.0;
+    let p = |value: i32| value as f32 * unit;
+    let stroke = 2.0 * layout.dpi as f32 / 96.0;
+    unsafe {
         let mut pen: *mut GpPen = null_mut();
-        if GdipCreatePen1(color, stroke, UnitPixel, &mut pen) == 0 && !pen.is_null() {
-            GdipDrawEllipseI(graphics, pen, x + p(left), y + p(top), p(right - left), p(bottom - top));
-            GdipDeletePen(pen);
-        }
-    };
-    match action {
-        Action::AddFile => {
-            polyline(&[(6, 2), (14, 2), (18, 6), (18, 22), (6, 22), (6, 2)]);
-            polyline(&[(14, 2), (14, 6), (18, 6)]);
-            line(9, 14, 15, 14);
-            line(12, 11, 12, 17);
-        }
-        Action::AddFolder => {
-            polyline(&[(2, 6), (9, 6), (11, 8), (22, 8), (22, 20), (2, 20), (2, 6)]);
-            line(13, 14, 19, 14);
-            line(16, 11, 16, 17);
-        }
-        Action::AddUrl => {
-            outline(1, 6, 14, 14, 4);
-            outline(9, 6, 22, 14, 4);
-            line(7, 10, 16, 10);
-            line(17, 19, 23, 19);
-            line(20, 16, 20, 22);
-        }
-        Action::Overview => {
-            for (left, top) in [(3, 3), (15, 3), (3, 15), (15, 15)] {
-                outline(left, top, left + 6, top + 6, 0);
+        if GdipCreatePen1(color, stroke, UnitPixel, &mut pen) != 0 || pen.is_null() { return; }
+
+        let line = |x1: i32, y1: i32, x2: i32, y2: i32| {
+            GdipDrawLine(graphics, pen, x + p(x1), y + p(y1), x + p(x2), y + p(y2));
+        };
+        let polyline = |points: &[(f32, f32)]| {
+            for pair in points.windows(2) {
+                GdipDrawLine(graphics, pen, x + pair[0].0 * unit, y + pair[0].1 * unit,
+                    x + pair[1].0 * unit, y + pair[1].1 * unit);
+            }
+        };
+        let outline = |left: i32, top: i32, right: i32, bottom: i32, radius: i32| {
+            if radius <= 0 {
+                line(left, top, right, top);
+                line(right, top, right, bottom);
+                line(right, bottom, left, bottom);
+                line(left, bottom, left, top);
+            } else {
+                let r = p(radius);
+                let l = x + p(left);
+                let t = y + p(top);
+                let rr = x + p(right);
+                let b = y + p(bottom);
+                let d = r * 2.0;
+                GdipDrawArc(graphics, pen, l, t, d, d, 180.0, 90.0);
+                GdipDrawArc(graphics, pen, rr - d, t, d, d, 270.0, 90.0);
+                GdipDrawArc(graphics, pen, rr - d, b - d, d, d, 0.0, 90.0);
+                GdipDrawArc(graphics, pen, l, b - d, d, d, 90.0, 90.0);
+                GdipDrawLine(graphics, pen, l + r, t, rr - r, t);
+                GdipDrawLine(graphics, pen, rr, t + r, rr, b - r);
+                GdipDrawLine(graphics, pen, rr - r, b, l + r, b);
+                GdipDrawLine(graphics, pen, l, b - r, l, t + r);
+            }
+        };
+        let ellipse = |left: i32, top: i32, right: i32, bottom: i32| {
+            GdipDrawEllipse(graphics, pen, x + p(left), y + p(top), p(right - left), p(bottom - top));
+        };
+
+        match action {
+            Action::AddFile => {
+                polyline(&[(6.0, 2.0), (14.0, 2.0), (18.0, 6.0), (18.0, 22.0), (6.0, 22.0), (6.0, 2.0)]);
+                polyline(&[(14.0, 2.0), (14.0, 6.0), (18.0, 6.0)]);
+                line(9, 14, 15, 14);
+                line(12, 11, 12, 17);
+            }
+            Action::AddFolder => {
+                polyline(&[(2.0, 6.0), (9.0, 6.0), (11.0, 8.0), (22.0, 8.0), (22.0, 20.0), (2.0, 20.0), (2.0, 6.0)]);
+                line(13, 14, 19, 14);
+                line(16, 11, 16, 17);
+            }
+            Action::AddUrl => {
+                outline(1, 6, 14, 14, 4);
+                outline(9, 6, 22, 14, 4);
+                line(7, 10, 16, 10);
+                line(17, 19, 23, 19);
+                line(20, 16, 20, 22);
+            }
+            Action::Overview => {
+                for (left, top) in [(3, 3), (15, 3), (3, 15), (15, 15)] {
+                    outline(left, top, left + 6, top + 6, 0);
+                }
+            }
+            Action::Search => {
+                ellipse(3, 3, 17, 17);
+                line(15, 15, 22, 22);
+            }
+            Action::Settings => {
+                let points: Vec<(f32, f32)> = (0..=32).map(|index| {
+                    let radius = if matches!(index % 4, 1 | 2) { 11.0 } else { 9.0 };
+                    let angle = index as f32 * std::f32::consts::TAU / 32.0;
+                    (12.0 + radius * angle.cos(), 12.0 + radius * angle.sin())
+                }).collect();
+                polyline(&points);
+                ellipse(8, 8, 16, 16);
             }
         }
-        Action::Search => {
-            ellipse(3, 3, 17, 17);
-            line(15, 15, 22, 22);
-        }
-        Action::Settings => {
-            let points: Vec<(i32, i32)> = (0..=32).map(|index| {
-                let radius = if matches!(index % 4, 1 | 2) { 11.0 } else { 9.0 };
-                let angle = index as f32 * std::f32::consts::TAU / 32.0;
-                ((12.0 + radius * angle.cos()).round() as i32,
-                    (12.0 + radius * angle.sin()).round() as i32)
-            }).collect();
-            polyline(&points);
-            ellipse(8, 8, 16, 16);
-        }
+        GdipDeletePen(pen);
+    }
+}
+
+fn set_rounded_corners(hwnd: HWND) {
+    let preference = DWMWCP_ROUND;
+    unsafe {
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE,
+            &preference as *const i32 as *const _, size_of::<i32>() as u32);
     }
 }
 
@@ -238,6 +277,7 @@ unsafe fn paint_menu(hwnd: HWND, state: &mut MenuState) {
         let mut graphics: *mut GpGraphics = null_mut();
         if GdipCreateFromHDC(buffer.hdc, &mut graphics) == 0 && !graphics.is_null() {
             GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
+            GdipSetPixelOffsetMode(graphics, PixelOffsetModeNone);
             ui::fill_rect(graphics, 0, 0, layout.width, layout.height, SURFACE);
             ui::stroke_round_rect(graphics, 0, 0, layout.width - 1, layout.height - 1,
                 layout.px(CORNER_RADIUS), BORDER, layout.dpi as f32 / 96.0);
@@ -355,14 +395,7 @@ pub fn show(owner: HWND, cursor: POINT) -> Result<Option<Action>, String> {
         let position = state.layout.position(cursor, info.rcWork);
         SetWindowPos(hwnd, null_mut(), position.x, position.y, state.layout.width, state.layout.height,
             SWP_NOZORDER | SWP_NOACTIVATE);
-        let diameter = state.layout.px(CORNER_RADIUS) * 2;
-        let region = CreateRoundRectRgn(0, 0, state.layout.width + 1, state.layout.height + 1, diameter, diameter);
-        if region.is_null() || SetWindowRgn(hwnd, region, 0) == 0 {
-            if !region.is_null() { DeleteObject(region); }
-            DestroyWindow(hwnd);
-            return Err("无法设置右键菜单圆角。".into());
-        }
-        // Windows owns the region after SetWindowRgn succeeds.
+        set_rounded_corners(hwnd);
         ShowWindow(hwnd, SW_SHOWNORMAL);
         SetForegroundWindow(hwnd);
         SetFocus(hwnd);
