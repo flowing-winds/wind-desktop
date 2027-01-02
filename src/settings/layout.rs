@@ -2593,7 +2593,12 @@ mod tests {
         state.desktop.theme.mode = "dark".into();
         let dark_appearance = build_page(&state, &layout);
         assert!(dark_appearance.widgets.iter().any(|widget| matches!(widget.kind, WidgetKind::ThemeCard { index: 1, selected: true, .. })));
-        assert!(appearance.hits.iter().any(|(target, _)| *target == Target::Button(ButtonId::ClearBackground)));
+        assert!(appearance.focus_targets.iter().any(|(target, _)| *target == Target::Button(ButtonId::ClearBackground)),
+            "an existing wallpaper enables the clear action even below the viewport");
+        for button in [ButtonId::PickBackground, ButtonId::ClearBackground] {
+            assert!(scrolled.hits.iter().any(|(target, _)| *target == Target::Button(button)),
+                "{button:?} is visible after scrolling past the full wallpaper preview");
+        }
         let (state, layout) =
             state_route(Section::Desktop, 3, 1.0, WINDOW_LOGICAL_W, WINDOW_LOGICAL_H);
         let hotkeys = build_page(&state, &layout);
