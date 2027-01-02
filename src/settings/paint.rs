@@ -85,7 +85,7 @@ impl SettingsPalette {
                 hover_bg: 0xFF34_3438,
                 info_bg: 0xFF26_2630,
                 info_ink: 0xFFBB_BBC1,
-                shadow: 0x1000_0000,
+                shadow: 0x1800_0000,
             }
         } else {
             Self {
@@ -115,7 +115,7 @@ impl SettingsPalette {
                 hover_bg: 0xFFE1_E2E5,
                 info_bg: 0xFFF1_F5FA,
                 info_ink: 0xFF61_6166,
-                shadow: 0x0500_0000,
+                shadow: 0x0900_0000,
             }
         }
     }
@@ -509,6 +509,7 @@ fn draw_button(
     glyph: Option<Glyph>,
     small: bool,
     hovered: bool,
+    pressed: bool,
     disabled: bool,
 ) {
     let radius = px(scale, if small { 7 } else { 9 });
@@ -540,16 +541,20 @@ fn draw_button(
         }
     };
     ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, radius, fill);
+    if pressed && !disabled {
+        ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, radius, 0x1800_0000);
+    }
     ui::stroke_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, radius, border, 1.0);
     let font = px(scale, if small { 11 } else { 12 }).max(9);
     let bold = style == ButtonStyle::Primary && !disabled;
+    let press_offset = if pressed && !disabled { px(scale, 1) } else { 0 };
     if let Some(glyph) = glyph {
         let glyph_size = px(scale, if small { 13 } else { 14 }).max(10);
         let text_w = estimate_text_width(label, font);
         let gap = px(scale, 5);
         let total = glyph_size + gap + text_w;
         let start = rect.left + ((rect.right - rect.left) - total).max(0) / 2;
-        let gtop = (rect.top + rect.bottom) / 2 - glyph_size / 2;
+        let gtop = (rect.top + rect.bottom) / 2 - glyph_size / 2 + press_offset;
         draw_glyph(
             graphics,
             glyph,
@@ -559,13 +564,13 @@ fn draw_button(
         );
         text(
             graphics, face, font, bold, label,
-            RECT { left: start + glyph_size + gap, top: rect.top, right: rect.right - px(scale, 4), bottom: rect.bottom },
+            RECT { left: start + glyph_size + gap, top: rect.top + press_offset, right: rect.right - px(scale, 4), bottom: rect.bottom + press_offset },
             color, StringAlignmentNear, StringAlignmentCenter, true,
         );
     } else {
         text(
             graphics, face, font, bold, label,
-            RECT { left: rect.left + px(scale, 5), top: rect.top, right: rect.right - px(scale, 5), bottom: rect.bottom },
+            RECT { left: rect.left + px(scale, 5), top: rect.top + press_offset, right: rect.right - px(scale, 5), bottom: rect.bottom + press_offset },
             color, StringAlignmentCenter, StringAlignmentCenter, true,
         );
     }
@@ -648,6 +653,7 @@ fn draw_toggle(
     rect: RECT,
     on: bool,
     hovered: bool,
+    pressed: bool,
 ) {
     let track_w = px(scale, 46).min((rect.right - rect.left).max(1));
     let track_h = px(scale, 26).min((rect.bottom - rect.top).max(1));
@@ -664,6 +670,9 @@ fn draw_toggle(
         graphics, track.left, track.top, track.right, track.bottom, radius,
         if on { palette.green } else { palette.segment_bg },
     );
+    if pressed {
+        ui::fill_round_rect(graphics, track.left, track.top, track.right, track.bottom, radius, 0x1800_0000);
+    }
     if !on {
         ui::stroke_round_rect(
             graphics, track.left, track.top, track.right, track.bottom, radius, palette.line, 1.0,
@@ -678,7 +687,7 @@ fn draw_toggle(
     }
     let knob = px(scale, 10).max(2).min(radius - px(scale, 2)).max(2);
     let knob_cx = if on { track.right - track_h / 2 } else { track.left + track_h / 2 };
-    fill_circle(graphics, knob_cx, cy, knob, 0xFFFF_FFFF);
+    fill_circle(graphics, knob_cx, cy + if pressed { px(scale, 1) } else { 0 }, knob, 0xFFFF_FFFF);
 }
 
 fn paint_card(graphics: *mut GpGraphics, palette: &SettingsPalette, rect: RECT, scale: f32, danger: bool) {
@@ -881,6 +890,8 @@ fn paint_editor_header(
     draw_toggle(
         graphics, palette, scale, control, enabled,
         hover == Some(Target::Button(ButtonId::ToggleEngineEnabled)),
+        state.pressed == Some(Target::Button(ButtonId::ToggleEngineEnabled))
+            && hover == Some(Target::Button(ButtonId::ToggleEngineEnabled)),
     );
 }
 
@@ -914,7 +925,9 @@ fn paint_icon_picker(
         draw_button(
             graphics, palette, face, scale, *button, labels[index],
             ButtonStyle::Secondary, glyphs[index], true,
-            hover == Some(target) && !disabled, disabled,
+            hover == Some(target) && !disabled,
+            state.pressed == Some(target) && hover == Some(target) && !disabled,
+            disabled,
         );
     }
 }
@@ -926,12 +939,14 @@ fn paint_button_row(
     scale: f32,
     buttons: &[layout::PlacedButton],
     hover: Option<Target>,
+    pressed: Option<Target>,
 ) {
     for button in buttons {
         let hovered = hover == Some(button.spec.target) && !button.spec.disabled;
         draw_button(
             graphics, palette, face, scale, button.rect, &button.spec.label,
-            button.spec.style, button.spec.glyph, true, hovered, button.spec.disabled,
+            button.spec.style, button.spec.glyph, true, hovered,
+            pressed == Some(button.spec.target) && hovered, button.spec.disabled,
         );
     }
 }
@@ -1048,6 +1063,7 @@ fn paint_segment(
     options: &'static [&'static str],
     selected: usize,
     hover: Option<Target>,
+    pressed: Option<Target>,
 ) {
     let rect = widget.rect;
     let control = widget.control;
@@ -1077,6 +1093,12 @@ fn paint_segment(
             );
         }
         let hovered = hover == Some(Target::Segment(segment, index));
+        if pressed == Some(Target::Segment(segment, index)) && hovered {
+            ui::fill_round_rect(
+                graphics, option_rect.left, option_rect.top, option_rect.right, option_rect.bottom,
+                px(scale, 7), 0x1800_0000,
+            );
+        }
         let color = if active {
             palette.ink
         } else if hovered {
@@ -1107,13 +1129,19 @@ fn paint_between(
     desc: &str,
     control: &BetweenControl,
     hover: Option<Target>,
+    pressed: Option<Target>,
 ) {
     let rect = widget.rect;
     let control_rect = widget.control;
     let text_right = control_rect.left - px(scale, 12);
+    let title_rect = if desc.is_empty() {
+        RECT { left: rect.left, top: rect.top, right: text_right, bottom: rect.bottom }
+    } else {
+        RECT { left: rect.left, top: rect.top + px(scale, 5), right: text_right, bottom: rect.top + px(scale, 27) }
+    };
     text(
         graphics, face, px(scale, 13), true, title,
-        RECT { left: rect.left, top: rect.top + px(scale, 5), right: text_right, bottom: rect.top + px(scale, 27) },
+        title_rect,
         palette.ink, StringAlignmentNear, StringAlignmentCenter, true,
     );
     text(
@@ -1123,12 +1151,16 @@ fn paint_between(
     );
     match control {
         BetweenControl::Toggle { target, on } => {
-            draw_toggle(graphics, palette, scale, control_rect, *on, hover == Some(*target));
+            let hovered = hover == Some(*target);
+            draw_toggle(
+                graphics, palette, scale, control_rect, *on, hovered,
+                pressed == Some(*target) && hovered,
+            );
         }
         BetweenControl::Button { target, label, style, glyph } => {
             draw_button(
                 graphics, palette, face, scale, control_rect, label, *style, *glyph, false,
-                hover == Some(*target), false,
+                hover == Some(*target), pressed == Some(*target) && hover == Some(*target), false,
             );
         }
     }
@@ -1307,6 +1339,9 @@ fn paint_wallpaper_grid(
                 );
             }
             let hovered = hover == Some(Target::WallpaperThumb(index));
+            if state.pressed == Some(Target::WallpaperThumb(index)) && hovered {
+                ui::fill_round_rect(graphics, thumb.left, thumb.top, thumb.right, thumb.bottom, tile_radius, 0x1800_0000);
+            }
             if item.selected {
                 ui::stroke_round_rect(
                     graphics, thumb.left - px(scale, 2), thumb.top - px(scale, 2),
@@ -1354,6 +1389,12 @@ fn paint_wallpaper_grid(
                 graphics, delete_rect.left, delete_rect.top, delete_rect.right, delete_rect.bottom,
                 px(scale, 6), db_fill,
             );
+            if state.pressed == Some(Target::DeleteWallpaper(index)) && delete_hover {
+                ui::fill_round_rect(
+                    graphics, delete_rect.left, delete_rect.top, delete_rect.right, delete_rect.bottom,
+                    px(scale, 6), 0x1800_0000,
+                );
+            }
             ui::stroke_round_rect(
                 graphics, delete_rect.left, delete_rect.top, delete_rect.right, delete_rect.bottom,
                 px(scale, 6), db_border, 1.0,
@@ -1383,6 +1424,9 @@ fn paint_wallpaper_grid(
                 graphics, thumb.left, thumb.top, thumb.right, thumb.bottom, tile_radius,
                 if upload_hover { palette.accent_wash } else { palette.field_bg },
             );
+            if state.pressed == Some(Target::Button(ButtonId::PickWallpaper)) && upload_hover {
+                ui::fill_round_rect(graphics, thumb.left, thumb.top, thumb.right, thumb.bottom, tile_radius, 0x1800_0000);
+            }
             ui::stroke_round_rect(
                 graphics, thumb.left, thumb.top, thumb.right, thumb.bottom, tile_radius,
                 if upload_hover { palette.accent } else { palette.line_strong }, 1.0,
@@ -1654,7 +1698,8 @@ fn paint_widget(
         }
         WidgetKind::Button { target, label, style, glyph, small, disabled } => {
             let hovered = hover == Some(*target) && !*disabled;
-            draw_button(graphics, palette, face, scale, rect, label, *style, *glyph, *small, hovered, *disabled);
+            let pressed = state.pressed == Some(*target) && hovered;
+            draw_button(graphics, palette, face, scale, rect, label, *style, *glyph, *small, hovered, pressed, *disabled);
         }
         WidgetKind::Link { target, label, glyph } => {
             draw_link(graphics, palette, face, scale, rect, label, *glyph, hover == Some(*target));
@@ -1663,7 +1708,7 @@ fn paint_widget(
             draw_pill(graphics, palette, face, scale, rect, value, *tone, *tone == PillTone::Green);
         }
         WidgetKind::Between { title, desc, control: between } => {
-            paint_between(graphics, palette, face, scale, widget, title, desc, between, hover);
+            paint_between(graphics, palette, face, scale, widget, title, desc, between, hover, state.pressed);
         }
         WidgetKind::Slider { target, value, min, max, display } => {
             let active = state.drag.as_ref().is_some_and(|(drag_target, _)| drag_target == target);
@@ -1673,7 +1718,7 @@ fn paint_widget(
             );
         }
         WidgetKind::Segment { segment, options, selected } => {
-            paint_segment(graphics, palette, face, scale, widget, *segment, *options, *selected, hover);
+            paint_segment(graphics, palette, face, scale, widget, *segment, *options, *selected, hover, state.pressed);
         }
         WidgetKind::Field { id, glyph } => {
             let focused = state.focus == Some(Target::Field(*id));
@@ -1696,6 +1741,9 @@ fn paint_widget(
         WidgetKind::ColorButton { target, value } => {
             let hovered = hover == Some(*target);
             ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, px(scale, 7), palette.field_bg);
+            if state.pressed == Some(*target) && hovered {
+                ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, px(scale, 7), 0x1800_0000);
+            }
             ui::stroke_round_rect(
                 graphics, rect.left, rect.top, rect.right, rect.bottom, px(scale, 7),
                 if hovered { palette.accent } else { palette.line }, scale.max(1.0),
@@ -1710,6 +1758,15 @@ fn paint_widget(
                 RECT { left: rect.left + px(scale, 34), right: rect.right - px(scale, 10), ..rect },
                 palette.ink, StringAlignmentCenter, StringAlignmentCenter, true,
             );
+        }
+        WidgetKind::PageDotsPreview => {
+            let color = ui::parse_hex_argb(&state.desktop.theme.page_dot_color).unwrap_or(palette.accent);
+            let cy = (rect.top + rect.bottom) / 2;
+            let radius = px(scale, 3).max(2);
+            for index in 0..3 {
+                let cx = rect.left + radius + index * px(scale, 16);
+                fill_circle(graphics, cx, cy, radius, if index == 0 { color } else { palette.line_strong });
+            }
         }
         WidgetKind::WallpaperGrid { items } => {
             paint_wallpaper_grid(graphics, state, palette, face, scale, rect, items);
@@ -1744,7 +1801,7 @@ fn paint_widget(
             );
         }
         WidgetKind::ButtonRow { buttons } => {
-            paint_button_row(graphics, palette, face, scale, buttons, hover);
+            paint_button_row(graphics, palette, face, scale, buttons, hover, state.pressed);
         }
         WidgetKind::SectionLabel { text: value } => {
             text(
@@ -1788,6 +1845,7 @@ fn paint_theme_card(
     let scale = layout.scale;
     let target = Target::Segment(layout::SegmentId::ThemeMode, index);
     let hovered = state.hover == Some(target);
+    let pressed = state.pressed == Some(target) && hovered;
     let radius = px(scale, 10);
     ui::fill_round_rect(
         graphics, rect.left, rect.top, rect.right, rect.bottom, radius,
@@ -1835,6 +1893,9 @@ fn paint_theme_card(
     }
     unsafe { GdipRestoreGraphics(graphics, saved); }
     ui::stroke_round_rect(graphics, preview.left, preview.top, preview.right, preview.bottom, px(scale, 6), palette.line, scale.max(1.0));
+    if pressed {
+        ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, radius, 0x1800_0000);
+    }
     text(
         graphics, face, px(scale, 14), false, layout::THEME_LABELS[index],
         RECT { left: rect.left, top: preview.bottom + px(scale, 7), right: rect.right, bottom: rect.bottom - px(scale, 5) },
@@ -1954,11 +2015,16 @@ fn paint_sidebar(graphics: *mut GpGraphics, state: &mut SettingsState, palette: 
         if hovered && !active {
             ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, px(scale, 8), palette.hover_bg);
         }
+        let pressed = state.pressed == Some(Target::Section(*section)) && hovered;
+        if pressed {
+            ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, px(scale, 8), 0x1800_0000);
+        }
         let gx = rect.left + px(scale, 8);
         text(
             graphics, face, px(scale, 11).max(9), true, section.label(),
             RECT { left: gx, top: rect.top, right: rect.right - px(scale, 6), bottom: rect.bottom },
-            palette.secondary, StringAlignmentNear, StringAlignmentCenter, true,
+            palette.secondary,
+            StringAlignmentNear, StringAlignmentCenter, true,
         );
     }
 
@@ -1971,11 +2037,15 @@ fn paint_sidebar(graphics: *mut GpGraphics, state: &mut SettingsState, palette: 
             let active = state.section == section && state.page == page;
             let hovered = state.hover == Some(Target::Page(route));
             if active {
-                ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, px(scale, 8), palette.accent_solid);
+                ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, px(scale, 8), palette.accent_wash);
             } else if hovered {
                 ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, px(scale, 9), palette.hover_bg);
             }
-            let color = if active { palette.on_accent } else { palette.ink };
+            let pressed = state.pressed == Some(Target::Page(route)) && hovered;
+            if pressed {
+                ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, px(scale, 8), 0x1800_0000);
+            }
+            let color = if active { palette.accent_dark } else { palette.ink };
             let glyph = match (section, page) {
                 (Section::Desktop, 0) => Glyph::Contrast,
                 (Section::Desktop, 1) => Glyph::Clock,
@@ -2007,8 +2077,16 @@ fn paint_sidebar(graphics: *mut GpGraphics, state: &mut SettingsState, palette: 
             };
             ui::fill_round_rect(
                 graphics, tile_left, tile_top, tile_left + tile_size, tile_top + tile_size,
-                px(scale, 6), if active { 0x33FF_FFFF } else { tile_color },
+                px(scale, 6), tile_color,
             );
+            if active {
+                let cy = (rect.top + rect.bottom) / 2;
+                ui::fill_round_rect(
+                    graphics, rect.left + px(scale, 3), cy - px(scale, 8),
+                    rect.left + px(scale, 6), cy + px(scale, 8),
+                    px(scale, 1), palette.accent,
+                );
+            }
             let gs = px(scale, 20);
             let gy = tile_top + (tile_size - gs) / 2;
             let gx = tile_left + (tile_size - gs) / 2;
@@ -2023,7 +2101,7 @@ fn paint_sidebar(graphics: *mut GpGraphics, state: &mut SettingsState, palette: 
                 Section::System => SYSTEM_NAV_LABELS[page],
             };
             text(
-                graphics, face, px(scale, 14), false, label,
+                graphics, face, px(scale, 14), active, label,
                 RECT { left: tile_left + tile_size + px(scale, 10), top: rect.top, right: rect.right - px(scale, 8), bottom: rect.bottom },
                 color, StringAlignmentNear, StringAlignmentCenter, true,
             );
@@ -2117,7 +2195,10 @@ fn paint_header(graphics: *mut GpGraphics, state: &SettingsState, palette: &Sett
         draw_button(
             graphics, palette, face, scale, layout.reset_button, "恢复默认",
             ButtonStyle::Secondary, Some(Glyph::RotateCcw), false,
-            state.hover == Some(Target::Button(ButtonId::ResetPage)), false,
+            state.hover == Some(Target::Button(ButtonId::ResetPage)),
+            state.pressed == Some(Target::Button(ButtonId::ResetPage))
+                && state.hover == Some(Target::Button(ButtonId::ResetPage)),
+            false,
         );
     }
 }
@@ -2132,22 +2213,11 @@ fn paint_preview_card(
     let scale = layout.scale;
     paint_card(graphics, palette, layout.wall_preview, scale, false);
 
-    // Header: title + live badge
+    // The stage responds directly to the controls, so the header stays brief.
     text(
-        graphics, face, px(scale, 14), true, "实时预览", layout.preview_head,
+        graphics, face, px(scale, 14), true, "预览", layout.preview_head,
         palette.ink, StringAlignmentNear, StringAlignmentCenter, true,
     );
-    let title_w = estimate_text_width("实时预览", px(scale, 14));
-    let pill_h = px(scale, 22);
-    let pill_w = px(scale, 72);
-    let pill_top = (layout.preview_head.top + layout.preview_head.bottom) / 2 - pill_h / 2;
-    let pill_rect = RECT {
-        left: layout.preview_head.left + title_w + px(scale, 10),
-        top: pill_top,
-        right: layout.preview_head.left + title_w + px(scale, 10) + pill_w,
-        bottom: pill_top + pill_h,
-    };
-    draw_pill(graphics, palette, face, scale, pill_rect, "实时同步", PillTone::Green, true);
 
     // Stage
     let stage = layout.stage;
@@ -2161,6 +2231,34 @@ fn paint_preview_card(
     let preview_h = (preview.bottom - preview.top).max(1);
     let preview_radius = ((state.draft.panel.corner_radius.max(0) as f32) * preview_scale).round() as i32;
     let dark = state.dark;
+    if state.draft.panel.shadow && state.draft.panel.shadow_opacity > 0 {
+        let mut saved_shadow = 0;
+        unsafe {
+            GdipSaveGraphics(graphics, &mut saved_shadow);
+            let path = ui::rounded_rect_path(stage.left, stage.top, stage.right, stage.bottom, stage_radius);
+            if !path.is_null() {
+                GdipSetClipPath(graphics, path, CombineModeIntersect);
+                GdipDeletePath(path);
+            } else {
+                GdipSetClipRectI(graphics, stage.left, stage.top,
+                    stage.right - stage.left, stage.bottom - stage.top, CombineModeIntersect);
+            }
+        }
+        let blur = ((state.draft.panel.shadow_blur as f32 * preview_scale).round() as i32).max(1);
+        let offset = (state.draft.panel.shadow_y as f32 * preview_scale).round() as i32;
+        let alpha = state.draft.panel.shadow_opacity.clamp(0, 100) as u32 * 255 / 100;
+        let layers = blur.min(12).max(1);
+        for layer in (1..=layers).rev() {
+            let spread = (blur * layer / layers).max(1);
+            let layer_alpha = ((alpha * (layers + 1 - layer) as u32) / ((layers * layers) as u32)).max(1);
+            ui::fill_round_rect(
+                graphics, preview.left - spread, preview.top - spread + offset,
+                preview.right + spread, preview.bottom + spread + offset,
+                preview_radius + spread, layer_alpha << 24,
+            );
+        }
+        unsafe { GdipRestoreGraphics(graphics, saved_shadow); }
+    }
 
     // The preview is fully static between settings changes: scrolling the wallpaper
     // gallery does not affect it. Compose the wallpaper canvas AND the panel
@@ -2318,26 +2416,67 @@ fn paint_message(graphics: *mut GpGraphics, state: &SettingsState, palette: &Set
     }
 }
 
+fn should_paint_rect(rect: RECT, dirty: Option<RECT>, margin: i32) -> bool {
+    let Some(dirty) = dirty else { return true };
+    let expanded = RECT {
+        left: rect.left - margin,
+        top: rect.top - margin,
+        right: rect.right + margin,
+        bottom: rect.bottom + margin,
+    };
+    layout::intersect(expanded, dirty).is_some()
+}
+
 /// Paints the whole settings window into `graphics` (a GDI+ context on the
-/// double-buffer memory DC).
-pub fn paint_settings(graphics: *mut GpGraphics, state: &mut SettingsState) {
+/// double-buffer memory DC). `dirty` limits both raster work and widget traversal
+/// when the update only affects a hover, press, or slider row.
+pub fn paint_settings(graphics: *mut GpGraphics, state: &mut SettingsState, dirty: Option<RECT>) {
     let scale = state.scale;
     let layout = layout::compute(state.client_w, state.client_h, scale);
-    let page = layout::build_page(state, &layout);
+    let page = state.page_cache.take().unwrap_or_else(|| layout::build_page(state, &layout));
     let palette = SettingsPalette::new(state.dark);
     let face = face_ui();
     let mono = face_mono();
 
+    let mut saved_dirty: u32 = 0;
+    if let Some(dirty) = dirty {
+        unsafe {
+            GdipSaveGraphics(graphics, &mut saved_dirty);
+            GdipSetClipRectI(
+                graphics, dirty.left, dirty.top,
+                (dirty.right - dirty.left).max(1),
+                (dirty.bottom - dirty.top).max(1),
+                CombineModeIntersect,
+            );
+        }
+    }
+    let saved_dirty_text = dirty.map(ui::push_text_clip);
+
     ui::fill_rect(graphics, 0, 0, layout.client_w, layout.client_h, palette.paper);
-    paint_sidebar(graphics, state, &palette, &face, &layout);
-    paint_header(graphics, state, &palette, &face, &layout);
+    if should_paint_rect(
+        RECT { left: 0, top: 0, right: layout.sidebar_w, bottom: layout.client_h },
+        dirty,
+        0,
+    ) {
+        paint_sidebar(graphics, state, &palette, &face, &layout);
+    }
+    let header_rect = RECT { left: layout.content.left, top: 0, right: layout.content.right, bottom: layout.body.top };
+    if should_paint_rect(header_rect, dirty, 0) {
+        paint_header(graphics, state, &palette, &face, &layout);
+    }
 
     // Page-specific fixed card backgrounds (search settings pages only).
     if state.section == Section::Search && state.page == 1 {
-        paint_card(graphics, &palette, layout.engine_list_card, scale, false);
-        paint_card(graphics, &palette, layout.engine_editor, scale, false);
+        if should_paint_rect(layout.engine_list_card, dirty, px(scale, 3)) {
+            paint_card(graphics, &palette, layout.engine_list_card, scale, false);
+        }
+        if should_paint_rect(layout.engine_editor, dirty, px(scale, 3)) {
+            paint_card(graphics, &palette, layout.engine_editor, scale, false);
+        }
     }
-    if state.section == Section::Search && state.page == 0 {
+    if state.section == Section::Search && state.page == 0
+        && should_paint_rect(layout.wall_preview, dirty, px(scale, 3))
+    {
         paint_preview_card(graphics, state, &palette, &face, &layout);
     }
 
@@ -2357,7 +2496,9 @@ pub fn paint_settings(graphics: *mut GpGraphics, state: &mut SettingsState) {
     let split = page.scroll_start.min(page.widgets.len());
     if let Some(scroll_clip) = page.scroll_clip {
         for widget in &page.widgets[..split] {
-            paint_widget(graphics, state, &palette, &face, &mono, &layout, widget);
+            if should_paint_rect(widget.rect, dirty, px(scale, 3)) {
+                paint_widget(graphics, state, &palette, &face, &mono, &layout, widget);
+            }
         }
         let mut saved_scroll: u32 = 0;
         unsafe {
@@ -2371,19 +2512,23 @@ pub fn paint_settings(graphics: *mut GpGraphics, state: &mut SettingsState) {
         }
         let saved_scroll_clip = ui::push_text_clip(scroll_clip);
         for widget in &page.widgets[split..] {
-            paint_widget(graphics, state, &palette, &face, &mono, &layout, widget);
+            if should_paint_rect(widget.rect, dirty, px(scale, 3)) {
+                paint_widget(graphics, state, &palette, &face, &mono, &layout, widget);
+            }
         }
         ui::pop_text_clip(saved_scroll_clip);
         unsafe { GdipRestoreGraphics(graphics, saved_scroll); }
     } else {
         for widget in &page.widgets {
-            paint_widget(graphics, state, &palette, &face, &mono, &layout, widget);
+            if should_paint_rect(widget.rect, dirty, px(scale, 3)) {
+                paint_widget(graphics, state, &palette, &face, &mono, &layout, widget);
+            }
         }
     }
     ui::pop_text_clip(saved_clip);
     unsafe { GdipRestoreGraphics(graphics, saved); }
 
-    if page.max_scroll > 0 {
+    if page.max_scroll > 0 && should_paint_rect(page.scroll_rect, dirty, px(scale, 3)) {
         let body = page.scroll_rect;
         let view_height = (body.bottom - body.top).max(1);
         let thumb_height = ((view_height * view_height) / (view_height + page.max_scroll))
@@ -2396,7 +2541,9 @@ pub fn paint_settings(graphics: *mut GpGraphics, state: &mut SettingsState) {
         ui::fill_round_rect(graphics, x_left, top, x_right, top + thumb_height, px(scale, 2), palette.line_strong);
     }
 
-    paint_message(graphics, state, &palette, &face, &layout);
+    if should_paint_rect(layout.message, dirty, 0) {
+        paint_message(graphics, state, &palette, &face, &layout);
+    }
 
     // Focus ring
     let ring = |rect: RECT| {
@@ -2421,18 +2568,29 @@ pub fn paint_settings(graphics: *mut GpGraphics, state: &mut SettingsState) {
                 ring(*rect);
             }
         }
-    } else if let Some(target) = state.focus {
-        match target {
-            Target::Button(ButtonId::ResetPage) if state.route().can_reset() => ring(layout.reset_button),
-            Target::Page(route) => ring(layout.nav[route.nav_index()]),
-            Target::Section(section) => ring(layout.nav_sections[section.index()]),
-            Target::Field(_) => {}
-            _ => {
-                if let Some((_, rect)) = page.hits.iter().find(|(hit, _)| *hit == target) {
-                    ring(*rect);
+    } else if state.keyboard_focus {
+        if let Some(target) = state.focus {
+            match target {
+                Target::Button(ButtonId::ResetPage) if state.route().can_reset() => ring(layout.reset_button),
+                Target::Page(route) => ring(layout.nav[route.nav_index()]),
+                Target::Section(section) => ring(layout.nav_sections[section.index()]),
+                Target::Field(_) => {}
+                _ => {
+                    if let Some((_, rect)) = page.hits.iter().find(|(hit, _)| *hit == target) {
+                        ring(*rect);
+                    }
                 }
             }
         }
     }
-    paint_titlebar(graphics, state, &layout);
+    if should_paint_rect(layout.caption, dirty, 0) {
+        paint_titlebar(graphics, state, &layout);
+    }
+    if let Some(saved) = saved_dirty_text {
+        ui::pop_text_clip(saved);
+    }
+    if dirty.is_some() {
+        unsafe { GdipRestoreGraphics(graphics, saved_dirty); }
+    }
+    state.page_cache = Some(page);
 }

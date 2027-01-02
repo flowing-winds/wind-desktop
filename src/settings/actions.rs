@@ -7,8 +7,8 @@ use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::InvalidateRect;
 use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL, VK_ESCAPE, VK_RETURN, VK_SHIFT,
-    VK_SPACE, VK_TAB,
+    GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE,
+    VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetWindowTextLengthW, GetWindowTextW, IsWindowVisible, KillTimer, MessageBoxW, PostMessageW,
@@ -18,6 +18,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::models::{ClockSettings, HotkeySettings, IconSettings, Settings, Theme};
 use crate::search::hotkey;
+use crate::search::panel::px;
 use crate::search::model::{
     unique_engine_id, SearchEngine, SearchHotkey, SearchSettings, MAX_ALIAS_CHARS, MAX_ENGINES,
     MAX_NAME_CHARS,
@@ -50,6 +51,96 @@ pub(super) fn schedule_autosave(hwnd: HWND) {
 
 fn rect_contains(rect: RECT, x: i32, y: i32) -> bool {
     x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom
+}
+
+fn field_control(page: &layout::PageModel, field: FieldId) -> Option<RECT> {
+    page.fields.iter().find(|(id, _, visible)| *id == field && *visible)?;
+    page.widgets.iter().find_map(|widget| match &widget.kind {
+        layout::WidgetKind::Field { id, .. } if *id == field => Some(widget.control),
+        _ => None,
+    })
+}
+
+fn target_at(
+    state: &SettingsState,
+    layout: &layout::Layout,
+    page: &layout::PageModel,
+    x: i32,
+    y: i32,
+) -> Option<(Target, RECT)> {
+    if state.route().can_reset() && rect_contains(layout.reset_button, x, y) {
+        return Some((Target::Button(ButtonId::ResetPage), layout.reset_button));
+    }
+    if let Some(index) = layout.nav_sections.iter().position(|rect| rect_contains(*rect, x, y)) {
+        return Some((Target::Section(Section::ALL[index]), layout.nav_sections[index]));
+    }
+    if let Some(index) = layout.nav.iter().position(|rect| rect_contains(*rect, x, y)) {
+        return layout::nav_route(index).map(|route| (Target::Page(route), layout.nav[index]));
+    }
+    if let Some((target, rect)) = page.hits.iter().find(|(_, rect)| rect_contains(*rect, x, y)) {
+        return Some((*target, *rect));
+    }
+    page.fields
+        .iter()
+        .filter(|(_, _, visible)| *visible)
+        .find_map(|(field, _, _)| {
+            let rect = field_control(page, *field)?;
+            rect_contains(rect, x, y).then_some((Target::Field(*field), rect))
+        })
+}
+
+fn update_hover(state: &mut SettingsState, next: Option<(Target, RECT)>) -> Vec<RECT> {
+    let next = next.filter(|(target, _)| !matches!(target, Target::Field(_)));
+    let next_target = next.map(|(target, _)| target);
+    let next_rect = next.map(|(_, rect)| rect);
+    let dirty = if state.hover != next_target {
+        state.hover_rect.into_iter().chain(next_rect).collect()
+    } else {
+        Vec::new()
+    };
+    state.hover = next_target;
+    state.hover_rect = next_rect;
+    dirty
+}
+
+fn union_rects(rects: &[RECT]) -> Option<RECT> {
+    let first = *rects.first()?;
+    Some(rects.iter().skip(1).fold(first, |bounds, rect| RECT {
+        left: bounds.left.min(rect.left),
+        top: bounds.top.min(rect.top),
+        right: bounds.right.max(rect.right),
+        bottom: bounds.bottom.max(rect.bottom),
+    }))
+}
+
+fn invalidate_regions(app: *mut AppState, rects: &[RECT]) {
+    if app.is_null() || rects.is_empty() {
+        return;
+    }
+    let Some(state) = (unsafe { (*app).settings_state.as_ref() }) else { return };
+    let hwnd = state.hwnd;
+    if hwnd.is_null() {
+        return;
+    }
+    let margin = px(state.scale, 12);
+    let client = RECT { left: 0, top: 0, right: state.client_w, bottom: state.client_h };
+    let visible: Vec<RECT> = rects.iter().filter_map(|rect| layout::intersect(*rect, client)).collect();
+    let Some(bounds) = union_rects(&visible) else { return };
+    let dirty = RECT {
+        left: (bounds.left - margin).max(0),
+        top: (bounds.top - margin).max(0),
+        right: (bounds.right + margin).min(state.client_w),
+        bottom: (bounds.bottom + margin).min(state.client_h),
+    };
+    let area = (dirty.right - dirty.left).max(0) as i64 * (dirty.bottom - dirty.top).max(0) as i64;
+    let client_area = state.client_w.max(1) as i64 * state.client_h.max(1) as i64;
+    unsafe {
+        if dirty.right <= dirty.left || dirty.bottom <= dirty.top || area * 2 >= client_area {
+            InvalidateRect(hwnd, null_mut(), 0);
+        } else {
+            InvalidateRect(hwnd, &dirty, 0);
+        }
+    }
 }
 
 fn read_text(hwnd: HWND) -> String {
@@ -124,58 +215,232 @@ fn clamp_scroll(state: &mut SettingsState) {
 fn apply_slider(state: &mut SettingsState, id: SliderId, track: RECT, x: i32) {
     let fraction = ((x - track.left) as f32 / (track.right - track.left).max(1) as f32)
         .clamp(0.0, 1.0);
+    let (min, max) = slider_limits(id);
+    set_slider_value(state, id, min + (fraction * (max - min) as f32).round() as i32);
+}
+
+fn slider_value(state: &SettingsState, id: SliderId) -> i32 {
     match id {
-        SliderId::CornerRadius => {
-            state.draft.panel.corner_radius = (fraction * 48.0).round() as i32;
-        }
-        SliderId::Dim => {
-            state.draft.panel.dim = (fraction * 80.0).round() as i32;
-        }
-        SliderId::PanelShadowOpacity => {
-            state.draft.panel.shadow_opacity = (fraction * 100.0).round() as i32;
-        }
-        SliderId::PanelShadowBlur => {
-            state.draft.panel.shadow_blur = (fraction * 32.0).round() as i32;
-        }
-        SliderId::PanelShadowY => {
-            state.draft.panel.shadow_y = (fraction * 40.0).round() as i32;
-        }
-        SliderId::IconSize => {
-            state.draft.icon.size = 24 + (fraction * 40.0).round() as i32;
-        }
-        SliderId::IconRadius => {
-            state.draft.icon.radius = (fraction * 32.0).round() as i32;
-        }
-        SliderId::ClockSize => {
-            let range = ClockSettings::MAX_SIZE_PX - ClockSettings::MIN_SIZE_PX;
-            let value = ClockSettings::MIN_SIZE_PX + (fraction * range as f32).round() as i32;
-            state.desktop.theme.clock.set_size_px(value);
-        }
-        SliderId::ShadowBlur => {
-            state.desktop.theme.clock.shadow_blur = (fraction * 80.0).round() as i32;
-        }
-        SliderId::ShadowY => {
-            state.desktop.theme.clock.shadow_y = (fraction * 40.0).round() as i32;
-        }
-        SliderId::ShadowOpacity => {
-            state.desktop.theme.clock.shadow_opacity = (fraction * 100.0).round() as i32;
-        }
-        SliderId::DesktopIconSize => {
-            state.desktop.theme.icon.size = 20 + (fraction * 180.0).round() as i32;
-        }
-        SliderId::DesktopIconRadius => {
-            state.desktop.theme.icon.radius = (fraction * 100.0).round() as i32;
-        }
-        SliderId::IconOpacity => {
-            state.desktop.theme.icon.opacity = ((fraction * 100.0).round() as f64) / 100.0;
-        }
-        SliderId::IconGap => {
-            state.desktop.theme.icon.gap = (fraction * 240.0).round() as i32;
-        }
-        SliderId::NameSize => {
-            state.desktop.theme.icon.name_size = 8 + (fraction * 40.0).round() as i32;
+        SliderId::CornerRadius => state.draft.panel.corner_radius,
+        SliderId::Dim => state.draft.panel.dim,
+        SliderId::PanelShadowOpacity => state.draft.panel.shadow_opacity,
+        SliderId::PanelShadowBlur => state.draft.panel.shadow_blur,
+        SliderId::PanelShadowY => state.draft.panel.shadow_y,
+        SliderId::IconSize => state.draft.icon.size,
+        SliderId::IconRadius => state.draft.icon.radius,
+        SliderId::ClockSize => state.desktop.theme.clock.size_px(),
+        SliderId::ShadowBlur => state.desktop.theme.clock.shadow_blur,
+        SliderId::ShadowY => state.desktop.theme.clock.shadow_y,
+        SliderId::ShadowOpacity => state.desktop.theme.clock.shadow_opacity,
+        SliderId::DesktopIconSize => state.desktop.theme.icon.size,
+        SliderId::DesktopIconRadius => state.desktop.theme.icon.radius,
+        SliderId::IconOpacity => (state.desktop.theme.icon.opacity * 100.0).round() as i32,
+        SliderId::IconGap => state.desktop.theme.icon.gap,
+        SliderId::NameSize => state.desktop.theme.icon.name_size,
+    }
+}
+
+fn refresh_slider_widget(page: &mut layout::PageModel, id: SliderId, current: i32) {
+    for widget in &mut page.widgets {
+        if let layout::WidgetKind::Slider { target, value, display, .. } = &mut widget.kind {
+            if *target == Target::Slider(id) {
+                *value = current;
+                *display = match id {
+                    SliderId::Dim | SliderId::PanelShadowOpacity | SliderId::ShadowOpacity | SliderId::IconOpacity => format!("{current}%"),
+                    _ => format!("{current} px"),
+                };
+            }
         }
     }
+}
+
+fn slider_dirty_rects(state: &SettingsState, id: SliderId, track: RECT) -> Vec<RECT> {
+    let margin = px(state.scale, 3);
+    let mut rects = vec![RECT {
+        left: track.left - px(state.scale, 104),
+        top: track.top - margin,
+        right: track.right + px(state.scale, 68),
+        bottom: track.bottom + margin,
+    }];
+    let layout = layout::compute(state.client_w, state.client_h, state.scale);
+    if state.section == Section::Search && state.page == 0 {
+        rects.push(layout.wall_preview);
+    } else {
+        let fresh_page = state.page_cache.is_none().then(|| layout::build_page(state, &layout));
+        let page = state.page_cache.as_ref().or(fresh_page.as_ref()).expect("settings page geometry");
+        let preview = page.widgets.iter().find_map(|widget| match (&widget.kind, id) {
+            (layout::WidgetKind::ClockPreview, SliderId::ClockSize | SliderId::ShadowBlur | SliderId::ShadowY | SliderId::ShadowOpacity) => Some(widget.rect),
+            (layout::WidgetKind::IconShowcase, SliderId::IconSize | SliderId::IconRadius) => Some(widget.rect),
+            _ => None,
+        });
+        if let Some(preview) = preview {
+            rects.push(preview);
+        }
+    }
+    rects
+}
+
+fn slider_limits(id: SliderId) -> (i32, i32) {
+    match id {
+        SliderId::CornerRadius => (0, 48),
+        SliderId::Dim | SliderId::ShadowBlur => (0, 80),
+        SliderId::PanelShadowOpacity | SliderId::ShadowOpacity
+        | SliderId::DesktopIconRadius | SliderId::IconOpacity => (0, 100),
+        SliderId::PanelShadowBlur | SliderId::IconRadius => (0, 32),
+        SliderId::PanelShadowY | SliderId::ShadowY => (0, 40),
+        SliderId::IconSize => (24, 64),
+        SliderId::ClockSize => (ClockSettings::MIN_SIZE_PX, ClockSettings::MAX_SIZE_PX),
+        SliderId::DesktopIconSize => (20, 200),
+        SliderId::IconGap => (0, 240),
+        SliderId::NameSize => (8, 48),
+    }
+}
+
+fn set_slider_value(state: &mut SettingsState, id: SliderId, value: i32) {
+    let (min, max) = slider_limits(id);
+    let value = value.clamp(min, max);
+    match id {
+        SliderId::CornerRadius => state.draft.panel.corner_radius = value,
+        SliderId::Dim => state.draft.panel.dim = value,
+        SliderId::PanelShadowOpacity => state.draft.panel.shadow_opacity = value,
+        SliderId::PanelShadowBlur => state.draft.panel.shadow_blur = value,
+        SliderId::PanelShadowY => state.draft.panel.shadow_y = value,
+        SliderId::IconSize => state.draft.icon.size = value,
+        SliderId::IconRadius => state.draft.icon.radius = value,
+        SliderId::ClockSize => state.desktop.theme.clock.set_size_px(value),
+        SliderId::ShadowBlur => state.desktop.theme.clock.shadow_blur = value,
+        SliderId::ShadowY => state.desktop.theme.clock.shadow_y = value,
+        SliderId::ShadowOpacity => state.desktop.theme.clock.shadow_opacity = value,
+        SliderId::DesktopIconSize => state.desktop.theme.icon.size = value,
+        SliderId::DesktopIconRadius => state.desktop.theme.icon.radius = value,
+        SliderId::IconOpacity => state.desktop.theme.icon.opacity = value as f64 / 100.0,
+        SliderId::IconGap => state.desktop.theme.icon.gap = value,
+        SliderId::NameSize => state.desktop.theme.icon.name_size = value,
+    }
+}
+
+fn focused_rect(state: &SettingsState, layout: &layout::Layout, page: &layout::PageModel, target: Target) -> Option<RECT> {
+    match target {
+        Target::Page(route) => Some(layout.nav[route.nav_index()]),
+        Target::Section(section) => Some(layout.nav_sections[section.index()]),
+        Target::Button(ButtonId::ResetPage) if state.route().can_reset() => Some(layout.reset_button),
+        Target::Field(field) => field_control(page, field),
+        _ => page.hits.iter().find(|(hit, _)| *hit == target).map(|(_, rect)| *rect),
+    }
+}
+
+fn keyboard_targets(state: &SettingsState, layout: &layout::Layout, page: &layout::PageModel) -> Vec<(Target, RECT)> {
+    let mut targets: Vec<(Target, RECT)> = layout.nav.iter().enumerate()
+        .filter_map(|(index, rect)| layout::nav_route(index).map(|route| (Target::Page(route), *rect)))
+        .collect();
+    if state.route().can_reset() {
+        targets.push((Target::Button(ButtonId::ResetPage), layout.reset_button));
+    }
+    let mut content = page.focus_targets.clone();
+    content.sort_by_key(|(_, rect)| (rect.top, rect.left));
+    let mut seen = HashSet::new();
+    targets.extend(content.into_iter().filter(|(target, _)| seen.insert(*target)));
+    targets
+}
+
+fn reveal_target(state: &mut SettingsState, layout: &layout::Layout, page: &layout::PageModel, target: Target) -> bool {
+    let Some((_, rect)) = page.focus_targets.iter().find(|(hit, _)| *hit == target) else { return false };
+    let viewport = if page.scroll_clip.is_some() {
+        if !matches!(target, Target::EngineRow(_)) {
+            return false;
+        }
+        layout.engine_list_view
+    } else {
+        page.clip
+    };
+    let margin = layout.px(5);
+    let delta = if rect.top < viewport.top + margin {
+        rect.top - viewport.top - margin
+    } else if rect.bottom > viewport.bottom - margin {
+        rect.bottom - viewport.bottom + margin
+    } else {
+        0
+    };
+    let next = (state.scroll + delta).clamp(0, page.max_scroll);
+    if next == state.scroll {
+        return false;
+    }
+    state.scroll = next;
+    state.hover = None;
+    state.hover_rect = None;
+    state.page_cache = None;
+    true
+}
+
+fn segment_count(segment: layout::SegmentId) -> usize {
+    match segment {
+        layout::SegmentId::ThemeMode => layout::THEME_KEYS.len(),
+        layout::SegmentId::Fit => FIT_KEYS.len(),
+        layout::SegmentId::SizeMode => SIZE_MODE_KEYS.len(),
+        layout::SegmentId::IconSource => WebIconSource::ALL.len(),
+        layout::SegmentId::RadiusScope => layout::RADIUS_SCOPE_OPTIONS.len(),
+    }
+}
+
+fn released_target(pressed: Option<Target>, hit: Option<Target>) -> Option<Target> {
+    pressed.filter(|target| !matches!(target, Target::Slider(_) | Target::EngineRow(_)))
+        .filter(|target| hit == Some(*target))
+}
+
+pub fn clear_hover(app: *mut AppState) {
+    if app.is_null() { return; }
+    let rect = unsafe { (*app).settings_state.as_mut().and_then(|state| {
+        state.hover = None;
+        state.hover_rect.take()
+    }) };
+    if let Some(rect) = rect {
+        invalidate_regions(app, &[rect]);
+    }
+}
+
+pub fn cancel_pointer(app: *mut AppState) {
+    if app.is_null() { return; }
+    let rects = unsafe { (*app).settings_state.as_mut().map(|state| {
+        let active = state.pressed.is_some() || state.drag.is_some() || state.engine_drag.is_some();
+        let mut rects: Vec<RECT> = state.pressed_rect.take().into_iter().collect();
+        if let Some((Target::Slider(id), track)) = state.drag.take() {
+            rects.extend(slider_dirty_rects(state, id, track));
+        }
+        if state.engine_drag.take().is_some_and(|drag| drag.active) {
+            rects.push(layout::compute(state.client_w, state.client_h, state.scale).engine_list_view);
+        }
+        state.pressed = None;
+        if active {
+            rects.extend(update_hover(state, None));
+        }
+        rects
+    }).unwrap_or_default() };
+    invalidate_regions(app, &rects);
+}
+
+pub fn on_field_focus(app: *mut AppState, edit: HWND, focused: bool) {
+    if app.is_null() { return; }
+    let rects = {
+        let Some(state) = (unsafe { (*app).settings_state.as_mut() }) else { return };
+        if state.syncing { return; }
+        let Some(index) = state.edits.iter().position(|hwnd| *hwnd == edit) else { return };
+        let target = Target::Field(FieldId::ALL[index]);
+        let layout = layout::compute(state.client_w, state.client_h, state.scale);
+        let page = state.page_cache.take().unwrap_or_else(|| layout::build_page(state, &layout));
+        let mut rects = Vec::new();
+        if let Some(previous) = state.focus {
+            rects.extend(focused_rect(state, &layout, &page, previous));
+        }
+        if focused {
+            state.focus = Some(target);
+        } else if state.focus == Some(target) {
+            state.focus = None;
+        }
+        rects.extend(focused_rect(state, &layout, &page, target));
+        state.page_cache = Some(page);
+        rects
+    };
+    invalidate_regions(app, &rects);
 }
 
 fn sync_edit_colors(state: &mut SettingsState) {
@@ -274,59 +539,72 @@ pub fn on_click(app: *mut AppState, x: i32, y: i32, _wparam: usize) {
     if app.is_null() {
         return;
     }
+    let mut focus_window = None;
+    let mut clear_background = false;
+    let mut dirty = Vec::new();
     let target = {
         let Some(state) = (unsafe { (*app).settings_state.as_mut() }) else {
             return;
         };
         let layout = layout::compute(state.client_w, state.client_h, state.scale);
         let page = layout::build_page(state, &layout);
-        let target = if state.route().can_reset() && rect_contains(layout.reset_button, x, y) {
-            Some(Target::Button(ButtonId::ResetPage))
-        } else if let Some(index) = layout
-            .nav_sections
-            .iter()
-            .position(|rect| rect_contains(*rect, x, y))
-        {
-            Some(Target::Section(Section::ALL[index]))
-        } else if let Some(index) = layout.nav.iter().position(|rect| rect_contains(*rect, x, y)) {
-            layout::nav_route(index).map(Target::Page)
-        } else if let Some((hit, _)) = page.hits.iter().find(|(_, rect)| rect_contains(*rect, x, y)) {
-            Some(*hit)
-        } else {
-            None
-        };
-        if let Some(target) = target {
-            Some(target)
-        } else if let Some((field, _, _)) = page
-            .fields
-            .iter()
-            .find(|(_, rect, visible)| *visible && rect_contains(*rect, x, y))
-        {
-            state.focus = Some(Target::Field(*field));
-            let edit = state.edits[field.index()];
-            if !edit.is_null() {
-                unsafe { SetFocus(edit) };
+        if let Some(previous) = state.focus {
+            dirty.extend(focused_rect(state, &layout, &page, previous));
+        }
+        dirty.extend(state.hover_rect);
+        state.keyboard_focus = false;
+        match target_at(state, &layout, &page, x, y) {
+            Some((target, rect)) => {
+                state.focus = Some(target);
+                dirty.push(rect);
+                if let Target::Field(field) = target {
+                    state.hover = None;
+                    state.hover_rect = None;
+                    state.pressed = None;
+                    state.pressed_rect = None;
+                    focus_window = Some(state.edits[field.index()]);
+                    None
+                } else {
+                    state.hover = Some(target);
+                    state.hover_rect = Some(rect);
+                    state.pressed = Some(target);
+                    state.pressed_rect = Some(rect);
+                    focus_window = Some(state.hwnd);
+                    Some(target)
+                }
             }
-            return;
+            None => {
+                state.focus = None;
+                focus_window = Some(state.hwnd);
+                clear_background = state.capturing.take().is_some();
+                state.engine_drag = None;
+                state.hover = None;
+                state.hover_rect = None;
+                state.pressed = None;
+                state.pressed_rect = None;
+                None
+            }
+        }
+    };
+    if let Some(hwnd) = focus_window {
+        if !hwnd.is_null() { unsafe { SetFocus(hwnd); } }
+    }
+    if let Some(target) = target {
+        if matches!(target, Target::Slider(_) | Target::EngineRow(_)) {
+            apply_target(app, target, x, y, true);
+            schedule_autosave(unsafe { (*app).settings_hwnd });
         } else {
-            None
+            unsafe { SetCapture((*app).settings_hwnd); }
+            invalidate_regions(app, &dirty);
         }
-    };
-    let Some(target) = target else {
-        if let Some(state) = unsafe { (*app).settings_state.as_mut() } {
-            state.focus = None;
-            state.capturing = None;
-            state.engine_drag = None;
-        }
+    } else if clear_background {
         invalidate(app);
-        return;
-    };
-    apply_target(app, target, x, y);
-    let hwnd = unsafe { (*app).settings_hwnd };
-    schedule_autosave(hwnd);
+    } else {
+        invalidate_regions(app, &dirty);
+    }
 }
 
-fn apply_target(app: *mut AppState, target: Target, click_x: i32, click_y: i32) {
+fn apply_target(app: *mut AppState, target: Target, click_x: i32, click_y: i32, pointer: bool) {
     if app.is_null() {
         return;
     }
@@ -347,6 +625,7 @@ fn apply_target(app: *mut AppState, target: Target, click_x: i32, click_y: i32) 
             .to_string();
         let message = format!("删除壁纸“{file_name}”？\n图片文件会从壁纸库中移除。");
         if !confirm(state.hwnd, "删除壁纸", &message) {
+            invalidate(app);
             return;
         }
         // Release the GDI+ thumbnail first: Windows keeps the file locked
@@ -369,29 +648,21 @@ fn apply_target(app: *mut AppState, target: Target, click_x: i32, click_y: i32) 
         return;
     }
     if let Target::Button(id) = target {
-        match id {
-            other => {
-                if let Some(state) = unsafe { (*app).settings_state.as_mut() } {
-                    state.focus = Some(target);
-                    // The "修改快捷键 / 取消录制" buttons toggle the capture
-                    // state in handle_button, so keep the current value here;
-                    // any other button cancels an in-progress recording.
-                    if !matches!(
-                        other,
-                        ButtonId::CaptureHotkey | ButtonId::CaptureDesktopHotkey
-                    ) {
-                        state.capturing = None;
-                    }
-                    if !state.hwnd.is_null() {
-                        unsafe { SetFocus(state.hwnd) };
-                    }
-                }
-                handle_button(app, other);
-                invalidate(app);
-                sync_edits(app);
-                return;
+        if let Some(state) = unsafe { (*app).settings_state.as_mut() } {
+            state.focus = Some(target);
+            state.hover = None;
+            state.hover_rect = None;
+            // Recording buttons toggle capture. Other actions finish it.
+            if !matches!(id, ButtonId::CaptureHotkey | ButtonId::CaptureDesktopHotkey) {
+                state.capturing = None;
             }
         }
+        let hwnd = unsafe { (*app).settings_hwnd };
+        if !hwnd.is_null() { unsafe { SetFocus(hwnd); } }
+        handle_button(app, id);
+        invalidate(app);
+        sync_edits(app);
+        return;
     }
     let mut layout_changed = false;
     let mut capture_mouse = false;
@@ -404,15 +675,13 @@ fn apply_target(app: *mut AppState, target: Target, click_x: i32, click_y: i32) 
         if !matches!(target, Target::EngineRow(_)) {
             state.engine_drag = None;
         }
-        if !state.hwnd.is_null() {
-            unsafe { SetFocus(state.hwnd) };
-        }
         match target {
             Target::Page(route) => {
                 state.section = route.section;
                 state.page = route.page;
                 state.scroll = 0;
                 state.hover = None;
+                state.hover_rect = None;
                 state.edits_dirty = true;
                 state.clear_message();
                 if route.section == Section::System { state.refresh_autostart(); }
@@ -423,6 +692,7 @@ fn apply_target(app: *mut AppState, target: Target, click_x: i32, click_y: i32) 
                 state.page = 0;
                 state.scroll = 0;
                 state.hover = None;
+                state.hover_rect = None;
                 state.edits_dirty = true;
                 state.clear_message();
                 if section == Section::System { state.refresh_autostart(); }
@@ -504,9 +774,9 @@ fn apply_target(app: *mut AppState, target: Target, click_x: i32, click_y: i32) 
                 let page_layout = layout::compute(state.client_w, state.client_h, state.scale);
                 let page = layout::build_page(state, &page_layout);
                 if let Some((_, track)) = page.hits.iter().find(|(hit, _)| *hit == target) {
-                    state.drag = Some((target, *track));
+                    if pointer { state.drag = Some((target, *track)); }
                     apply_slider(state, id, *track, click_x);
-                    capture_mouse = true;
+                    capture_mouse = pointer;
                 }
             }
             Target::Button(_) => {}
@@ -517,7 +787,7 @@ fn apply_target(app: *mut AppState, target: Target, click_x: i32, click_y: i32) 
                     state.edits_dirty = true;
                     state.clear_message();
                     layout_changed = true;
-                    if state.engine_search.trim().is_empty() {
+                    if pointer && state.engine_search.trim().is_empty() {
                         state.engine_drag = Some(EngineDrag {
                             index,
                             start_y: click_y,
@@ -552,6 +822,8 @@ fn apply_target(app: *mut AppState, target: Target, click_x: i32, click_y: i32) 
     }
     if layout_changed {
         if let Some(state) = unsafe { (*app).settings_state.as_mut() } {
+            state.hover = None;
+            state.hover_rect = None;
             clamp_scroll(state);
         }
     }
@@ -563,26 +835,48 @@ pub fn on_mouse_move(app: *mut AppState, x: i32, y: i32) {
     if app.is_null() {
         return;
     }
+
+    let slider_drag = {
+        let Some(state) = (unsafe { (*app).settings_state.as_mut() }) else { return };
+        match state.drag {
+            Some((Target::Slider(id), track)) => {
+                let before = slider_value(state, id);
+                apply_slider(state, id, track, x);
+                let changed = before != slider_value(state, id);
+                let current = slider_value(state, id);
+                if changed {
+                    if let Some(page) = state.page_cache.as_mut() {
+                        refresh_slider_widget(page, id, current);
+                    }
+                }
+                let dirty = if changed { slider_dirty_rects(state, id, track) } else { Vec::new() };
+                Some((changed, dirty, state.hwnd))
+            }
+            Some(_) => Some((false, Vec::new(), state.hwnd)),
+            None => None,
+        }
+    };
+    if let Some((changed, dirty, hwnd)) = slider_drag {
+        if changed {
+            schedule_autosave(hwnd);
+            invalidate_regions(app, &dirty);
+        }
+        return;
+    }
+
     let mut reordered = false;
     let mut drag_changed = false;
     {
         let Some(state) = (unsafe { (*app).settings_state.as_mut() }) else {
             return;
         };
-        if let Some((target, track)) = state.drag {
-            if let Target::Slider(id) = target {
-                apply_slider(state, id, track, x);
-                schedule_autosave(state.hwnd);
-                invalidate(app);
-            }
-            return;
-        }
         if let Some(mut engine_drag) = state.engine_drag {
             let threshold = crate::search::panel::px(state.scale, 4).max(2);
             if !engine_drag.active && (y - engine_drag.start_y).abs() >= threshold {
                 engine_drag.active = true;
                 state.engine_drag = Some(engine_drag);
                 state.hover = None;
+                state.hover_rect = None;
                 drag_changed = true;
             }
             if engine_drag.active && state.engine_search.trim().is_empty() {
@@ -616,43 +910,50 @@ pub fn on_mouse_move(app: *mut AppState, x: i32, y: i32) {
             }
             return;
         }
-        let layout = layout::compute(state.client_w, state.client_h, state.scale);
-        let page = layout::build_page(state, &layout);
-        let hover = if state.route().can_reset() && rect_contains(layout.reset_button, x, y) {
-            Some(Target::Button(ButtonId::ResetPage))
-        } else if let Some(index) = layout
-            .nav_sections
-            .iter()
-            .position(|rect| rect_contains(*rect, x, y))
+        if state.hover_rect.is_some_and(|rect| rect_contains(rect, x, y))
+            && !matches!(state.hover, Some(Target::WallpaperThumb(_)))
         {
-            Some(Target::Section(Section::ALL[index]))
-        } else if let Some(index) = layout.nav.iter().position(|rect| rect_contains(*rect, x, y)) {
-            layout::nav_route(index).map(Target::Page)
-        } else {
-            page.hits
-                .iter()
-                .find(|(_, rect)| rect_contains(*rect, x, y))
-                .map(|(target, _)| *target)
-        };
-        if state.hover != hover {
-            state.hover = hover;
-            invalidate(app);
+            return;
         }
+        let layout = layout::compute(state.client_w, state.client_h, state.scale);
+        let page = state.page_cache.take().unwrap_or_else(|| layout::build_page(state, &layout));
+        let next = target_at(state, &layout, &page, x, y);
+        state.page_cache = Some(page);
+        let dirty = update_hover(state, next);
+        invalidate_regions(app, &dirty);
     }
 }
 
-pub fn on_mouse_up(app: *mut AppState) {
-    if !app.is_null() {
-        if let Some(state) = unsafe { (*app).settings_state.as_mut() } {
-            state.drag = None;
-            state.engine_drag = None;
-            schedule_autosave(state.hwnd);
+pub fn on_mouse_up(app: *mut AppState, x: i32, y: i32) {
+    if app.is_null() { return; }
+    let (activation, dirty, changed) = {
+        let Some(state) = (unsafe { (*app).settings_state.as_mut() }) else { return };
+        let mut dirty: Vec<RECT> = state.pressed_rect.take().into_iter().collect();
+        let pressed = state.pressed.take();
+        let dragged = state.drag.take();
+        let reordered = state.engine_drag.take();
+        if let Some((Target::Slider(id), track)) = dragged {
+            dirty.extend(slider_dirty_rects(state, id, track));
         }
+        if reordered.is_some_and(|drag| drag.active) {
+            dirty.push(layout::compute(state.client_w, state.client_h, state.scale).engine_list_view);
+        }
+        let layout = layout::compute(state.client_w, state.client_h, state.scale);
+        let page = state.page_cache.take().unwrap_or_else(|| layout::build_page(state, &layout));
+        let hit = target_at(state, &layout, &page, x, y);
+        let activation = released_target(pressed, hit.map(|(target, _)| target));
+        dirty.extend(update_hover(state, hit));
+        state.page_cache = Some(page);
+        (activation, dirty, dragged.is_some() || reordered.is_some())
+    };
+    unsafe { ReleaseCapture(); }
+    invalidate_regions(app, &dirty);
+    if let Some(target) = activation {
+        apply_target(app, target, x, y, false);
+        schedule_autosave(unsafe { (*app).settings_hwnd });
+    } else {
+        if changed { schedule_autosave(unsafe { (*app).settings_hwnd }); }
     }
-    unsafe {
-        ReleaseCapture();
-    }
-    invalidate(app);
 }
 
 pub fn on_wheel(app: *mut AppState, delta: i32) {
@@ -676,6 +977,10 @@ pub fn on_wheel(app: *mut AppState, delta: i32) {
         } else {
             state.scroll = next;
             state.hover = None;
+            state.hover_rect = None;
+            state.pressed = None;
+            state.pressed_rect = None;
+            state.page_cache = None;
             true
         }
     };
@@ -691,12 +996,19 @@ pub fn on_key(app: *mut AppState, vk: u16) {
     }
     let mut handled = false;
     let mut activation = None;
+    let mut dirty_rects = Vec::new();
+    let mut full_redraw = false;
+    let mut sync_fields = false;
+    let mut focus_window = None;
+    let mut value_changed = false;
     let close = {
         let Some(state) = (unsafe { (*app).settings_state.as_mut() }) else {
             return;
         };
         if let Some(capture) = state.capturing {
             handled = true;
+            full_redraw = true;
+            state.page_cache = None;
             if vk == VK_ESCAPE {
                 state.capturing = None;
                 state.clear_message();
@@ -713,6 +1025,7 @@ pub fn on_key(app: *mut AppState, vk: u16) {
                             state.draft.hotkey.key = vk as u32;
                             state.capturing = None;
                             state.clear_message();
+                            value_changed = true;
                         } else {
                             state.set_message("请按 Ctrl 或 Alt，加字母、数字、F1–F11 或符号键。", true);
                         }
@@ -723,6 +1036,7 @@ pub fn on_key(app: *mut AppState, vk: u16) {
                             state.desktop.hotkey.key = vk as u32;
                             state.capturing = None;
                             state.clear_message();
+                            value_changed = true;
                         } else {
                             state.set_message("请按 Ctrl 或 Alt，加字母、数字或 F1–F11。", true);
                         }
@@ -730,16 +1044,10 @@ pub fn on_key(app: *mut AppState, vk: u16) {
                 }
             }
             false
-        } else if (state.section == Section::System || (state.section == Section::Desktop && state.page == 0)) && vk == VK_TAB {
+        } else if vk == VK_TAB {
             let page_layout = layout::compute(state.client_w, state.client_h, state.scale);
-            let page = layout::build_page(state, &page_layout);
-            let mut targets: Vec<(Target, RECT)> = page_layout.nav.iter().enumerate()
-                .filter_map(|(index, rect)| layout::nav_route(index).map(|route| (Target::Page(route), *rect)))
-                .collect();
-            if state.route().can_reset() {
-                targets.push((Target::Button(ButtonId::ResetPage), page_layout.reset_button));
-            }
-            targets.extend(page.hits);
+            let mut page = state.page_cache.take().unwrap_or_else(|| layout::build_page(state, &page_layout));
+            let targets = keyboard_targets(state, &page_layout, &page);
             let previous = state.focus.and_then(|focus| targets.iter().position(|(target, _)| *target == focus));
             let backwards = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
             let index = match (previous, backwards) {
@@ -748,20 +1056,103 @@ pub fn on_key(app: *mut AppState, vk: u16) {
                 (None, true) => targets.len() - 1,
                 (None, false) => 0,
             };
-            state.focus = Some(targets[index].0);
+            if let Some(focus) = state.focus {
+                dirty_rects.extend(focused_rect(state, &page_layout, &page, focus));
+            }
+            let target = targets[index].0;
+            state.focus = Some(target);
+            state.keyboard_focus = true;
+            if reveal_target(state, &page_layout, &page, target) {
+                page = layout::build_page(state, &page_layout);
+                full_redraw = true;
+                sync_fields = true;
+            }
+            dirty_rects.extend(focused_rect(state, &page_layout, &page, target));
+            focus_window = Some(match target {
+                Target::Field(field) if !state.edits[field.index()].is_null() => state.edits[field.index()],
+                _ => state.hwnd,
+            });
+            state.page_cache = Some(page);
             handled = true;
             false
-        } else if (state.section == Section::System || (state.section == Section::Desktop && state.page == 0)) && matches!(vk, VK_RETURN | VK_SPACE) {
+        } else if matches!(vk, VK_RETURN | VK_SPACE) {
             if let Some(focus) = state.focus {
                 let page_layout = layout::compute(state.client_w, state.client_h, state.scale);
-                let page = layout::build_page(state, &page_layout);
-                let rect = match focus {
-                    Target::Page(route) => Some(page_layout.nav[route.nav_index()]),
-                    Target::Button(ButtonId::ResetPage) => Some(page_layout.reset_button),
-                    _ => page.hits.iter().find(|(target, _)| *target == focus).map(|(_, rect)| *rect),
-                };
-                activation = rect.map(|rect| ((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2));
+                let page = state.page_cache.take().unwrap_or_else(|| layout::build_page(state, &page_layout));
+                state.keyboard_focus = true;
+                dirty_rects.extend(focused_rect(state, &page_layout, &page, focus));
+                match focus {
+                    Target::Field(field) => focus_window = Some(state.edits[field.index()]),
+                    Target::Slider(_) => {}
+                    _ => {
+                        activation = focused_rect(state, &page_layout, &page, focus)
+                            .map(|rect| (focus, (rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2));
+                    }
+                }
+                state.page_cache = Some(page);
+                handled = true;
             }
+            false
+        } else if matches!(vk, VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_HOME | VK_END) {
+            let page_layout = layout::compute(state.client_w, state.client_h, state.scale);
+            let mut page = state.page_cache.take().unwrap_or_else(|| layout::build_page(state, &page_layout));
+            match state.focus {
+                Some(Target::Slider(id)) => {
+                    let (min, max) = slider_limits(id);
+                    let before = slider_value(state, id);
+                    let step = if unsafe { GetKeyState(VK_SHIFT as i32) } < 0 { 10 } else { 1 };
+                    let next = match vk {
+                        VK_HOME => min,
+                        VK_END => max,
+                        VK_LEFT | VK_DOWN => (before - step).max(min),
+                        _ => (before + step).min(max),
+                    };
+                    set_slider_value(state, id, next);
+                    value_changed = before != slider_value(state, id);
+                    state.keyboard_focus = true;
+                    dirty_rects.extend(focused_rect(state, &page_layout, &page, Target::Slider(id)));
+                    if value_changed {
+                        if let Some(track) = focused_rect(state, &page_layout, &page, Target::Slider(id)) {
+                            dirty_rects.extend(slider_dirty_rects(state, id, track));
+                        }
+                        state.clear_message();
+                        refresh_slider_widget(&mut page, id, slider_value(state, id));
+                    }
+                    handled = true;
+                }
+                Some(Target::Segment(segment, index)) if matches!(vk, VK_LEFT | VK_RIGHT | VK_HOME | VK_END) => {
+                    let count = segment_count(segment);
+                    let next = match vk {
+                        VK_HOME => 0,
+                        VK_END => count - 1,
+                        VK_LEFT => index.saturating_sub(1),
+                        _ => (index + 1).min(count - 1),
+                    };
+                    let target = Target::Segment(segment, next);
+                    activation = focused_rect(state, &page_layout, &page, target)
+                        .map(|rect| (target, (rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2));
+                    state.keyboard_focus = true;
+                    handled = true;
+                }
+                _ => {}
+            }
+            state.page_cache = Some(page);
+            false
+        } else if matches!(vk, VK_PRIOR | VK_NEXT) {
+            let page_layout = layout::compute(state.client_w, state.client_h, state.scale);
+            let page = layout::build_page(state, &page_layout);
+            let viewport = page.scroll_clip.unwrap_or(page.clip);
+            let step = (viewport.bottom - viewport.top - page_layout.px(24)).max(page_layout.px(48));
+            let next = (state.scroll + if vk == VK_PRIOR { -step } else { step }).clamp(0, page.max_scroll);
+            if next != state.scroll {
+                state.scroll = next;
+                state.hover = None;
+                state.hover_rect = None;
+                state.page_cache = None;
+                full_redraw = true;
+                sync_fields = true;
+            }
+            handled = true;
             false
         } else if vk == VK_ESCAPE {
             true
@@ -770,12 +1161,25 @@ pub fn on_key(app: *mut AppState, vk: u16) {
         }
     };
     if handled {
-        let hwnd = unsafe { (*app).settings_hwnd };
-        schedule_autosave(hwnd);
-        invalidate(app);
+        if value_changed {
+            if let Some(state) = unsafe { (*app).settings_state.as_ref() } {
+                let layout = layout::compute(state.client_w, state.client_h, state.scale);
+                dirty_rects.push(layout.message);
+            }
+            schedule_autosave(unsafe { (*app).settings_hwnd });
+        }
+        if full_redraw { invalidate(app); } else { invalidate_regions(app, &dirty_rects); }
     }
-    if let Some((x, y)) = activation {
-        on_click(app, x, y, 0);
+    if sync_fields { sync_edits(app); }
+    if let Some(hwnd) = focus_window {
+        if !hwnd.is_null() { unsafe { SetFocus(hwnd); } }
+    }
+    if let Some((target, x, y)) = activation {
+        if let Some(state) = unsafe { (*app).settings_state.as_mut() } {
+            state.keyboard_focus = true;
+        }
+        apply_target(app, target, x, y, false);
+        schedule_autosave(unsafe { (*app).settings_hwnd });
     }
     if close {
         let hwnd = unsafe { (*app).settings_hwnd };
@@ -828,6 +1232,7 @@ pub fn on_edit_changed(app: *mut AppState, field: FieldId) {
             state.engine_search = value;
             state.scroll = 0;
             state.hover = None;
+            state.hover_rect = None;
         }
     }
     schedule_autosave(state.hwnd);
@@ -838,10 +1243,15 @@ pub fn on_edit_done(app: *mut AppState) {
     if app.is_null() {
         return;
     }
+    let focused = unsafe { (*app).settings_state.as_ref().and_then(|state| state.focus) };
     let hwnd = unsafe { (*app).settings_hwnd };
     if !hwnd.is_null() {
         unsafe { SetFocus(hwnd) };
         schedule_autosave(hwnd);
+    }
+    if let Some(state) = unsafe { (*app).settings_state.as_mut() } {
+        state.focus = focused;
+        state.keyboard_focus = true;
     }
     invalidate(app);
 }
@@ -897,6 +1307,7 @@ pub fn on_icon_fetched(app: *mut AppState) {
         changed = true;
     }
     if changed {
+        state.page_cache = None;
         schedule_autosave(hwnd);
         unsafe { InvalidateRect(hwnd, null_mut(), 0) };
     }
@@ -905,6 +1316,9 @@ pub fn on_icon_fetched(app: *mut AppState) {
 fn invalidate(app: *mut AppState) {
     if app.is_null() {
         return;
+    }
+    if let Some(state) = unsafe { (*app).settings_state.as_mut() } {
+        state.page_cache = None;
     }
     let hwnd = unsafe { (*app).settings_hwnd };
     if !hwnd.is_null() {
@@ -1680,6 +2094,7 @@ pub fn save_settings(app_ptr: *mut AppState) -> bool {
             state.desktop_saved = state.desktop.clone();
             state.edits_dirty |= edits_changed_by_normalization;
             state.capturing = None;
+            state.page_cache = None;
             state.clear_message();
         }
         crate::logging::info("settings", "settings saved");
@@ -1700,4 +2115,120 @@ pub fn initialize_state(state: &mut SettingsState, paths: &StoragePaths) {
     refresh_wallpaper_state(state, paths);
     refresh_desktop_wallpaper_dims(state);
     if state.section == Section::System { state.refresh_autostart(); }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::layout::{Route, ToggleId, WINDOW_LOGICAL_H, WINDOW_LOGICAL_W};
+
+    fn state(section: Section, page: usize, scale: f32, height: i32) -> SettingsState {
+        SettingsState::new(
+            null_mut(), Settings::default(), SearchSettings::default(), false, scale,
+            px(scale, WINDOW_LOGICAL_W), px(scale, height),
+            &StoragePaths::discover().expect("storage locations"), Route::new(section, page),
+        )
+    }
+
+    #[test]
+    fn keyboard_order_includes_every_control_and_reveals_scrolled_targets() {
+        for scale in [0.75f32, 1.0, 1.25, 1.5, 2.0] {
+            for section in Section::ALL {
+                for page_id in 0..section.page_count() {
+                    let mut state = state(section, page_id, scale, 600);
+                    let layout = layout::compute(state.client_w, state.client_h, scale);
+                    let page = layout::build_page(&state, &layout);
+                    let targets = keyboard_targets(&state, &layout, &page);
+                    let mut seen = HashSet::new();
+                    assert!(targets.iter().all(|(target, _)| seen.insert(*target)));
+                    for (target, _) in &page.focus_targets {
+                        assert!(seen.contains(target), "{target:?} is keyboard reachable");
+                    }
+                    let last = page.focus_targets.last().map(|(target, _)| *target);
+                    if let Some(target) = last {
+                        reveal_target(&mut state, &layout, &page, target);
+                        let visible = layout::build_page(&state, &layout);
+                        assert!(focused_rect(&state, &layout, &visible, target).is_some(),
+                            "{target:?} is visible after keyboard navigation");
+                    }
+                }
+            }
+        }
+        let state = state(Section::Search, 1, 1.0, WINDOW_LOGICAL_H);
+        let layout = layout::compute(state.client_w, state.client_h, state.scale);
+        let page = layout::build_page(&state, &layout);
+        let targets = keyboard_targets(&state, &layout, &page);
+        for field in [FieldId::EngineSearch, FieldId::EngineName, FieldId::EngineUrl, FieldId::EngineFilters] {
+            assert!(targets.iter().any(|(target, _)| *target == Target::Field(field)));
+        }
+    }
+
+    #[test]
+    fn slider_input_preserves_bounds_and_refreshes_values_in_the_cached_page() {
+        let ids = [
+            SliderId::CornerRadius, SliderId::Dim, SliderId::PanelShadowOpacity,
+            SliderId::PanelShadowBlur, SliderId::PanelShadowY, SliderId::IconSize,
+            SliderId::IconRadius, SliderId::ClockSize, SliderId::ShadowBlur, SliderId::ShadowY,
+            SliderId::ShadowOpacity, SliderId::DesktopIconSize, SliderId::DesktopIconRadius,
+            SliderId::IconOpacity, SliderId::IconGap, SliderId::NameSize,
+        ];
+        let track = RECT { left: 100, top: 0, right: 500, bottom: 32 };
+        let mut state = state(Section::Desktop, 1, 1.0, WINDOW_LOGICAL_H);
+        for id in ids {
+            let (min, max) = slider_limits(id);
+            apply_slider(&mut state, id, track, 0);
+            assert_eq!(slider_value(&state, id), min);
+            apply_slider(&mut state, id, track, 900);
+            assert_eq!(slider_value(&state, id), max);
+            set_slider_value(&mut state, id, min + 1);
+            assert_eq!(slider_value(&state, id), min + 1);
+        }
+        let layout = layout::compute(state.client_w, state.client_h, state.scale);
+        let mut page = layout::build_page(&state, &layout);
+        refresh_slider_widget(&mut page, SliderId::ClockSize, 47);
+        assert!(page.widgets.iter().any(|widget| matches!(&widget.kind,
+            layout::WidgetKind::Slider { target, value: 47, display, .. }
+                if *target == Target::Slider(SliderId::ClockSize) && display == "47 px")));
+    }
+
+    #[test]
+    fn release_cancels_outside_controls_and_keeps_nested_wallpaper_actions_distinct() {
+        let target = Target::Toggle(ToggleId::ClockShow);
+        assert_eq!(released_target(Some(target), Some(target)), Some(target));
+        assert_eq!(released_target(Some(target), None), None);
+        assert_eq!(released_target(Some(target), Some(Target::Toggle(ToggleId::ShowNames))), None);
+        assert_eq!(released_target(Some(Target::Slider(SliderId::ClockSize)), Some(Target::Slider(SliderId::ClockSize))), None);
+        let mut state = state(Section::Search, 0, 1.0, WINDOW_LOGICAL_H);
+        state.wallpapers = vec!["search/wallpapers/sample.png".into()];
+        let layout = layout::compute(state.client_w, state.client_h, state.scale);
+        let page = layout::build_page(&state, &layout);
+        let (_, badge) = page.hits.iter().find(|(target, _)| *target == Target::DeleteWallpaper(0)).expect("delete badge");
+        assert_eq!(target_at(&state, &layout, &page, (badge.left + badge.right) / 2, (badge.top + badge.bottom) / 2)
+            .map(|(target, _)| target), Some(Target::DeleteWallpaper(0)));
+        assert_eq!(released_target(Some(Target::WallpaperThumb(0)), Some(Target::DeleteWallpaper(0))), None);
+    }
+
+    #[test]
+    fn field_focus_bounds_cover_the_outer_frame_and_hover_clears_outside() {
+        for scale in [0.75f32, 1.0, 1.25, 1.5, 2.0] {
+            let mut state = state(Section::Search, 1, scale, WINDOW_LOGICAL_H);
+            let layout = layout::compute(state.client_w, state.client_h, scale);
+            let page = layout::build_page(&state, &layout);
+            let target = Target::Field(FieldId::EngineSearch);
+            let frame = focused_rect(&state, &layout, &page, target).expect("search field frame");
+            let edit = page.fields.iter().find(|(id, _, _)| *id == FieldId::EngineSearch).expect("search edit").1;
+            assert!(frame.left < edit.left);
+            assert!(frame.top < edit.top);
+            let hit = target_at(&state, &layout, &page, frame.left + layout.px(3), (frame.top + frame.bottom) / 2);
+            assert_eq!(hit.map(|(target, _)| target), Some(target));
+            let slider = Target::Slider(SliderId::ClockSize);
+            state.hover = Some(slider);
+            state.hover_rect = Some(frame);
+            let dirty = update_hover(&mut state, None);
+            assert_eq!(dirty.len(), 1);
+            assert!(state.hover.is_none() && state.hover_rect.is_none());
+            assert!(update_hover(&mut state, hit).is_empty());
+            assert!(state.hover.is_none(), "native fields keep focus feedback separate from hover");
+        }
+    }
 }

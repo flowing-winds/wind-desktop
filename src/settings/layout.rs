@@ -437,7 +437,7 @@ pub fn compute(client_w: i32, client_h: i32, scale: f32) -> Layout {
         right: inner_right,
         bottom: caption.bottom + p(8) + p(28),
     };
-    let header_bottom = title.bottom + p(40);
+    let header_bottom = title.bottom + p(32);
     let message = RECT { left: inner_left, top: client_h - p(28), right: inner_right, bottom: client_h - p(4) };
     let body = RECT {
         left: inner_left,
@@ -631,6 +631,7 @@ pub enum WidgetKind {
     ClockPreview,
     ThemeCard { index: usize, selected: bool, reference: Option<String> },
     ColorButton { target: Target, value: String },
+    PageDotsPreview,
     WallpaperGrid { items: Vec<WallpaperItem> },
     IconShowcase,
     KeyStage { label: String, capturing: bool },
@@ -660,6 +661,8 @@ pub struct Widget {
 pub struct PageModel {
     pub widgets: Vec<Widget>,
     pub hits: Vec<(Target, RECT)>,
+    /// Full control bounds, including controls outside the current scroll viewport.
+    pub focus_targets: Vec<(Target, RECT)>,
     /// Child EDIT rectangles: `(field, rect, visible)`.
     pub fields: Vec<(FieldId, RECT, bool)>,
     pub max_scroll: i32,
@@ -683,6 +686,7 @@ struct Builder {
     start_y: i32,
     widgets: Vec<Widget>,
     hits: Vec<(Target, RECT)>,
+    focus_targets: Vec<(Target, RECT)>,
     fields: Vec<(FieldId, RECT, bool)>,
     card_top: i32,
     card_left: i32,
@@ -717,6 +721,7 @@ impl Builder {
             start_y: y,
             widgets: Vec::new(),
             hits: Vec::new(),
+            focus_targets: Vec::new(),
             fields: Vec::new(),
             card_top: top,
             card_left: left,
@@ -742,6 +747,7 @@ impl Builder {
     }
 
     fn hit(&mut self, target: Target, rect: RECT) {
+        self.focus_targets.push((target, rect));
         if let Some(clipped) = self.clip(rect) {
             self.hits.push((target, clipped));
         }
@@ -935,6 +941,7 @@ impl Builder {
             _ => (edit_rect, false),
         };
         self.fields.push((id, clipped, visible));
+        self.focus_targets.push((Target::Field(id), control));
         self.push(rect, control, label, WidgetKind::Field { id, glyph });
         rect.bottom
     }
@@ -1285,6 +1292,7 @@ fn build_wallpaper(state: &SettingsState, layout: &Layout) -> PageModel {
     PageModel {
         widgets: b.widgets,
         hits: b.hits,
+        focus_targets: b.focus_targets,
         fields: b.fields,
         max_scroll,
         scroll_start: 0,
@@ -1322,7 +1330,7 @@ fn build_icons(state: &SettingsState, layout: &Layout) -> PageModel {
     let card = b.card_begin(Some(Glyph::Refresh), "图标补全");
     b.between_row(
         "自动补全缺失图标",
-        "为尚未设置图标的启用引擎自动获取图标，使用搜索引擎页选定的获取来源。",
+        "使用搜索引擎页选定的来源。",
         BetweenControl::Button {
             target: Target::Button(ButtonId::FillMissingIcons),
             label: "自动补全".to_string(),
@@ -1338,6 +1346,7 @@ fn build_icons(state: &SettingsState, layout: &Layout) -> PageModel {
     PageModel {
         widgets: b.widgets,
         hits: b.hits,
+        focus_targets: b.focus_targets,
         fields: b.fields,
         max_scroll,
         scroll_start: 0,
@@ -1372,7 +1381,7 @@ fn build_keys(state: &SettingsState, layout: &Layout) -> PageModel {
     let card = b.card_begin(Some(Glyph::MousePointer), "唤出行为");
     b.between_row(
         "自动带入选中的文本",
-        "唤出面板时，将当前选中的内容作为搜索关键词。",
+        "",
         BetweenControl::Toggle { target: Target::Toggle(ToggleId::AutoCopy), on: draft.auto_copy_selection },
         44,
         54,
@@ -1381,8 +1390,7 @@ fn build_keys(state: &SettingsState, layout: &Layout) -> PageModel {
 
     b.info_box(
         vec![
-            "开启后会在唤出时向前台窗口发送一次 Ctrl+C 并带入选中文本，".to_string(),
-            "在终端或游戏中可关闭。".to_string(),
+            "通过 Ctrl+C 获取选中文本，终端或游戏中可关闭。".to_string(),
         ],
         Glyph::Info,
     );
@@ -1391,6 +1399,7 @@ fn build_keys(state: &SettingsState, layout: &Layout) -> PageModel {
     PageModel {
         widgets: b.widgets,
         hits: b.hits,
+        focus_targets: b.focus_targets,
         fields: b.fields,
         max_scroll,
         scroll_start: 0,
@@ -1486,6 +1495,7 @@ fn build_data(state: &SettingsState, layout: &Layout) -> PageModel {
     PageModel {
         widgets: b.widgets,
         hits: b.hits,
+        focus_targets: b.focus_targets,
         fields: b.fields,
         max_scroll,
         scroll_start: 0,
@@ -1616,6 +1626,7 @@ fn build_engines(state: &SettingsState, layout: &Layout) -> PageModel {
 
     let mut widgets = fixed.widgets;
     let mut hits = fixed.hits;
+    let mut focus_targets = fixed.focus_targets;
     let mut fields = fixed.fields;
 
     // Right column: editor for the selected engine, fixed (no page scroll).
@@ -1649,7 +1660,6 @@ fn build_engines(state: &SettingsState, layout: &Layout) -> PageModel {
         );
         ed.hint(draft.icon.source().hint());
         ed.divider();
-        ed.hint("拖动左侧列表中的引擎可调整显示顺序。");
         ed.action_row(
             &[],
             Some(ButtonSpec {
@@ -1667,16 +1677,19 @@ fn build_engines(state: &SettingsState, layout: &Layout) -> PageModel {
     }
     widgets.extend(ed.widgets);
     hits.extend(ed.hits);
+    focus_targets.extend(ed.focus_targets);
     fields.extend(ed.fields);
     // Scrolling list widgets go last so only they are clipped to the list view.
     let scroll_start = widgets.len();
     widgets.extend(list.widgets);
     hits.extend(list.hits);
+    focus_targets.extend(list.focus_targets);
     fields.extend(list.fields);
 
     PageModel {
         widgets,
         hits,
+        focus_targets,
         fields,
         max_scroll,
         scroll_start,
@@ -1741,14 +1754,14 @@ fn build_desktop_appearance(state: &SettingsState, layout: &Layout) -> PageModel
     b.y += height + b.px(10);
     b.divider();
     b.between_row(
-        "深色模式同步",
-        "设置窗口跟随桌面主题切换深色与浅色外观。",
+        "设置窗口跟随桌面主题",
+        "",
         BetweenControl::Toggle {
             target: Target::Toggle(ToggleId::ThemeSync),
             on: draft.theme.sync_settings_theme,
         },
         48,
-        58,
+        44,
     );
     b.card_end(card);
 
@@ -1805,19 +1818,20 @@ fn build_desktop_appearance(state: &SettingsState, layout: &Layout) -> PageModel
         "",
         WidgetKind::CardHeader { glyph: None, title: "分页圆点颜色".to_string(), danger: false },
     );
-    let note = RECT { top: title.bottom, bottom: title.bottom + b.px(22), ..title };
-    b.push(note, note, "", WidgetKind::Note { text: "设置桌面底部和屏幕总览的分页圆点颜色。".to_string() });
+    let dots = RECT { left: b.left, top: title.bottom + b.px(4), right: b.right - b.px(150), bottom: title.bottom + b.px(24) };
+    b.push(dots, dots, "", WidgetKind::PageDotsPreview);
     let color = RECT { left: b.right - b.px(126), top: b.y + b.px(6), right: b.right, bottom: b.y + b.px(40) };
     let target = Target::Button(ButtonId::PickPageDotColor);
     b.hit(target, color);
     b.push(color, color, "", WidgetKind::ColorButton { target, value: draft.theme.page_dot_color.clone() });
-    b.y = note.bottom;
+    b.y = dots.bottom;
     b.card_end(card);
 
     let max_scroll = (b.max_scroll() - b.px(14)).max(0);
     PageModel {
         widgets: b.widgets,
         hits: b.hits,
+        focus_targets: b.focus_targets,
         fields: b.fields,
         max_scroll,
         scroll_start: 0,
@@ -1851,8 +1865,7 @@ fn build_desktop_hotkeys(state: &SettingsState, layout: &Layout) -> PageModel {
 
     b.info_box(
         vec![
-            "全局快捷键在任意应用中生效，".to_string(),
-            "与其它程序冲突时会保留原快捷键。".to_string(),
+            "快捷键冲突时保留原设置。".to_string(),
         ],
         Glyph::Info,
     );
@@ -1861,6 +1874,7 @@ fn build_desktop_hotkeys(state: &SettingsState, layout: &Layout) -> PageModel {
     PageModel {
         widgets: b.widgets,
         hits: b.hits,
+        focus_targets: b.focus_targets,
         fields: b.fields,
         max_scroll,
         scroll_start: 0,
@@ -1897,7 +1911,7 @@ fn build_desktop_clock(state: &SettingsState, layout: &Layout) -> PageModel {
     let card = display.card_begin_compact(Some(Glyph::Clock), "时钟显示");
     display.between_row(
         "显示时钟",
-        "在桌面顶部显示当前时间。",
+        "",
         BetweenControl::Toggle {
             target: Target::Toggle(ToggleId::ClockShow),
             on: clock.show,
@@ -1917,7 +1931,7 @@ fn build_desktop_clock(state: &SettingsState, layout: &Layout) -> PageModel {
     display.compact_divider();
     display.between_row(
         "时钟颜色",
-        "设置时钟文字颜色，支持自定义十六进制色值。",
+        "",
         BetweenControl::Button {
             target: Target::Button(ButtonId::PickClockColor),
             label: desktop_color_label(&clock.color),
@@ -1941,7 +1955,7 @@ fn build_desktop_clock(state: &SettingsState, layout: &Layout) -> PageModel {
     let card = shadow.card_begin_compact(Some(Glyph::Sparkles), "文字阴影");
     shadow.between_row(
         "显示阴影",
-        "为时钟文字添加柔和投影。",
+        "",
         BetweenControl::Toggle {
             target: Target::Toggle(ToggleId::ClockShadow),
             on: clock.shadow,
@@ -1977,7 +1991,7 @@ fn build_desktop_clock(state: &SettingsState, layout: &Layout) -> PageModel {
     shadow.compact_divider();
     shadow.between_row(
         "阴影颜色",
-        "设置文字阴影颜色。",
+        "",
         BetweenControl::Button {
             target: Target::Button(ButtonId::PickShadowColor),
             label: desktop_color_label(&clock.shadow_color),
@@ -1996,9 +2010,12 @@ fn build_desktop_clock(state: &SettingsState, layout: &Layout) -> PageModel {
     widgets.extend(shadow.widgets);
     let mut hits = display.hits;
     hits.extend(shadow.hits);
+    let mut focus_targets = display.focus_targets;
+    focus_targets.extend(shadow.focus_targets);
     PageModel {
         widgets,
         hits,
+        focus_targets,
         fields: Vec::new(),
         max_scroll,
         scroll_start: 0,
@@ -2059,7 +2076,7 @@ fn build_desktop_icons(state: &SettingsState, layout: &Layout) -> PageModel {
     let card = b.card_begin_compact(None, "");
     b.between_row(
         "显示项目名称",
-        "在图标下方显示项目名称。",
+        "",
         BetweenControl::Toggle {
             target: Target::Toggle(ToggleId::ShowNames),
             on: icon.show_name,
@@ -2082,6 +2099,7 @@ fn build_desktop_icons(state: &SettingsState, layout: &Layout) -> PageModel {
     PageModel {
         widgets: b.widgets,
         hits: b.hits,
+        focus_targets: b.focus_targets,
         fields: b.fields,
         max_scroll,
         scroll_start: 0,
@@ -2184,6 +2202,7 @@ fn build_desktop_data(state: &SettingsState, layout: &Layout) -> PageModel {
     PageModel {
         widgets: b.widgets,
         hits: b.hits,
+        focus_targets: b.focus_targets,
         fields: b.fields,
         max_scroll,
         scroll_start: 0,
@@ -2212,6 +2231,7 @@ fn build_system(state: &SettingsState, layout: &Layout) -> PageModel {
     PageModel {
         widgets: b.widgets,
         hits: b.hits,
+        focus_targets: b.focus_targets,
         fields: b.fields,
         max_scroll,
         scroll_start: 0,

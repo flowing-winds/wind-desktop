@@ -134,7 +134,15 @@ pub struct SettingsState {
     pub page: usize,
     pub scroll: i32,
     pub hover: Option<Target>,
+    /// Client-space bounds of the current hover target for local invalidation.
+    pub hover_rect: Option<windows_sys::Win32::Foundation::RECT>,
+    /// Mouse-down target shown until release, giving controls immediate press feedback.
+    pub pressed: Option<Target>,
+    pub pressed_rect: Option<windows_sys::Win32::Foundation::RECT>,
     pub focus: Option<Target>,
+    pub keyboard_focus: bool,
+    /// Reused geometry and widget values. Setting changes and resize clear it.
+    pub page_cache: Option<crate::settings::layout::PageModel>,
     /// Active slider drag: target plus the track rectangle in client coordinates.
     pub drag: Option<(Target, windows_sys::Win32::Foundation::RECT)>,
     pub selected_engine: Option<usize>,
@@ -209,7 +217,12 @@ impl SettingsState {
             page: route.page,
             scroll: 0,
             hover: None,
+            hover_rect: None,
+            pressed: None,
+            pressed_rect: None,
             focus: None,
+            keyboard_focus: false,
+            page_cache: None,
             drag: None,
             selected_engine,
             capturing: None,

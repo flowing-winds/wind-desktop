@@ -29,7 +29,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
-    VK_A, VK_CONTROL, VK_ESCAPE, VK_F4, VK_RETURN,
+    VK_A, VK_CONTROL, VK_ESCAPE, VK_F4, VK_RETURN, VK_TAB,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos,
@@ -43,7 +43,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_ACTIVATE, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
     WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_SYSCHAR, WM_SYSKEYDOWN,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WM_SETFONT, WM_TIMER,
-    WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCMOUSEMOVE, WM_SIZE, WNDCLASSW,
+    WM_KILLFOCUS, WM_SETFOCUS, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCMOUSEMOVE, WM_SIZE, WNDCLASSW,
     WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_MAXIMIZEBOX,
     WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_THICKFRAME,
 };
@@ -328,7 +328,13 @@ pub fn navigate(app: *mut AppState, route: Route) {
             state.page = route.page;
             state.scroll = 0;
             state.hover = None;
+            state.hover_rect = None;
+            state.pressed = None;
+            state.pressed_rect = None;
             state.focus = None;
+            state.keyboard_focus = false;
+            state.page_cache = None;
+            state.drag = None;
             state.capturing = None;
             state.engine_drag = None;
             state.edits_dirty = true;
@@ -342,7 +348,21 @@ pub fn navigate(app: *mut AppState, route: Route) {
     }
 }
 
+#[cfg(test)]
 unsafe fn paint_buffer(state: &mut SettingsState, buffer: &ui::bitmap::Bitmap, caption_only: bool) -> bool {
+    let dirty = RECT { left: 0, top: 0, right: state.client_w, bottom: state.client_h };
+    if !caption_only {
+        state.page_cache = None;
+    }
+    paint_buffer_region(state, buffer, caption_only, dirty)
+}
+
+unsafe fn paint_buffer_region(
+    state: &mut SettingsState,
+    buffer: &ui::bitmap::Bitmap,
+    caption_only: bool,
+    dirty: RECT,
+) -> bool {
     let mut graphics: *mut GpGraphics = null_mut();
     if GdipCreateFromHDC(buffer.hdc, &mut graphics) != 0 || graphics.is_null() {
         return false;
@@ -364,7 +384,7 @@ unsafe fn paint_buffer(state: &mut SettingsState, buffer: &ui::bitmap::Bitmap, c
         ui::pop_text_clip(saved_text);
         GdipRestoreGraphics(graphics, saved);
     } else {
-        paint::paint_settings(graphics, state);
+        paint::paint_settings(graphics, state, Some(dirty));
     }
     GdipDeleteGraphics(graphics);
     GdiFlush();
@@ -383,14 +403,18 @@ unsafe fn paint_window(hwnd: HWND, app: *mut AppState) {
             let resized = state.buffer.as_ref().map_or(true, |buffer| buffer.width != width || buffer.height != height);
             if resized {
                 state.buffer = ui::bitmap::Bitmap::new(width, height);
+                state.page_cache = None;
             }
             if let Some(buffer) = state.buffer.take() {
                 let caption = layout::compute(state.client_w, state.client_h, state.scale).caption;
-                let rect = paint_struct.rcPaint;
+                let rect = if resized {
+                    RECT { left: 0, top: 0, right: width, bottom: height }
+                } else {
+                    paint_struct.rcPaint
+                };
                 let caption_only = !resized && rect.left >= caption.left && rect.top >= caption.top
                     && rect.right <= caption.right && rect.bottom <= caption.bottom;
-                if paint_buffer(state, &buffer, caption_only) {
-                    let rect = paint_struct.rcPaint;
+                if paint_buffer_region(state, &buffer, caption_only, rect) {
                     BitBlt(hdc, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
                         buffer.hdc, rect.left, rect.top, SRCCOPY);
                 } else {
@@ -456,6 +480,7 @@ unsafe extern "system" fn settings_proc(
                 if let Some(state) = (*app).settings_state.as_mut() {
                     if state.section == layout::Section::System {
                         state.refresh_autostart();
+                        state.page_cache = None;
                         InvalidateRect(hwnd, null_mut(), 0);
                     }
                 }
@@ -481,11 +506,11 @@ unsafe extern "system" fn settings_proc(
         }
         WM_NCMOUSEMOVE => {
             if !app.is_null() {
+                actions::clear_hover(app);
                 if let Some(state) = (*app).settings_state.as_mut() {
-                    let body_hover = state.hover.take().is_some();
-                    if state.caption_hover.take().is_some() || body_hover {
+                    if state.caption_hover.take().is_some() {
                         let layout = layout::compute(state.client_w, state.client_h, state.scale);
-                        InvalidateRect(hwnd, if body_hover { null_mut() } else { &layout.caption }, 0);
+                        InvalidateRect(hwnd, &layout.caption, 0);
                     }
                 }
             }
@@ -531,6 +556,13 @@ unsafe extern "system" fn settings_proc(
                     state.client_h = (client.bottom - client.top).max(1);
                     state.maximized = IsZoomed(hwnd) != 0;
                     state.caption_hover = None;
+                    state.hover = None;
+                    state.hover_rect = None;
+                    state.pressed = None;
+                    state.pressed_rect = None;
+                    state.page_cache = None;
+                    state.drag = None;
+                    state.engine_drag = None;
                 }
                 actions::sync_edits(app);
                 InvalidateRect(hwnd, null_mut(), 0);
@@ -545,6 +577,8 @@ unsafe extern "system" fn settings_proc(
             if !app.is_null() {
                 if let Some(state) = (*app).settings_state.as_mut() {
                     state.scale = ((wparam & 0xFFFF) as f32 / 96.0).clamp(0.5, 3.0);
+                    state.page_cache = None;
+                    state.hover_rect = None;
                 }
                 let rect = &*(lparam as *const RECT);
                 SetWindowPos(hwnd, null_mut(), rect.left, rect.top, rect.right - rect.left,
@@ -582,25 +616,30 @@ unsafe extern "system" fn settings_proc(
         WM_MOUSEMOVE => {
             if !app.is_null() {
                 let (x, y) = point_from_lparam(lparam);
+                let pointer_active = (*app).settings_state.as_ref()
+                    .is_some_and(|state| state.pressed.is_some() || state.drag.is_some() || state.engine_drag.is_some());
+                if pointer_active {
+                    actions::on_mouse_move(app, x, y);
+                    return 0;
+                }
+                let mut caption_active = false;
                 if let Some(state) = (*app).settings_state.as_mut() {
                     let layout = layout::compute(state.client_w, state.client_h, state.scale);
                     let hover = layout.caption_button_at(x, y);
                     if hover.is_some() || state.caption_pressed.is_some() {
-                        let body_hover = state.hover.take().is_some();
-                        if state.caption_hover != hover || body_hover {
+                        caption_active = true;
+                        if state.caption_hover != hover {
                             state.caption_hover = hover;
-                            InvalidateRect(hwnd, if body_hover { null_mut() } else { &layout.caption }, 0);
+                            InvalidateRect(hwnd, &layout.caption, 0);
                         }
-                        let mut tracking = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                            dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
-                        TrackMouseEvent(&mut tracking);
-                        return 0;
-                    }
-                    if state.caption_hover.take().is_some() {
+                    } else if state.caption_hover.take().is_some() {
                         InvalidateRect(hwnd, &layout.caption, 0);
                     }
                 }
-                actions::on_mouse_move(app, x, y);
+                if caption_active { actions::clear_hover(app); } else { actions::on_mouse_move(app, x, y); }
+                let mut tracking = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                TrackMouseEvent(&mut tracking);
             }
             0
         }
@@ -640,17 +679,18 @@ unsafe extern "system" fn settings_proc(
                         return 0;
                     }
                 }
-                actions::on_mouse_up(app);
+                let (x, y) = point_from_lparam(lparam);
+                actions::on_mouse_up(app, x, y);
             }
             0
         }
         WM_MOUSELEAVE => {
             if !app.is_null() {
+                actions::clear_hover(app);
                 if let Some(state) = (*app).settings_state.as_mut() {
-                    let body_hover = state.hover.take().is_some();
-                    if state.caption_hover.take().is_some() || body_hover {
+                    if state.caption_hover.take().is_some() {
                         let layout = layout::compute(state.client_w, state.client_h, state.scale);
-                        InvalidateRect(hwnd, if body_hover { null_mut() } else { &layout.caption }, 0);
+                        InvalidateRect(hwnd, &layout.caption, 0);
                     }
                 }
             }
@@ -658,6 +698,7 @@ unsafe extern "system" fn settings_proc(
         }
         WM_CANCELMODE | WM_CAPTURECHANGED => {
             if !app.is_null() {
+                actions::cancel_pointer(app);
                 if let Some(state) = (*app).settings_state.as_mut() {
                     if state.caption_pressed.take().is_some() {
                         let layout = layout::compute(state.client_w, state.client_h, state.scale);
@@ -682,7 +723,15 @@ unsafe extern "system" fn settings_proc(
                         let minute = Local::now().format("%H%M").to_string().parse().unwrap_or(-1);
                         if state.clock_preview_minute != minute {
                             state.clock_preview_minute = minute;
-                            InvalidateRect(hwnd, null_mut(), 0);
+                            let layout = layout::compute(state.client_w, state.client_h, state.scale);
+                            let page = state.page_cache.as_ref();
+                            if let Some(rect) = page.and_then(|page| page.widgets.iter().find_map(|widget| {
+                                matches!(widget.kind, layout::WidgetKind::ClockPreview).then_some(widget.rect)
+                            })) {
+                                InvalidateRect(hwnd, &rect, 0);
+                            } else {
+                                InvalidateRect(hwnd, &layout.body, 0);
+                            }
                         }
                     }
                 }
@@ -690,11 +739,12 @@ unsafe extern "system" fn settings_proc(
             0
         }
         WM_TIMER if wparam == actions::AUTOSAVE_TIMER_ID => {
-            let still_dragging = !app.is_null()
+            let interaction_active = !app.is_null()
                 && (*app).settings_state.as_ref().is_some_and(|state| {
-                    state.drag.is_some() || state.engine_drag.is_some_and(|drag| drag.active)
+                    state.pressed.is_some() || state.drag.is_some()
+                        || state.engine_drag.is_some_and(|drag| drag.active) || state.capturing.is_some()
                 });
-            if still_dragging {
+            if interaction_active {
                 actions::schedule_autosave(hwnd);
             } else {
                 KillTimer(hwnd, actions::AUTOSAVE_TIMER_ID);
@@ -758,8 +808,19 @@ unsafe extern "system" fn settings_edit_proc(
             PostMessageW(owner as HWND, WM_APP_EDIT_DONE, 0, 0);
             return 0;
         }
+        if key == VK_TAB {
+            SendMessageW(owner as HWND, WM_KEYDOWN, VK_TAB as usize, lparam);
+            return 0;
+        }
     }
-    if message == WM_CHAR && matches!(wparam as u16, 1 | 13 | 27) {
+    if message == WM_SETFOCUS || message == WM_KILLFOCUS {
+        let parent = owner as HWND;
+        let app = GetWindowLongPtrW(parent, GWLP_USERDATA) as *mut AppState;
+        if !app.is_null() {
+            actions::on_field_focus(app, hwnd, message == WM_SETFOCUS);
+        }
+    }
+    if message == WM_CHAR && matches!(wparam as u16, 1 | 9 | 13 | 27) {
         return 0;
     }
     if message == WM_MOUSEWHEEL {
@@ -1033,6 +1094,87 @@ mod tests {
                         assert_eq!(pixel(x, y), expected,
                             "clearing caption hover restores RGB at {x},{y}, scale {scale}, dark {dark}");
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn body_partial_paints_preserve_cached_pixels_and_restore_control_states() {
+        let data = AppData {
+            settings: Settings::default(), library: Library::default(),
+            paths: StoragePaths::discover().expect("storage locations"),
+        };
+        let _launcher = ui::LauncherUi::new(&data, 96);
+        for dark in [false, true] {
+            for scale in [0.75f32, 1.0, 1.5, 2.0] {
+                let width = panel::px(scale, WINDOW_LOGICAL_W);
+                let height = panel::px(scale, WINDOW_LOGICAL_H);
+                let mut state = SettingsState::new(
+                    null_mut(), data.settings.clone(), SearchSettings::default(), dark, scale,
+                    width, height, &data.paths, Route::new(layout::Section::Desktop, 1),
+                );
+                state.desktop.theme.mode = if dark { "dark" } else { "light" }.into();
+                state.desktop.theme.clock.show = false;
+                let layout = layout::compute(width, height, scale);
+                let page = layout::build_page(&state, &layout);
+                let target = layout::Target::Button(layout::ButtonId::PickClockColor);
+                let rect = page.hits.iter().find(|(hit, _)| *hit == target).expect("clock colour action").1;
+                let margin = panel::px(scale, 12);
+                let dirty = RECT { left: rect.left - margin, top: rect.top - margin,
+                    right: rect.right + margin, bottom: rect.bottom + margin };
+                let buffer = ui::bitmap::Bitmap::new(width, height).expect("settings buffer");
+                let snapshot = || unsafe {
+                    std::slice::from_raw_parts(buffer.bits, width as usize * height as usize * 4).to_vec()
+                };
+                assert!(unsafe { paint_buffer(&mut state, &buffer, false) });
+                let baseline = snapshot();
+                state.hover = Some(target);
+                state.pressed = Some(target);
+                assert!(unsafe { paint_buffer_region(&mut state, &buffer, false, dirty) });
+                let pressed = snapshot();
+                assert_ne!(baseline, pressed, "press feedback changes the control");
+                for y in 0..height {
+                    for x in 0..width {
+                        if x < dirty.left || x >= dirty.right || y < dirty.top || y >= dirty.bottom {
+                            let offset = (y as usize * width as usize + x as usize) * 4;
+                            assert_eq!(&pressed[offset..offset + 4], &baseline[offset..offset + 4],
+                                "partial body painting stays inside the dirty region");
+                        }
+                    }
+                }
+                state.hover = None;
+                state.pressed = None;
+                assert!(unsafe { paint_buffer_region(&mut state, &buffer, false, dirty) });
+                let restored = snapshot();
+                for offset in (0..restored.len()).step_by(4) {
+                    assert_eq!(&restored[offset..offset + 3], &baseline[offset..offset + 3],
+                        "clearing press and hover restores RGB pixels");
+                }
+                state.focus = Some(target);
+                state.keyboard_focus = true;
+                assert!(unsafe { paint_buffer_region(&mut state, &buffer, false, dirty) });
+                assert_ne!(snapshot(), baseline, "keyboard navigation displays a focus ring");
+                state.focus = None;
+                state.keyboard_focus = false;
+                assert!(unsafe { paint_buffer_region(&mut state, &buffer, false, dirty) });
+                let restored = snapshot();
+                for offset in (0..restored.len()).step_by(4) {
+                    assert_eq!(&restored[offset..offset + 3], &baseline[offset..offset + 3],
+                        "clearing keyboard focus restores RGB pixels");
+                }
+                let nav_target = layout::Target::Page(Route::new(layout::Section::Desktop, 2));
+                let nav_rect = layout.nav[2];
+                let nav_dirty = RECT { left: nav_rect.left - margin, top: nav_rect.top - margin,
+                    right: nav_rect.right + margin, bottom: nav_rect.bottom + margin };
+                state.hover = Some(nav_target);
+                assert!(unsafe { paint_buffer_region(&mut state, &buffer, false, nav_dirty) });
+                state.hover = None;
+                assert!(unsafe { paint_buffer_region(&mut state, &buffer, false, nav_dirty) });
+                let restored = snapshot();
+                for offset in (0..restored.len()).step_by(4) {
+                    assert_eq!(&restored[offset..offset + 3], &baseline[offset..offset + 3],
+                        "navigation hover restores RGB pixels");
                 }
             }
         }
