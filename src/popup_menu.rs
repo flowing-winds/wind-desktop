@@ -407,18 +407,19 @@ mod tests {
     #[test]
     fn menu_dirty_bounds_include_shadow_and_stay_inside_client() {
         let client = RECT { left: 0, top: 0, right: 1280, bottom: 720 };
-        let menu = MenuOverlay::new(144, POINT { x: 1270, y: 710 }, client);
-        let bounds = menu.bounds(client);
-        assert!(bounds.left >= client.left && bounds.top >= client.top);
-        assert!(bounds.right <= client.right && bounds.bottom <= client.bottom);
-        assert_eq!(bounds.right, client.right);
-        assert_eq!(bounds.bottom, client.bottom);
-
-        let menu = MenuOverlay::new(96, POINT { x: 20, y: 20 }, client);
-        let bounds = menu.bounds(client);
-        assert_eq!(bounds.left, 20);
-        assert_eq!(bounds.top, 20);
-        assert_eq!(bounds.right, 20 + MENU_WIDTH + 3);
-        assert_eq!(bounds.bottom, 20 + 214 + 5);
+        for (dpi, x, y, expected) in [
+            (96, 20, 20, (20, 20, 255, 239)),
+            // The menu flips up and left but its shadow still fits.
+            (144, 1270, 710, (922, 389, 1275, 718)),
+            // One pixel from the corner, only the shadow needs clipping.
+            (144, 1279, 719, (931, 398, 1280, 720)),
+        ] {
+            let bounds = MenuOverlay::new(dpi, POINT { x, y }, client).bounds(client);
+            assert_eq!(
+                (bounds.left, bounds.top, bounds.right, bounds.bottom),
+                expected,
+                "{dpi} DPI, cursor at ({x}, {y})"
+            );
+        }
     }
 }
