@@ -916,7 +916,7 @@ mod tests {
                 let offset = (y as usize * actual.width as usize + x as usize) * 4;
                 let actual = unsafe { *actual.bits.add(offset).cast::<u32>() } & 0x00FF_FFFF;
                 let expected = unsafe { *expected.bits.add(offset).cast::<u32>() } & 0x00FF_FFFF;
-                assert_eq!(actual, expected, "{label} at {x},{y}");
+                assert_eq!(actual, expected, "{label} at {x},{y}, cached {actual:#08x}, reference {expected:#08x}");
             }
         }
     }

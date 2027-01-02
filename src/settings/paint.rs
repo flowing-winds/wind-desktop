@@ -2543,7 +2543,9 @@ fn prepare_appearance_cache(state: &mut SettingsState, layout: &Layout) -> bool 
     let face = face_ui();
     let mono = face_mono();
     let saved_text = ui::push_text_clip(cache_rect);
-    ui::fill_rect(graphics, cache_rect.left, cache_rect.top, cache_rect.right, cache_rect.bottom, palette.paper);
+    // Clearing is exact at the viewport boundary. An antialiased rectangle
+    // would blend its first row and column with the bitmap's initial black.
+    unsafe { GdipGraphicsClear(graphics, palette.paper); }
     for widget in &cache_page.widgets {
         if static_appearance_widget(widget) && should_paint_rect(widget.rect, Some(cache_rect), px(state.scale, 3)) {
             paint_widget(graphics, state, &palette, &face, &mono, layout, widget, true);
