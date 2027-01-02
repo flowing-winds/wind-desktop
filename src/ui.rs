@@ -628,6 +628,7 @@ pub struct LauncherUi {
     add_dialog: Option<AddDialogState>,
     category_dialog: Option<CategoryDialogState>,
     search: Option<search::SearchState>,
+    launcher_menu: Option<crate::popup_menu::MenuOverlay>,
 }
 
 impl LauncherUi {
@@ -689,6 +690,7 @@ impl LauncherUi {
             add_dialog: None,
             category_dialog: None,
             search: None,
+            launcher_menu: None,
         }
     }
 
@@ -724,6 +726,7 @@ impl LauncherUi {
         self.overview = None;
         self.missing_paths.clear();
         self.search = None;
+        self.launcher_menu = None;
     }
 
     pub fn release_resources(&mut self) {
@@ -731,6 +734,7 @@ impl LauncherUi {
         self.cancel_pointer();
         self.card_motions.clear();
         self.search = None;
+        self.launcher_menu = None;
         if !self.background_image.is_null() {
             unsafe { GdipDisposeImage(self.background_image) };
             self.background_image = null_mut();
@@ -809,7 +813,9 @@ impl LauncherUi {
                 dirty.bottom - dirty.top, CombineModeReplace);
         }
         let saved_clip = push_text_clip(dirty);
-        if self.overview.is_some() {
+        if let Some(menu) = self.launcher_menu.as_ref() {
+            menu.paint(graphics, &self.ui_face);
+        } else if self.overview.is_some() {
             self.paint_overview(graphics, client, app_data);
         } else if self.search.is_some() {
             self.paint_search(graphics, client, app_data);
@@ -2025,6 +2031,81 @@ impl LauncherUi {
 
     pub fn modal_active(&self) -> bool {
         self.add_dialog.is_some() || self.category_dialog.is_some() || self.search.is_some() || self.overview.is_some()
+    }
+
+    pub fn launcher_menu_active(&self) -> bool {
+        self.launcher_menu.is_some()
+    }
+
+    pub fn open_launcher_menu(&mut self, x: i32, y: i32, client: RECT) {
+        self.launcher_menu = Some(crate::popup_menu::MenuOverlay::new(
+            self.dpi,
+            windows_sys::Win32::Foundation::POINT { x, y },
+            client,
+        ));
+    }
+
+    pub fn close_launcher_menu(&mut self) {
+        self.launcher_menu = None;
+    }
+
+    pub fn launcher_menu_mouse_move(&mut self, x: i32, y: i32) -> bool {
+        self.launcher_menu.as_mut().is_some_and(|menu| menu.mouse_move(x, y))
+    }
+
+    pub fn launcher_menu_mouse_down(&mut self, x: i32, y: i32) {
+        let dismiss = self.launcher_menu.as_mut().is_some_and(|menu| menu.mouse_down(x, y));
+        if dismiss {
+            self.launcher_menu = None;
+        }
+    }
+
+    pub fn launcher_menu_mouse_up(&mut self, x: i32, y: i32) -> Option<crate::popup_menu::Action> {
+        let action = self.launcher_menu.as_mut()?.mouse_up(x, y);
+        if action.is_some() {
+            self.launcher_menu = None;
+        }
+        action
+    }
+
+    pub fn launcher_menu_right_down(&mut self, x: i32, y: i32) {
+        if let Some(menu) = self.launcher_menu.as_mut() {
+            menu.right_down(x, y);
+        }
+    }
+
+    pub fn launcher_menu_right_up(&mut self, x: i32, y: i32) -> Option<crate::popup_menu::Action> {
+        let (dismiss, action) = self.launcher_menu.as_mut()?.right_up(x, y);
+        if dismiss {
+            self.launcher_menu = None;
+        }
+        action
+    }
+
+    pub fn launcher_menu_wheel(&mut self, delta: i32) {
+        if let Some(menu) = self.launcher_menu.as_mut() {
+            menu.wheel(delta);
+        }
+    }
+
+    pub fn launcher_menu_key_down(
+        &mut self,
+        key: u16,
+        control: bool,
+        shift: bool,
+    ) -> Option<crate::popup_menu::Action> {
+        let result = self.launcher_menu.as_mut()?.key_down(key, control, shift);
+        match result {
+            crate::popup_menu::KeyResult::Dismiss => {
+                self.launcher_menu = None;
+                None
+            }
+            crate::popup_menu::KeyResult::Activate(action) => {
+                self.launcher_menu = None;
+                Some(action)
+            }
+            crate::popup_menu::KeyResult::Handled => None,
+        }
     }
 
     pub fn category_dialog_active(&self) -> bool { self.category_dialog.is_some() }

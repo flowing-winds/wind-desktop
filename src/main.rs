@@ -50,7 +50,7 @@ use windows_sys::Win32::UI::HiDpi::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, GetKeyState, RegisterHotKey, ReleaseCapture, SetActiveWindow, SetCapture, SetFocus,
     TrackMouseEvent, UnregisterHotKey, TRACKMOUSEEVENT, TME_LEAVE,
-    MOD_NOREPEAT, VK_A, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F, VK_LEFT,
+    MOD_NOREPEAT, VK_A, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F, VK_LEFT, VK_SHIFT,
     VK_RETURN, VK_RIGHT, VK_UP,
 };
 use windows_sys::Win32::UI::Controls::Dialogs::{
@@ -84,7 +84,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_DISPLAYCHANGE, WM_GETMINMAXINFO, WM_HOTKEY,
     WM_KEYDOWN,
     WM_NCCALCSIZE, WM_NCHITTEST, WM_SYSKEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SETFONT, WM_SETICON,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFONT, WM_SETICON,
     WM_SIZE, WM_TIMER,
     WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_POPUP, WS_TABSTOP,
 };
@@ -988,7 +988,7 @@ unsafe fn dialog_client_rect(hwnd: HWND) -> RECT {
 
 unsafe fn invalidate_window(hwnd: HWND) {
     let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState;
-    if !state.is_null() && !(*state).ui.modal_active() {
+    if !state.is_null() && !(*state).ui.modal_active() && !(*state).ui.launcher_menu_active() {
         (*state).scene_dirty = true;
     }
     InvalidateRect(hwnd, null(), 0);
@@ -1382,34 +1382,25 @@ unsafe fn show_category_menu(state: *mut AppState, category_id: &str) {
     }
 }
 
-unsafe fn show_launcher_menu(state: *mut AppState) {
+unsafe fn show_launcher_menu(state: *mut AppState, x: i32, y: i32) {
     if state.is_null() || (*state).ui.modal_active() {
         return;
     }
     let hwnd = (*state).hwnd;
-    let mut cursor: POINT = zeroed();
-    if GetCursorPos(&mut cursor) == 0 {
-        return;
-    }
-    let command = match popup_menu::show(hwnd, cursor) {
-        Ok(command) => command,
-        Err(error) => {
-            logging::error("menu", &error);
-            show_error(hwnd, "无法打开右键菜单", &error);
-            return;
-        }
-    };
-    if IsWindow(hwnd) == 0 || IsWindowVisible(hwnd) == 0 {
-        return;
-    }
-    match command {
-        Some(popup_menu::Action::AddFile) => open_add_dialog_window(state, ui::AddItemKind::File),
-        Some(popup_menu::Action::AddFolder) => open_add_dialog_window(state, ui::AddItemKind::Folder),
-        Some(popup_menu::Action::AddUrl) => open_add_dialog_window(state, ui::AddItemKind::Url),
-        Some(popup_menu::Action::Overview) => open_overview_window(state),
-        Some(popup_menu::Action::Search) => open_search_window(state),
-        Some(popup_menu::Action::Settings) => open_settings_window(state),
-        None => {}
+    (*state).ui.open_launcher_menu(x, y, dialog_client_rect(hwnd));
+    SetFocus(hwnd);
+    invalidate_window(hwnd);
+}
+
+unsafe fn handle_launcher_menu_action(state: *mut AppState, action: popup_menu::Action) {
+    if state.is_null() { return; }
+    match action {
+        popup_menu::Action::AddFile => open_add_dialog_window(state, ui::AddItemKind::File),
+        popup_menu::Action::AddFolder => open_add_dialog_window(state, ui::AddItemKind::Folder),
+        popup_menu::Action::AddUrl => open_add_dialog_window(state, ui::AddItemKind::Url),
+        popup_menu::Action::Overview => open_overview_window(state),
+        popup_menu::Action::Search => open_search_window(state),
+        popup_menu::Action::Settings => open_settings_window(state),
     }
 }
 
@@ -2051,6 +2042,10 @@ unsafe extern "system" fn window_proc(
 
     match message {
         WM_ACTIVATE_MESSAGE => {
+            if !state.is_null() && (wparam & 0xFFFF) == 0 && (*state).ui.launcher_menu_active() {
+                (*state).ui.close_launcher_menu();
+                invalidate_window(hwnd);
+            }
             let result = DefWindowProcW(hwnd, message, wparam, lparam);
             // A hidden tool window can be shown while Windows is still
             // completing the previous activation change. Reapply focus after
@@ -2303,6 +2298,18 @@ unsafe extern "system" fn window_proc(
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             if !state.is_null() {
+                if (*state).ui.launcher_menu_active() {
+                    let action = (*state).ui.launcher_menu_key_down(
+                        wparam as u16,
+                        GetKeyState(VK_CONTROL as i32) < 0,
+                        GetKeyState(VK_SHIFT as i32) < 0,
+                    );
+                    invalidate_window(hwnd);
+                    if let Some(action) = action {
+                        handle_launcher_menu_action(state, action);
+                    }
+                    return 0;
+                }
                 if message == WM_SYSKEYDOWN {
                     let hotkey = &(*state).app_data.settings.hotkey;
                     let alt_hotkey = hotkey.modifiers & 1 != 0;
@@ -2414,7 +2421,10 @@ unsafe extern "system" fn window_proc(
                 };
                 TrackMouseEvent(&mut tracking);
                 let (x, y) = point_from_lparam(lparam);
-                if (*state).ui.overview_active() {
+                if (*state).ui.launcher_menu_active() {
+                    if (*state).ui.launcher_menu_mouse_move(x, y) { invalidate_window(hwnd); }
+                    return 0;
+                } else if (*state).ui.overview_active() {
                     if (*state).ui.overview_mouse_move(x, y) { invalidate_window(hwnd); }
                 } else if (*state).ui.search_active() {
                     if (*state).ui.search_mouse_move(x, y, dialog_client_rect(hwnd)) { invalidate_window(hwnd); }
@@ -2438,7 +2448,9 @@ unsafe extern "system" fn window_proc(
         }
         WM_MOUSELEAVE => {
             if !state.is_null() {
-                if (*state).ui.search_active() {
+                if (*state).ui.launcher_menu_active() {
+                    if (*state).ui.launcher_menu_mouse_move(-1, -1) { invalidate_window(hwnd); }
+                } else if (*state).ui.search_active() {
                     if (*state).ui.search_mouse_leave() { invalidate_window(hwnd); }
                 } else if (*state).ui.mouse_leave() {
                     if (*state).ui.modal_active() { invalidate_window(hwnd); }
@@ -2451,6 +2463,11 @@ unsafe extern "system" fn window_proc(
         WM_LBUTTONDOWN => {
             if !state.is_null() {
                 let (x, y) = point_from_lparam(lparam);
+                if (*state).ui.launcher_menu_active() {
+                    (*state).ui.launcher_menu_mouse_down(x, y);
+                    invalidate_window(hwnd);
+                    return 0;
+                }
                 if (*state).ui.overview_active() {
                     match (*state).ui.overview_action(x, y) {
                         ui::OverviewAction::Close => close_overview_window(state),
@@ -2532,6 +2549,13 @@ unsafe extern "system" fn window_proc(
             0
         }
         WM_LBUTTONUP => {
+            if !state.is_null() && (*state).ui.launcher_menu_active() {
+                let (x, y) = point_from_lparam(lparam);
+                let action = (*state).ui.launcher_menu_mouse_up(x, y);
+                invalidate_window(hwnd);
+                if let Some(action) = action { handle_launcher_menu_action(state, action); }
+                return 0;
+            }
             if !state.is_null() && (*state).ui.pointer_active() {
                 let (x, y) = point_from_lparam(lparam);
                 let drop = (*state).ui.pointer_up(x, y);
@@ -2549,7 +2573,13 @@ unsafe extern "system" fn window_proc(
             0
         }
         WM_CANCELMODE | WM_CAPTURECHANGED => {
-            if !state.is_null() { cancel_pointer_window(state); }
+            if !state.is_null() {
+                cancel_pointer_window(state);
+                if (*state).ui.launcher_menu_active() {
+                    (*state).ui.close_launcher_menu();
+                    invalidate_window(hwnd);
+                }
+            }
             0
         }
         WM_DROPFILES => {
@@ -2558,7 +2588,7 @@ unsafe extern "system" fn window_proc(
         }
         WM_LBUTTONDBLCLK => {
             if !state.is_null() {
-                if (*state).ui.modal_active() {
+                if (*state).ui.modal_active() || (*state).ui.launcher_menu_active() {
                     return 0;
                 }
                 cancel_pointer_window(state);
@@ -2571,6 +2601,11 @@ unsafe extern "system" fn window_proc(
         }
         WM_MOUSEWHEEL => {
             if !state.is_null() {
+                if (*state).ui.launcher_menu_active() {
+                    (*state).ui.launcher_menu_wheel(wheel_delta_from_wparam(wparam));
+                    invalidate_window(hwnd);
+                    return 0;
+                }
                 if (*state).ui.search_active() {
                     if (*state).ui.search_scroll(wheel_delta_from_wparam(wparam), dialog_client_rect(hwnd)) {
                         invalidate_window(hwnd);
@@ -2587,9 +2622,22 @@ unsafe extern "system" fn window_proc(
             }
             0
         }
+        WM_RBUTTONDOWN => {
+            if !state.is_null() && (*state).ui.launcher_menu_active() {
+                let (x, y) = point_from_lparam(lparam);
+                (*state).ui.launcher_menu_right_down(x, y);
+            }
+            0
+        }
         WM_RBUTTONUP => {
             if !state.is_null() {
                 let (x, y) = point_from_lparam(lparam);
+                if (*state).ui.launcher_menu_active() {
+                    let action = (*state).ui.launcher_menu_right_up(x, y);
+                    invalidate_window(hwnd);
+                    if let Some(action) = action { handle_launcher_menu_action(state, action); }
+                    return 0;
+                }
                 if (*state).ui.overview_active() {
                     if let ui::OverviewAction::Select(id) = (*state).ui.overview_action(x, y) {
                         show_category_menu(state, &id);
@@ -2605,7 +2653,7 @@ unsafe extern "system" fn window_proc(
                     invalidate_window(hwnd);
                     show_item_menu(state, &item_id);
                 } else {
-                    show_launcher_menu(state);
+                    show_launcher_menu(state, x, y);
                 }
             }
             0
