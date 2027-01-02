@@ -1901,7 +1901,7 @@ fn paint_background_preview(
             GdipDeletePath(path);
         }
     }
-    let drawn = paint_wallpaper_image(graphics, state, rect, reference, false);
+    let drawn = paint_wallpaper_image(graphics, state, rect, reference, true);
     unsafe { GdipRestoreGraphics(graphics, saved); }
     if !drawn {
         let size = px(scale, 24);

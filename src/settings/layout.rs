@@ -1695,9 +1695,23 @@ fn desktop_color_label(value: &str) -> String {
     }
 }
 
+fn desktop_wallpaper_preview_height(width: i32, dims: Option<(u32, u32)>, scale: f32) -> i32 {
+    let Some((image_width, image_height)) =
+        dims.filter(|(width, height)| *width > 0 && *height > 0)
+    else {
+        return px(scale, 220);
+    };
+    ((width.max(1) as f64 * image_height as f64 / image_width as f64).round())
+        .clamp(1.0, i32::MAX as f64) as i32
+}
+
 fn build_desktop_appearance(state: &SettingsState, layout: &Layout) -> PageModel {
     let draft = &state.desktop;
-    let mut b = Builder::new(layout, layout.narrow, state.scroll);
+    // Keep the theme choices at their readable narrow width while letting the
+    // wallpaper preview and its controls use the full settings content width.
+    let mut b = Builder::new(layout, layout.body, state.scroll);
+    b.column_left = layout.narrow.left;
+    b.column_right = layout.narrow.right;
 
     let card = b.card_begin(None, "主题模式");
     let gap = b.px(14);
@@ -1738,12 +1752,18 @@ fn build_desktop_appearance(state: &SettingsState, layout: &Layout) -> PageModel
     );
     b.card_end(card);
 
+    b.column_left = layout.body.left;
+    b.column_right = layout.body.right;
+
     let card = b.card_begin(None, "桌面背景壁纸");
+    let preview_width = b.right - b.left;
+    let preview_height =
+        desktop_wallpaper_preview_height(preview_width, state.desktop_wallpaper_dims, b.scale);
     let preview = RECT {
         left: b.left,
         top: b.y,
         right: b.right,
-        bottom: b.y + b.px(220),
+        bottom: b.y + preview_height,
     };
     b.push(
         preview,
@@ -1802,8 +1822,8 @@ fn build_desktop_appearance(state: &SettingsState, layout: &Layout) -> PageModel
         max_scroll,
         scroll_start: 0,
         scroll_clip: None,
-        clip: layout.narrow,
-        scroll_rect: page_scroll_rect(layout, layout.narrow),
+        clip: layout.body,
+        scroll_rect: page_scroll_rect(layout, layout.body),
     }
 }
 
@@ -2468,6 +2488,14 @@ mod tests {
     }
 
     #[test]
+    fn desktop_wallpaper_preview_height_follows_the_image_aspect_ratio() {
+        assert_eq!(desktop_wallpaper_preview_height(1200, Some((1920, 1080)), 1.0), 675);
+        assert_eq!(desktop_wallpaper_preview_height(1200, Some((600, 1200)), 1.0), 2400);
+        assert_eq!(desktop_wallpaper_preview_height(1200, None, 1.5), px(1.5, 220));
+        assert_eq!(desktop_wallpaper_preview_height(1200, Some((0, 1080)), 1.25), px(1.25, 220));
+    }
+
+    #[test]
     fn desktop_pages_expose_controls_and_stay_inside_content() {
         for page in 0..DESKTOP_PAGE_COUNT {
             for dpi_scale in [1.0f32, 1.5, 2.0] {
@@ -2513,18 +2541,30 @@ mod tests {
             .hits
             .iter()
             .any(|(target, _)| *target == Target::Button(ButtonId::CaptureDesktopHotkey)));
+        assert_eq!(appearance.clip.left, layout.body.left);
+        assert_eq!(appearance.clip.right, layout.body.right);
         assert_eq!(appearance.scroll_rect.right, layout.content.right);
-        let (mut state, layout) = state_route(Section::Desktop, 0, 1.0, WINDOW_LOGICAL_W, WINDOW_LOGICAL_H);
+        let (mut state, layout) = state_route(Section::Desktop, 0, 1.0, 1440, 900);
         state.desktop.theme.mode = "frosted".into();
         state.desktop.normalize();
         state.desktop.theme.background_image = Some("backgrounds/sample.png".into());
+        state.desktop_wallpaper_dims = Some((1920, 1080));
         let appearance = build_page(&state, &layout);
         assert!(appearance.max_scroll > 0, "full-width wallpaper preview can scroll to the remaining controls");
         let preview = appearance.widgets.iter().find_map(|widget| {
             matches!(widget.kind, WidgetKind::BackgroundPreview { .. }).then_some(widget.rect)
         }).expect("desktop wallpaper preview");
-        assert_eq!(preview.left, layout.narrow.left + layout.px(18));
-        assert_eq!(preview.right, layout.narrow.right - layout.px(18));
+        assert_eq!(preview.left, layout.body.left + layout.px(18));
+        assert_eq!(preview.right, layout.body.right - layout.px(18));
+        assert!(preview.right - preview.left > layout.narrow.right - layout.narrow.left);
+        assert_eq!(
+            preview.bottom - preview.top,
+            ((preview.right - preview.left) as f64 * 1080.0 / 1920.0).round() as i32
+        );
+        let theme_card = appearance.widgets.iter().find_map(|widget| {
+            matches!(widget.kind, WidgetKind::ThemeCard { index: 0, .. }).then_some(widget.rect)
+        }).expect("light theme choice");
+        assert!(theme_card.left >= layout.narrow.left && theme_card.right <= layout.narrow.right);
         state.scroll = appearance.max_scroll;
         let scrolled = build_page(&state, &layout);
         assert!(scrolled.hits.iter().any(|(target, _)| *target == Target::Button(ButtonId::PickPageDotColor)));

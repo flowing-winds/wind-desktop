@@ -937,6 +937,7 @@ mod tests {
                     dark, scale, width, height, &data.paths, Route::new(layout::Section::Desktop, 0));
                 let reference = "backgrounds/preview-regression.png";
                 state.desktop.theme.background_image = Some(reference.into());
+                state.desktop_wallpaper_dims = Some((64, 36));
                 state.desktop.theme.mode = if dark { "dark" } else { "light" }.into();
                 let mut sample = null_mut();
                 let mut graphics = null_mut();
@@ -967,7 +968,9 @@ mod tests {
                     if dark { 0x001C_1C1E } else { 0x00F9_F9FA }, "header uses the workspace background");
                 assert_eq!(pixel(theme_rect.left + panel::px(scale, 40), theme_rect.top + panel::px(scale, 15)),
                     0x0040_7090, "wallpaper reaches the top of the theme preview");
-                assert_eq!(pixel(wallpaper_rect.left + panel::px(scale, 30), wallpaper_rect.bottom - panel::px(scale, 16)),
+                let wallpaper_sample_y = (wallpaper_rect.bottom - panel::px(scale, 16))
+                    .min(layout.body.bottom - panel::px(scale, 16));
+                assert_eq!(pixel(wallpaper_rect.left + panel::px(scale, 30), wallpaper_sample_y),
                     0x0040_7090, "wallpaper remains visible where the filename label used to be");
 
                 // Compare the settings heading with direct ClearType DrawTextW output.

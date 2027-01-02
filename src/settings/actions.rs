@@ -92,6 +92,23 @@ fn refresh_wallpaper_dims(state: &mut SettingsState) {
         .and_then(|path| store::image_dimensions(&path));
 }
 
+fn refresh_desktop_wallpaper_dims(state: &mut SettingsState) {
+    state.desktop_wallpaper_dims = state
+        .desktop
+        .theme
+        .background_image
+        .as_deref()
+        .and_then(|reference| {
+            let path = Path::new(reference);
+            let path = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                state.assets_dir.join(path)
+            };
+            store::image_dimensions(&path)
+        });
+}
+
 fn scroll_to_bottom(state: &mut SettingsState) {
     let layout = layout::compute(state.client_w, state.client_h, state.scale);
     let page = layout::build_page(state, &layout);
@@ -1249,6 +1266,7 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
                             state.desktop.theme.mode = defaults.theme.mode;
                             state.desktop.theme.sync_settings_theme = defaults.theme.sync_settings_theme;
                             state.desktop.theme.background_image = None;
+                            state.desktop_wallpaper_dims = None;
                             state.desktop.theme.page_dot_color = defaults.theme.page_dot_color;
                             state.desktop.theme.sidebar_width = defaults.theme.sidebar_width;
                             let dark = state.desktop.theme.mode == "dark";
@@ -1345,6 +1363,7 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
                     match storage::import_background(Path::new(&path), paths) {
                         Ok(reference) => {
                             state.desktop.theme.background_image = Some(reference);
+                            refresh_desktop_wallpaper_dims(state);
                             state.clear_message();
                         }
                         Err(error) => state.set_message(error, true),
@@ -1354,6 +1373,7 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
         }
         ButtonId::ClearBackground => {
             state.desktop.theme.background_image = None;
+            state.desktop_wallpaper_dims = None;
             state.clear_message();
         }
         ButtonId::PickPageDotColor => {
@@ -1405,6 +1425,7 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
                 match storage::import_settings(Path::new(&path), paths) {
                     Ok(draft) => {
                         state.desktop = draft;
+                        refresh_desktop_wallpaper_dims(state);
                         let dark = state.desktop.theme.mode == "dark";
                         set_dark_mode(state, dark);
                         state.clear_message();
@@ -1458,6 +1479,7 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
                     extra: theme_extra,
                 };
                 state.desktop.hotkey = HotkeySettings { extra: hotkey_extra, ..defaults.hotkey };
+                refresh_desktop_wallpaper_dims(state);
                 let dark = state.desktop.theme.mode == "dark";
                 set_dark_mode(state, dark);
                 state.scroll = 0;
@@ -1676,5 +1698,6 @@ pub fn invalidate_hwnd(hwnd: HWND) {
 /// Called when the settings window is created: fills wallpaper list and dims.
 pub fn initialize_state(state: &mut SettingsState, paths: &StoragePaths) {
     refresh_wallpaper_state(state, paths);
+    refresh_desktop_wallpaper_dims(state);
     if state.section == Section::System { state.refresh_autostart(); }
 }
