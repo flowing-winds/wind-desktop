@@ -18,7 +18,7 @@ use crate::search::panel::{self, px, PanelLayout};
 use crate::search::render::{self, PanelPaintData};
 use crate::settings::layout::{
     self, BetweenControl, ButtonId, ButtonStyle, Glyph, Layout, PillTone, Section, Target, Widget,
-    WidgetKind, DESKTOP_NAV_LABELS, NAV_LABELS,
+    WidgetKind, DESKTOP_NAV_LABELS, NAV_LABELS, SYSTEM_NAV_LABELS,
 };
 use crate::settings::model::{PreviewCache, SettingsState, Thumb};
 use crate::ui;
@@ -1987,6 +1987,7 @@ fn paint_sidebar(graphics: *mut GpGraphics, state: &mut SettingsState, palette: 
                 (Section::Search, 2) => Glyph::Grid,
                 (Section::Search, 3) => Glyph::Keyboard,
                 (Section::Search, _) => Glyph::Database,
+                (Section::System, _) => Glyph::Monitor,
             };
             let tile_size = px(scale, 28);
             let tile_left = rect.left + px(scale, 10);
@@ -2002,6 +2003,7 @@ fn paint_sidebar(graphics: *mut GpGraphics, state: &mut SettingsState, palette: 
                 (Section::Search, 2) => 0xFFAF_52DE,
                 (Section::Search, 3) => 0xFF5A_9BEF,
                 (Section::Search, _) => 0xFF68_6870,
+                (Section::System, _) => 0xFF68_6870,
             };
             ui::fill_round_rect(
                 graphics, tile_left, tile_top, tile_left + tile_size, tile_top + tile_size,
@@ -2018,6 +2020,7 @@ fn paint_sidebar(graphics: *mut GpGraphics, state: &mut SettingsState, palette: 
             let label = match section {
                 Section::Desktop => DESKTOP_NAV_LABELS[page],
                 Section::Search => NAV_LABELS[page],
+                Section::System => SYSTEM_NAV_LABELS[page],
             };
             text(
                 graphics, face, px(scale, 14), false, label,
@@ -2100,6 +2103,7 @@ fn paint_header(graphics: *mut GpGraphics, state: &SettingsState, palette: &Sett
     let breadcrumb = match route.section {
         Section::Desktop => "桌面设置",
         Section::Search => "搜索面板设置",
+        Section::System => "系统设置",
     };
     text(
         graphics, face, px(scale, 11).max(9), false, breadcrumb, layout.breadcrumb,
@@ -2109,7 +2113,7 @@ fn paint_header(graphics: *mut GpGraphics, state: &SettingsState, palette: &Sett
         graphics, face, px(scale, 24), true, route.title(), layout.title,
         palette.ink, StringAlignmentNear, StringAlignmentCenter, true,
     );
-    if !route.is_data() {
+    if route.can_reset() {
         draw_button(
             graphics, palette, face, scale, layout.reset_button, "恢复默认",
             ButtonStyle::Secondary, Some(Glyph::RotateCcw), false,
@@ -2419,7 +2423,7 @@ pub fn paint_settings(graphics: *mut GpGraphics, state: &mut SettingsState) {
         }
     } else if let Some(target) = state.focus {
         match target {
-            Target::Button(ButtonId::ResetPage) if !state.route().is_data() => ring(layout.reset_button),
+            Target::Button(ButtonId::ResetPage) if state.route().can_reset() => ring(layout.reset_button),
             Target::Page(route) => ring(layout.nav[route.nav_index()]),
             Target::Section(section) => ring(layout.nav_sections[section.index()]),
             Target::Field(_) => {}

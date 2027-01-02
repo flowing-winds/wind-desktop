@@ -40,7 +40,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     HTLEFT, HTNOWHERE, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, MINMAXINFO,
     SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE,
     SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
-    WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
+    WM_ACTIVATE, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
     WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_SYSCHAR, WM_SYSKEYDOWN,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WM_SETFONT, WM_TIMER,
     WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCMOUSEMOVE, WM_SIZE, WNDCLASSW,
@@ -333,6 +333,7 @@ pub fn navigate(app: *mut AppState, route: Route) {
             state.engine_drag = None;
             state.edits_dirty = true;
             state.clear_message();
+            if route.section == layout::Section::System { state.refresh_autostart(); }
         }
         if !hwnd.is_null() {
             actions::sync_edits(app);
@@ -450,6 +451,17 @@ unsafe extern "system" fn settings_proc(
     }
     let app = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState;
     match message {
+        WM_ACTIVATE => {
+            if wparam & 0xFFFF != 0 && !app.is_null() {
+                if let Some(state) = (*app).settings_state.as_mut() {
+                    if state.section == layout::Section::System {
+                        state.refresh_autostart();
+                        InvalidateRect(hwnd, null_mut(), 0);
+                    }
+                }
+            }
+            DefWindowProcW(hwnd, message, wparam, lparam)
+        }
         WM_NCCALCSIZE => 0,
         WM_NCHITTEST => {
             if !app.is_null() {

@@ -127,6 +127,8 @@ pub struct SettingsState {
     pub desktop: Settings,
     /// Snapshot of the desktop settings when the window was opened.
     pub desktop_saved: Settings,
+    /// Current Windows startup registration, applied immediately on toggle.
+    pub autostart_enabled: bool,
     pub engine_search: String,
     pub section: Section,
     pub page: usize,
@@ -200,6 +202,7 @@ impl SettingsState {
             saved,
             desktop,
             desktop_saved,
+            autostart_enabled: false,
             engine_search: String::new(),
             section: route.section,
             page: route.page,
@@ -253,6 +256,13 @@ impl SettingsState {
     pub fn clear_message(&mut self) {
         self.message.clear();
         self.message_error = false;
+    }
+
+    pub fn refresh_autostart(&mut self) {
+        match crate::autostart::is_enabled() {
+            Ok(enabled) => self.autostart_enabled = enabled,
+            Err(error) => self.set_message(format!("无法读取开机自动启动设置：{error}"), true),
+        }
     }
 
     pub fn is_dirty(&self) -> bool {

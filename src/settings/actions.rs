@@ -263,7 +263,7 @@ pub fn on_click(app: *mut AppState, x: i32, y: i32, _wparam: usize) {
         };
         let layout = layout::compute(state.client_w, state.client_h, state.scale);
         let page = layout::build_page(state, &layout);
-        let target = if !state.route().is_data() && rect_contains(layout.reset_button, x, y) {
+        let target = if state.route().can_reset() && rect_contains(layout.reset_button, x, y) {
             Some(Target::Button(ButtonId::ResetPage))
         } else if let Some(index) = layout
             .nav_sections
@@ -398,6 +398,7 @@ fn apply_target(app: *mut AppState, target: Target, click_x: i32, click_y: i32) 
                 state.hover = None;
                 state.edits_dirty = true;
                 state.clear_message();
+                if route.section == Section::System { state.refresh_autostart(); }
                 layout_changed = true;
             }
             Target::Section(section) => {
@@ -407,11 +408,25 @@ fn apply_target(app: *mut AppState, target: Target, click_x: i32, click_y: i32) 
                 state.hover = None;
                 state.edits_dirty = true;
                 state.clear_message();
+                if section == Section::System { state.refresh_autostart(); }
                 layout_changed = true;
             }
             Target::Toggle(id) => {
                 state.clear_message();
                 match id {
+                    layout::ToggleId::Autostart => {
+                        let enabled = !state.autostart_enabled;
+                        match crate::autostart::set_enabled(enabled) {
+                            Ok(()) => {
+                                state.autostart_enabled = enabled;
+                                state.set_message(if enabled { "已启用开机自动启动。" } else { "已关闭开机自动启动。" }, false);
+                            }
+                            Err(error) => {
+                                state.refresh_autostart();
+                                state.set_message(format!("无法更新开机自动启动设置：{error}"), true);
+                            }
+                        }
+                    }
                     layout::ToggleId::AutoCopy => {
                         state.draft.auto_copy_selection = !state.draft.auto_copy_selection;
                     }
@@ -586,7 +601,7 @@ pub fn on_mouse_move(app: *mut AppState, x: i32, y: i32) {
         }
         let layout = layout::compute(state.client_w, state.client_h, state.scale);
         let page = layout::build_page(state, &layout);
-        let hover = if !state.route().is_data() && rect_contains(layout.reset_button, x, y) {
+        let hover = if state.route().can_reset() && rect_contains(layout.reset_button, x, y) {
             Some(Target::Button(ButtonId::ResetPage))
         } else if let Some(index) = layout
             .nav_sections
@@ -698,13 +713,15 @@ pub fn on_key(app: *mut AppState, vk: u16) {
                 }
             }
             false
-        } else if state.section == Section::Desktop && state.page == 0 && vk == VK_TAB {
+        } else if (state.section == Section::System || (state.section == Section::Desktop && state.page == 0)) && vk == VK_TAB {
             let page_layout = layout::compute(state.client_w, state.client_h, state.scale);
             let page = layout::build_page(state, &page_layout);
             let mut targets: Vec<(Target, RECT)> = page_layout.nav.iter().enumerate()
                 .filter_map(|(index, rect)| layout::nav_route(index).map(|route| (Target::Page(route), *rect)))
                 .collect();
-            targets.push((Target::Button(ButtonId::ResetPage), page_layout.reset_button));
+            if state.route().can_reset() {
+                targets.push((Target::Button(ButtonId::ResetPage), page_layout.reset_button));
+            }
             targets.extend(page.hits);
             let previous = state.focus.and_then(|focus| targets.iter().position(|(target, _)| *target == focus));
             let backwards = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
@@ -717,7 +734,7 @@ pub fn on_key(app: *mut AppState, vk: u16) {
             state.focus = Some(targets[index].0);
             handled = true;
             false
-        } else if state.section == Section::Desktop && state.page == 0 && matches!(vk, VK_RETURN | VK_SPACE) {
+        } else if (state.section == Section::System || (state.section == Section::Desktop && state.page == 0)) && matches!(vk, VK_RETURN | VK_SPACE) {
             if let Some(focus) = state.focus {
                 let page_layout = layout::compute(state.client_w, state.client_h, state.scale);
                 let page = layout::build_page(state, &page_layout);
@@ -1221,7 +1238,7 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
         }
         ButtonId::ResetPage => {
             let route = state.route();
-            if route.is_data() {
+            if !route.can_reset() {
                 return;
             }
             if confirm(state.hwnd, "恢复默认", "恢复当前页面的默认设置？") {
@@ -1286,6 +1303,7 @@ fn handle_button(app: *mut AppState, id: ButtonId) {
                         }
                         _ => {}
                     },
+                    Section::System => {}
                 }
                 state.scroll = 0;
                 state.edits_dirty = true;
@@ -1658,4 +1676,5 @@ pub fn invalidate_hwnd(hwnd: HWND) {
 /// Called when the settings window is created: fills wallpaper list and dims.
 pub fn initialize_state(state: &mut SettingsState, paths: &StoragePaths) {
     refresh_wallpaper_state(state, paths);
+    if state.section == Section::System { state.refresh_autostart(); }
 }

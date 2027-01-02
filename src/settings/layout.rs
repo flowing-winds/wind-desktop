@@ -10,14 +10,16 @@ use crate::web_icons::WebIconSource;
 
 pub const DESKTOP_PAGE_COUNT: usize = 5;
 pub const PAGE_COUNT: usize = 5;
-pub const SECTION_COUNT: usize = 2;
-pub const NAV_ITEM_COUNT: usize = DESKTOP_PAGE_COUNT + PAGE_COUNT;
+pub const SYSTEM_PAGE_COUNT: usize = 1;
+pub const SECTION_COUNT: usize = 3;
+pub const NAV_ITEM_COUNT: usize = DESKTOP_PAGE_COUNT + PAGE_COUNT + SYSTEM_PAGE_COUNT;
 /// Sidebar section labels.
-pub const NAV_SECTIONS: [&str; SECTION_COUNT] = ["桌面", "搜索面板"];
+pub const NAV_SECTIONS: [&str; SECTION_COUNT] = ["桌面", "搜索面板", "系统"];
 /// Desktop page labels (indexed by desktop page id).
 pub const DESKTOP_NAV_LABELS: [&str; DESKTOP_PAGE_COUNT] = ["外观", "时钟", "图标", "快捷键", "数据管理"];
 /// Search page labels (indexed by search page id).
 pub const NAV_LABELS: [&str; PAGE_COUNT] = ["壁纸与外观", "搜索引擎", "图标样式", "快捷键", "数据管理"];
+pub const SYSTEM_NAV_LABELS: [&str; SYSTEM_PAGE_COUNT] = ["启动设置"];
 pub const DESKTOP_PAGE_TITLES: [&str; DESKTOP_PAGE_COUNT] = ["外观", "时钟", "图标", "快捷键", "数据管理"];
 pub const PAGE_TITLES: [&str; PAGE_COUNT] = ["壁纸与外观", "搜索引擎", "图标样式", "快捷键", "数据管理"];
 pub const FIT_OPTIONS: [&str; 3] = ["填充", "适应", "拉伸"];
@@ -44,20 +46,22 @@ impl CaptionButton {
     pub const ALL: [Self; 3] = [Self::Minimize, Self::Maximize, Self::Close];
 }
 
-/// First navigation level: the two settings domains.
+/// First navigation level: desktop, search panel and system settings.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Section {
     Desktop,
     Search,
+    System,
 }
 
 impl Section {
-    pub const ALL: [Section; SECTION_COUNT] = [Section::Desktop, Section::Search];
+    pub const ALL: [Section; SECTION_COUNT] = [Section::Desktop, Section::Search, Section::System];
 
     pub fn index(self) -> usize {
         match self {
             Section::Desktop => 0,
             Section::Search => 1,
+            Section::System => 2,
         }
     }
 
@@ -65,6 +69,7 @@ impl Section {
         match self {
             Section::Desktop => DESKTOP_PAGE_COUNT,
             Section::Search => PAGE_COUNT,
+            Section::System => SYSTEM_PAGE_COUNT,
         }
     }
 
@@ -76,6 +81,7 @@ impl Section {
         match self {
             Section::Desktop => Glyph::Monitor,
             Section::Search => Glyph::Search,
+            Section::System => Glyph::Sliders,
         }
     }
 
@@ -83,6 +89,7 @@ impl Section {
         match self {
             Section::Desktop => 0,
             Section::Search => DESKTOP_PAGE_COUNT,
+            Section::System => DESKTOP_PAGE_COUNT + PAGE_COUNT,
         }
     }
 
@@ -112,6 +119,7 @@ impl Route {
         match self.section {
             Section::Desktop => DESKTOP_NAV_LABELS[self.page],
             Section::Search => NAV_LABELS[self.page],
+            Section::System => SYSTEM_NAV_LABELS[self.page],
         }
     }
 
@@ -119,6 +127,7 @@ impl Route {
         match self.section {
             Section::Desktop => DESKTOP_PAGE_TITLES[self.page],
             Section::Search => PAGE_TITLES[self.page],
+            Section::System => SYSTEM_NAV_LABELS[self.page],
         }
     }
 
@@ -126,15 +135,22 @@ impl Route {
         match self.section {
             Section::Desktop => self.page + 1 >= DESKTOP_PAGE_COUNT,
             Section::Search => self.page + 1 >= PAGE_COUNT,
+            Section::System => false,
         }
+    }
+
+    pub fn can_reset(self) -> bool {
+        !self.is_data() && self.section != Section::System
     }
 }
 
 pub fn nav_route(index: usize) -> Option<Route> {
     if index < DESKTOP_PAGE_COUNT {
         Some(Route::new(Section::Desktop, index))
-    } else if index < NAV_ITEM_COUNT {
+    } else if index < DESKTOP_PAGE_COUNT + PAGE_COUNT {
         Some(Route::new(Section::Search, index - DESKTOP_PAGE_COUNT))
+    } else if index < NAV_ITEM_COUNT {
+        Some(Route::new(Section::System, index - DESKTOP_PAGE_COUNT - PAGE_COUNT))
     } else {
         None
     }
@@ -215,6 +231,7 @@ pub enum BetweenControl {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum ToggleId {
+    Autostart,
     AutoCopy,
     ThemeSync,
     ClockShow,
@@ -306,7 +323,7 @@ pub struct Layout {
     pub caption_buttons: [RECT; 3],
     pub nav: [RECT; NAV_ITEM_COUNT],
     pub nav_sections: [RECT; SECTION_COUNT],
-    pub nav_seps: [i32; 1],
+    pub nav_seps: [i32; SECTION_COUNT - 1],
     pub version: RECT,
     pub content: RECT,
     pub breadcrumb: RECT,
@@ -358,7 +375,7 @@ pub fn compute(client_w: i32, client_h: i32, scale: f32) -> Layout {
         bottom: caption_h,
     });
 
-    // Sidebar navigation: two top-level sections, each with nested pages.
+    // Sidebar navigation: each section has its own nested pages.
     let nav_left = p(14);
     let nav_right = sidebar_w - p(14);
     let section_h = p(24);
@@ -366,7 +383,7 @@ pub fn compute(client_w: i32, client_h: i32, scale: f32) -> Layout {
     let item_gap = p(3);
     let mut nav_sections = [zero_rect(); SECTION_COUNT];
     let mut nav = [zero_rect(); NAV_ITEM_COUNT];
-    let mut nav_seps = [0i32; 1];
+    let mut nav_seps = [0i32; SECTION_COUNT - 1];
     let mut y = p(18);
     for (section_index, section) in Section::ALL.iter().enumerate() {
         nav_sections[section_index] =
@@ -383,8 +400,8 @@ pub fn compute(client_w: i32, client_h: i32, scale: f32) -> Layout {
             y += item_h + item_gap;
         }
         y += p(8);
-        if section_index == 0 {
-            nav_seps[0] = y;
+        if section_index + 1 < SECTION_COUNT {
+            nav_seps[section_index] = y;
             y += p(10);
         }
     }
@@ -2156,6 +2173,34 @@ fn build_desktop_data(state: &SettingsState, layout: &Layout) -> PageModel {
     }
 }
 
+fn build_system(state: &SettingsState, layout: &Layout) -> PageModel {
+    let mut b = Builder::new(layout, layout.narrow, state.scroll);
+    let card = b.card_begin(Some(Glyph::Monitor), "启动");
+    b.between_row(
+        "开机自动启动",
+        "登录 Windows 时自动启动 Wind Desktop。",
+        BetweenControl::Toggle {
+            target: Target::Toggle(ToggleId::Autostart),
+            on: state.autostart_enabled,
+        },
+        44,
+        54,
+    );
+    b.note("启动后驻留系统托盘，使用快捷键或托盘图标唤出桌面。");
+    b.card_end(card);
+    let max_scroll = b.max_scroll();
+    PageModel {
+        widgets: b.widgets,
+        hits: b.hits,
+        fields: b.fields,
+        max_scroll,
+        scroll_start: 0,
+        scroll_clip: None,
+        clip: layout.narrow,
+        scroll_rect: page_scroll_rect(layout, layout.narrow),
+    }
+}
+
 pub fn build_page(state: &SettingsState, layout: &Layout) -> PageModel {
     match (state.section, state.page) {
         (Section::Desktop, 0) => build_desktop_appearance(state, layout),
@@ -2168,6 +2213,7 @@ pub fn build_page(state: &SettingsState, layout: &Layout) -> PageModel {
         (Section::Search, 2) => build_icons(state, layout),
         (Section::Search, 3) => build_keys(state, layout),
         (Section::Search, _) => build_data(state, layout),
+        (Section::System, _) => build_system(state, layout),
     }
 }
 
@@ -2558,11 +2604,35 @@ mod tests {
         assert_eq!(Route::new(Section::Desktop, 0).nav_index(), 0);
         assert_eq!(Route::new(Section::Search, 0).nav_index(), DESKTOP_PAGE_COUNT);
         assert_eq!(nav_route(DESKTOP_PAGE_COUNT), Some(Route::new(Section::Search, 0)));
+        assert_eq!(nav_route(DESKTOP_PAGE_COUNT + PAGE_COUNT), Some(Route::new(Section::System, 0)));
+        assert_eq!(Route::new(Section::System, 0).title(), "启动设置");
+        assert_eq!(Section::System.label(), "系统");
+        assert!(!Route::new(Section::System, 0).is_data());
+        assert!(!Route::new(Section::System, 0).can_reset());
         assert_eq!(nav_route(NAV_ITEM_COUNT), None);
         assert!(Route::new(Section::Desktop, 4).is_data());
         assert!(!Route::new(Section::Desktop, 3).is_data());
         assert!(Route::new(Section::Search, 4).is_data());
         assert!(!Route::new(Section::Desktop, 0).is_data());
+    }
+
+    #[test]
+    fn system_startup_toggle_fits_and_tracks_the_windows_registration_state() {
+        for scale in [1.0f32, 1.25, 1.5, 2.0] {
+            let (mut state, layout) = state_route(Section::System, 0, scale,
+                px(scale, WINDOW_LOGICAL_W), px(scale, WINDOW_LOGICAL_H));
+            for enabled in [false, true] {
+                state.autostart_enabled = enabled;
+                let page = build_page(&state, &layout);
+                let target = Target::Toggle(ToggleId::Autostart);
+                let (_, rect) = page.hits.iter().find(|(hit, _)| *hit == target).unwrap();
+                assert!(rect.left >= layout.body.left && rect.right <= layout.body.right);
+                assert!(rect.top >= layout.body.top && rect.bottom <= layout.body.bottom);
+                assert!(page.widgets.iter().any(|widget| matches!(&widget.kind,
+                    WidgetKind::Between { control: BetweenControl::Toggle { target: hit, on }, .. }
+                        if *hit == target && *on == enabled)));
+            }
+        }
     }
 
     #[test]
