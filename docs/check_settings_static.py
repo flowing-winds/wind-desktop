@@ -72,7 +72,9 @@ assert 'paint_buffer_region(state, &buffer, caption_only, rect)' in module
 assert 'state.page_cache = Some(page);' in paint
 assert 'PageDotsPreview' in paint and 'PageDotsPreview' in layout
 
-for field in ['hover_rect', 'pressed', 'pressed_rect', 'keyboard_focus', 'page_cache']:
+for field in ['hover_rect', 'pressed', 'pressed_rect', 'keyboard_focus', 'page_cache',
+              'wheel_remainder', 'appearance_cache', 'wallpaper_previews',
+              'appearance_cache_builds', 'wallpaper_preview_builds']:
     assert re.search(rf'pub {field}:', model)
     assert re.search(rf'(?m)^            {field}:', model)
 
@@ -86,6 +88,26 @@ assert 'SendMessageW(owner as HWND, WM_KEYDOWN, VK_TAB as usize, lparam)' in mod
 assert 'refresh_slider_widget(page, id, current)' in actions
 assert 'state.desktop.theme.page_dot_color' in paint
 
+wheel = actions.split('pub fn on_wheel(', 1)[1].split('pub fn on_key(', 1)[0]
+assert 'InvalidateRect(hwnd, &viewport, 0)' in wheel
+assert 'invalidate(app)' not in wheel
+assert 'if has_fields { sync_edits(app); }' in wheel
+assert 'wheel_distance(state, delta, step)' in wheel
+assert 'delta / 120' not in wheel
+assert 'state.wheel_remainder = (units % 120) as i32' in actions
+assert 'if scroll_redraw {' in actions and 'scroll_redraw = true' in actions
+assert 'copy_appearance_cache(graphics, state, dirty)' in paint
+assert 'prepare_appearance_cache(state, &layout)' in paint
+assert 'cache.bitmap.hdc, rect.left, rect.top + state.scroll - cache.scroll_start' in paint
+assert 'MAX_APPEARANCE_CACHE_BYTES: usize = 32 * 1024 * 1024' in paint
+assert 'MAX_WALLPAPER_PREVIEW_PIXELS: usize = 4 * 1024 * 1024' in paint
+assert 'InterpolationModeNearestNeighbor' in paint
+assert 'appearance_scroll_cache_matches_reference_and_keeps_feedback_live' in module
+assert 'appearance_cache_rebuilds_for_visual_changes_and_bounds_portrait_memory' in module
+assert 'measure_settings_appearance_scroll' in module
+assert 'measure_settings_appearance_scroll' in (root / '.github' / 'workflows' / 'windows-build.yml').read_text(encoding='utf-8')
+
 print(f'UTF-8 and delimiter checks passed for {len(sources)} Rust settings files.')
 print('Page model fields, cache paths, keyboard forwarding and release targets passed static checks.')
+print('Appearance scroll viewport, bounded native bitmap cache and performance test wiring passed static checks.')
 print('Compilation, Windows API binding checks and runtime regressions remain for Windows Actions.')

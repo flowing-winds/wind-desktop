@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::ptr::null_mut;
 use std::sync::{Arc, Mutex};
 
-use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::GdiPlus::{GdipDisposeImage, GpImage};
 
 use crate::models::Settings;
@@ -82,6 +82,21 @@ pub struct Thumb {
     pub height: i32,
 }
 
+pub struct WallpaperPreview {
+    pub reference: String,
+    pub image: Thumb,
+}
+
+/// A bounded strip of static desktop appearance content. Controls are drawn
+/// separately so mouse and keyboard feedback never enters the reusable pixels.
+pub struct AppearanceCache {
+    pub key: String,
+    pub scroll_start: i32,
+    pub viewport: RECT,
+    pub band_height: i32,
+    pub bitmap: crate::ui::bitmap::Bitmap,
+}
+
 impl Thumb {
     pub fn new(image: *mut GpImage, width: i32, height: i32) -> Self {
         Self { image, width, height }
@@ -133,6 +148,7 @@ pub struct SettingsState {
     pub section: Section,
     pub page: usize,
     pub scroll: i32,
+    pub wheel_remainder: i32,
     pub hover: Option<Target>,
     /// Client-space bounds of the current hover target for local invalidation.
     pub hover_rect: Option<windows_sys::Win32::Foundation::RECT>,
@@ -143,6 +159,12 @@ pub struct SettingsState {
     pub keyboard_focus: bool,
     /// Reused geometry and widget values. Setting changes and resize clear it.
     pub page_cache: Option<crate::settings::layout::PageModel>,
+    pub appearance_cache: Option<AppearanceCache>,
+    pub wallpaper_previews: Vec<WallpaperPreview>,
+    #[cfg(test)]
+    pub appearance_cache_builds: usize,
+    #[cfg(test)]
+    pub wallpaper_preview_builds: usize,
     /// Active slider drag: target plus the track rectangle in client coordinates.
     pub drag: Option<(Target, windows_sys::Win32::Foundation::RECT)>,
     pub selected_engine: Option<usize>,
@@ -216,6 +238,7 @@ impl SettingsState {
             section: route.section,
             page: route.page,
             scroll: 0,
+            wheel_remainder: 0,
             hover: None,
             hover_rect: None,
             pressed: None,
@@ -223,6 +246,12 @@ impl SettingsState {
             focus: None,
             keyboard_focus: false,
             page_cache: None,
+            appearance_cache: None,
+            wallpaper_previews: Vec::new(),
+            #[cfg(test)]
+            appearance_cache_builds: 0,
+            #[cfg(test)]
+            wallpaper_preview_builds: 0,
             drag: None,
             selected_engine,
             capturing: None,

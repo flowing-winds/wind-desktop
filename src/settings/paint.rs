@@ -3,11 +3,13 @@ use std::ptr::{null, null_mut};
 
 use chrono::Local;
 use windows_sys::Win32::Foundation::RECT;
+use windows_sys::Win32::Graphics::Gdi::{BitBlt, GdiFlush, SRCCOPY};
 use windows_sys::Win32::Graphics::GdiPlus::{
-    CombineModeIntersect, GdipCreateBitmapFromFile, GdipCreateBitmapFromScan0, GdipDeleteGraphics,
+    CombineModeIntersect, GdipCreateBitmapFromFile, GdipCreateBitmapFromScan0, GdipCreateFromHDC, GdipDeleteGraphics,
     GdipDeletePath, GdipDisposeImage, GdipDrawImageRectI, GdipDrawImageRectRectI,
-    GdipGetImageGraphicsContext, GdipGetImageHeight, GdipGetImageWidth, GdipRestoreGraphics,
-    GdipSaveGraphics, GdipSetClipPath, GdipSetClipRectI, GdipSetSmoothingMode,
+    GdipGetImageGraphicsContext, GdipGetImageHeight, GdipGetImageWidth, GdipGetInterpolationMode, GdipRestoreGraphics,
+    GdipSaveGraphics, GdipSetClipPath, GdipSetClipRectI, GdipSetSmoothingMode, GdipSetTextRenderingHint,
+    GdipGraphicsClear, GdipSetInterpolationMode, InterpolationModeNearestNeighbor, TextRenderingHintClearTypeGridFit,
     GpBitmap, GpGraphics, GpImage, RectF, SmoothingModeNone,
     LinearGradientModeForwardDiagonal,
     StringAlignmentCenter, StringAlignmentFar, StringAlignmentNear,
@@ -20,10 +22,12 @@ use crate::settings::layout::{
     self, BetweenControl, ButtonId, ButtonStyle, Glyph, Layout, PillTone, Section, Target, Widget,
     WidgetKind, DESKTOP_NAV_LABELS, NAV_LABELS, SYSTEM_NAV_LABELS,
 };
-use crate::settings::model::{PreviewCache, SettingsState, Thumb};
+use crate::settings::model::{AppearanceCache, PreviewCache, SettingsState, Thumb, WallpaperPreview};
 use crate::ui;
 
 const PIXEL_FORMAT_PARGB: i32 = 0x000E_200B;
+const MAX_APPEARANCE_CACHE_BYTES: usize = 32 * 1024 * 1024;
+const MAX_WALLPAPER_PREVIEW_PIXELS: usize = 4 * 1024 * 1024;
 
 struct SettingsPalette {
     paper: u32,
@@ -1668,6 +1672,7 @@ fn paint_widget(
     mono: &[u16],
     layout: &Layout,
     widget: &Widget,
+    cache_images: bool,
 ) {
     let scale = layout.scale;
     let rect = widget.rect;
@@ -1729,14 +1734,14 @@ fn paint_widget(
         }
         WidgetKind::BackgroundPreview { reference } => {
             paint_background_preview(
-                graphics, state, palette, face, scale, rect, reference.as_deref(),
+                graphics, state, palette, face, scale, rect, reference.as_deref(), cache_images,
             );
         }
         WidgetKind::ClockPreview => {
             paint_clock_preview(graphics, state, palette, face, mono, scale, rect);
         }
         WidgetKind::ThemeCard { index, selected, reference } => {
-            paint_theme_card(graphics, state, palette, face, layout, rect, *index, *selected, reference.as_deref());
+            paint_theme_card(graphics, state, palette, face, layout, rect, *index, *selected, reference.as_deref(), cache_images);
         }
         WidgetKind::ColorButton { target, value } => {
             let hovered = hover == Some(*target);
@@ -1841,6 +1846,7 @@ fn paint_theme_card(
     index: usize,
     selected: bool,
     reference: Option<&str>,
+    cache_images: bool,
 ) {
     let scale = layout.scale;
     let target = Target::Segment(layout::SegmentId::ThemeMode, index);
@@ -1872,7 +1878,7 @@ fn paint_theme_card(
         }
     }
     ui::fill_gradient(graphics, preview, 0xFF8D_B8E0, 0xFFDE_BADA, LinearGradientModeForwardDiagonal);
-    paint_wallpaper_image(graphics, state, preview, reference, false);
+    paint_wallpaper_image(graphics, state, preview, reference, false, cache_images);
     if index == 1 {
         ui::fill_rect(graphics, preview.left, preview.top, preview.right, preview.bottom, 0x4800_0000);
     }
@@ -1915,12 +1921,58 @@ fn paint_theme_card(
     }
 }
 
+fn scaled_wallpaper(state: &mut SettingsState, reference: &str, width: i32, height: i32) -> Option<*mut GpImage> {
+    if width <= 0 || height <= 0 { return None; }
+    if let Some(preview) = state.wallpaper_previews.iter().find(|preview| {
+        preview.reference == reference && preview.image.width == width && preview.image.height == height
+    }) {
+        return Some(preview.image.image());
+    }
+    let pixels = (width as usize).checked_mul(height as usize)?;
+    if pixels == 0 || pixels > MAX_WALLPAPER_PREVIEW_PIXELS { return None; }
+    let thumb = state.thumbs.get(reference)?;
+    let mut bitmap: *mut GpBitmap = null_mut();
+    if unsafe { GdipCreateBitmapFromScan0(width, height, 0, PIXEL_FORMAT_PARGB, null(), &mut bitmap) } != 0
+        || bitmap.is_null()
+    {
+        return None;
+    }
+    let image = Thumb::new(bitmap as *mut GpImage, width, height);
+    let mut surface: *mut GpGraphics = null_mut();
+    if unsafe { GdipGetImageGraphicsContext(image.image(), &mut surface) } != 0 || surface.is_null() {
+        return None;
+    }
+    render::set_quality(surface);
+    let status = unsafe {
+        GdipGraphicsClear(surface, 0);
+        let result = GdipDrawImageRectRectI(surface, thumb.image(), 0, 0, width, height,
+            0, 0, thumb.width, thumb.height, 2, null(), 0, null_mut());
+        GdipDeleteGraphics(surface);
+        result
+    };
+    if status != 0 { return None; }
+    let mut used: usize = state.wallpaper_previews.iter()
+        .map(|preview| preview.image.width as usize * preview.image.height as usize).sum();
+    while !state.wallpaper_previews.is_empty()
+        && (used + pixels > MAX_WALLPAPER_PREVIEW_PIXELS || state.wallpaper_previews.len() >= 4)
+    {
+        let old = state.wallpaper_previews.remove(0);
+        used -= old.image.width as usize * old.image.height as usize;
+    }
+    let pointer = image.image();
+    state.wallpaper_previews.push(WallpaperPreview { reference: reference.to_string(), image });
+    #[cfg(test)]
+    { state.wallpaper_preview_builds += 1; }
+    Some(pointer)
+}
+
 fn paint_wallpaper_image(
     graphics: *mut GpGraphics,
     state: &mut SettingsState,
     rect: RECT,
     reference: Option<&str>,
     contain: bool,
+    cache_images: bool,
 ) -> bool {
     let Some(reference) = reference else { return false; };
     ensure_thumb(state, reference);
@@ -1932,11 +1984,26 @@ fn paint_wallpaper_image(
     let factor = if contain { factor_w.min(factor_h) } else { factor_w.max(factor_h) };
     let draw_w = (thumb.width as f32 * factor).round().max(1.0) as i32;
     let draw_h = (thumb.height as f32 * factor).round().max(1.0) as i32;
+    let source = (thumb.image(), thumb.width, thumb.height);
+    if let Some(image) = cache_images.then(|| scaled_wallpaper(state, reference, draw_w, draw_h)).flatten() {
+        // The cached bitmap is already high-quality resampled to this size.
+        // Copy its pixels at 1:1 without applying another bicubic filter.
+        let mut interpolation = 0;
+        return unsafe {
+            GdipGetInterpolationMode(graphics, &mut interpolation);
+            GdipSetInterpolationMode(graphics, InterpolationModeNearestNeighbor);
+            let status = GdipDrawImageRectRectI(graphics, image, rect.left + (target_w - draw_w) / 2,
+                rect.top + (target_h - draw_h) / 2, draw_w, draw_h,
+                0, 0, draw_w, draw_h, 2, null(), 0, null_mut());
+            GdipSetInterpolationMode(graphics, interpolation);
+            status
+        } == 0;
+    }
     let status = unsafe {
         GdipDrawImageRectRectI(
-            graphics, thumb.image(), rect.left + (target_w - draw_w) / 2,
+            graphics, source.0, rect.left + (target_w - draw_w) / 2,
             rect.top + (target_h - draw_h) / 2, draw_w, draw_h,
-            0, 0, thumb.width, thumb.height, 2, null(), 0, null_mut(),
+            0, 0, source.1, source.2, 2, null(), 0, null_mut(),
         )
     };
     status == 0
@@ -1950,6 +2017,7 @@ fn paint_background_preview(
     scale: f32,
     rect: RECT,
     reference: Option<&str>,
+    cache_images: bool,
 ) {
     let radius = px(scale, 8);
     ui::fill_round_rect(graphics, rect.left, rect.top, rect.right, rect.bottom, radius, palette.stage);
@@ -1962,7 +2030,7 @@ fn paint_background_preview(
             GdipDeletePath(path);
         }
     }
-    let drawn = paint_wallpaper_image(graphics, state, rect, reference, true);
+    let drawn = paint_wallpaper_image(graphics, state, rect, reference, true, cache_images);
     unsafe { GdipRestoreGraphics(graphics, saved); }
     if !drawn {
         let size = px(scale, 24);
@@ -2427,16 +2495,112 @@ fn should_paint_rect(rect: RECT, dirty: Option<RECT>, margin: i32) -> bool {
     layout::intersect(expanded, dirty).is_some()
 }
 
+fn static_appearance_widget(widget: &Widget) -> bool {
+    matches!(widget.kind, WidgetKind::Card { .. } | WidgetKind::CardHeader { .. }
+        | WidgetKind::Divider | WidgetKind::BackgroundPreview { .. } | WidgetKind::PageDotsPreview)
+}
+
+fn appearance_key(state: &SettingsState) -> String {
+    let theme = &state.desktop.theme;
+    format!("{:?}", (state.client_w, state.client_h, state.scale.to_bits(), state.dark,
+        theme.mode.as_str(), theme.sync_settings_theme, theme.background_image.as_deref(),
+        theme.page_dot_color.as_str(), state.desktop_wallpaper_dims))
+}
+
+fn prepare_appearance_cache(state: &mut SettingsState, layout: &Layout) -> bool {
+    let key = appearance_key(state);
+    let viewport = layout.body;
+    let view_height = viewport.bottom - viewport.top;
+    if view_height <= 0 || layout.client_w <= 0 { return false; }
+    if let Some(cache) = state.appearance_cache.as_ref() {
+        let offset = state.scroll - cache.scroll_start;
+        if cache.key == key && offset >= 0 && offset + view_height <= cache.band_height {
+            return true;
+        }
+    }
+    state.appearance_cache = None;
+    let height_budget = (MAX_APPEARANCE_CACHE_BYTES / 4 / layout.client_w as usize) as i32;
+    let band_height = (view_height * 2).min(height_budget - viewport.top);
+    if band_height < view_height { return false; }
+    let scroll_start = (state.scroll - (band_height - view_height) / 2).max(0);
+    let cache_rect = RECT { bottom: viewport.top + band_height, ..viewport };
+    let Some(bitmap) = ui::bitmap::Bitmap::new(layout.client_w, cache_rect.bottom) else { return false };
+    let mut graphics: *mut GpGraphics = null_mut();
+    if unsafe { GdipCreateFromHDC(bitmap.hdc, &mut graphics) } != 0 || graphics.is_null() {
+        return false;
+    }
+    render::set_quality(graphics);
+    unsafe {
+        GdipSetTextRenderingHint(graphics, TextRenderingHintClearTypeGridFit);
+        GdipSetClipRectI(graphics, cache_rect.left, cache_rect.top,
+            cache_rect.right - cache_rect.left, band_height, CombineModeIntersect);
+    }
+    let actual_scroll = state.scroll;
+    state.scroll = scroll_start;
+    let cache_page = layout::build_page(state, layout);
+    state.scroll = actual_scroll;
+    let palette = SettingsPalette::new(state.dark);
+    let face = face_ui();
+    let mono = face_mono();
+    let saved_text = ui::push_text_clip(cache_rect);
+    ui::fill_rect(graphics, cache_rect.left, cache_rect.top, cache_rect.right, cache_rect.bottom, palette.paper);
+    for widget in &cache_page.widgets {
+        if static_appearance_widget(widget) && should_paint_rect(widget.rect, Some(cache_rect), px(state.scale, 3)) {
+            paint_widget(graphics, state, &palette, &face, &mono, layout, widget, true);
+        }
+    }
+    ui::pop_text_clip(saved_text);
+    unsafe { GdipDeleteGraphics(graphics); GdiFlush(); }
+    state.appearance_cache = Some(AppearanceCache { key, scroll_start, viewport, band_height, bitmap });
+    #[cfg(test)]
+    { state.appearance_cache_builds += 1; }
+    true
+}
+
+fn copy_appearance_cache(graphics: *mut GpGraphics, state: &SettingsState, dirty: Option<RECT>) -> bool {
+    let Some(cache) = state.appearance_cache.as_ref() else { return false };
+    let rect = match dirty {
+        Some(dirty) => match layout::intersect(cache.viewport, dirty) {
+            Some(rect) => rect,
+            None => return true,
+        },
+        None => cache.viewport,
+    };
+    let Some(dc) = ui::bitmap::GraphicsDc::new(graphics) else { return false };
+    unsafe {
+        BitBlt(dc.hdc, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
+            cache.bitmap.hdc, rect.left, rect.top + state.scroll - cache.scroll_start, SRCCOPY) != 0
+    }
+}
+
 /// Paints the whole settings window into `graphics` (a GDI+ context on the
 /// double-buffer memory DC). `dirty` limits both raster work and widget traversal
 /// when the update only affects a hover, press, or slider row.
 pub fn paint_settings(graphics: *mut GpGraphics, state: &mut SettingsState, dirty: Option<RECT>) {
+    paint_settings_impl(graphics, state, dirty, true, true);
+}
+
+#[cfg(test)]
+pub(super) fn paint_settings_uncached(graphics: *mut GpGraphics, state: &mut SettingsState, dirty: Option<RECT>) {
+    paint_settings_impl(graphics, state, dirty, false, false);
+}
+
+#[cfg(test)]
+pub(super) fn paint_settings_without_appearance_cache(graphics: *mut GpGraphics, state: &mut SettingsState, dirty: Option<RECT>) {
+    paint_settings_impl(graphics, state, dirty, false, true);
+}
+
+fn paint_settings_impl(graphics: *mut GpGraphics, state: &mut SettingsState, dirty: Option<RECT>, use_cache: bool, cache_images: bool) {
     let scale = state.scale;
     let layout = layout::compute(state.client_w, state.client_h, scale);
     let page = state.page_cache.take().unwrap_or_else(|| layout::build_page(state, &layout));
     let palette = SettingsPalette::new(state.dark);
     let face = face_ui();
     let mono = face_mono();
+    // Build the strip before applying this frame's dirty text clip, including
+    // when the first cached frame is triggered by a small hover update.
+    let appearance_ready = use_cache && state.section == Section::Desktop && state.page == 0
+        && should_paint_rect(page.clip, dirty, 0) && prepare_appearance_cache(state, &layout);
 
     let mut saved_dirty: u32 = 0;
     if let Some(dirty) = dirty {
@@ -2480,6 +2644,8 @@ pub fn paint_settings(graphics: *mut GpGraphics, state: &mut SettingsState, dirt
         paint_preview_card(graphics, state, &palette, &face, &layout);
     }
 
+    let appearance_copied = appearance_ready && copy_appearance_cache(graphics, state, dirty);
+
     // Widgets, clipped to the page viewport; the engine list is additionally
     // clipped to its own scrolling viewport.
     let mut saved: u32 = 0;
@@ -2497,7 +2663,7 @@ pub fn paint_settings(graphics: *mut GpGraphics, state: &mut SettingsState, dirt
     if let Some(scroll_clip) = page.scroll_clip {
         for widget in &page.widgets[..split] {
             if should_paint_rect(widget.rect, dirty, px(scale, 3)) {
-                paint_widget(graphics, state, &palette, &face, &mono, &layout, widget);
+                paint_widget(graphics, state, &palette, &face, &mono, &layout, widget, cache_images);
             }
         }
         let mut saved_scroll: u32 = 0;
@@ -2513,15 +2679,17 @@ pub fn paint_settings(graphics: *mut GpGraphics, state: &mut SettingsState, dirt
         let saved_scroll_clip = ui::push_text_clip(scroll_clip);
         for widget in &page.widgets[split..] {
             if should_paint_rect(widget.rect, dirty, px(scale, 3)) {
-                paint_widget(graphics, state, &palette, &face, &mono, &layout, widget);
+                paint_widget(graphics, state, &palette, &face, &mono, &layout, widget, cache_images);
             }
         }
         ui::pop_text_clip(saved_scroll_clip);
         unsafe { GdipRestoreGraphics(graphics, saved_scroll); }
     } else {
         for widget in &page.widgets {
-            if should_paint_rect(widget.rect, dirty, px(scale, 3)) {
-                paint_widget(graphics, state, &palette, &face, &mono, &layout, widget);
+            if (!appearance_copied || !static_appearance_widget(widget))
+                && should_paint_rect(widget.rect, dirty, px(scale, 3))
+            {
+                paint_widget(graphics, state, &palette, &face, &mono, &layout, widget, cache_images);
             }
         }
     }

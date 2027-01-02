@@ -327,6 +327,7 @@ pub fn navigate(app: *mut AppState, route: Route) {
             state.section = route.section;
             state.page = route.page;
             state.scroll = 0;
+            state.wheel_remainder = 0;
             state.hover = None;
             state.hover_rect = None;
             state.pressed = None;
@@ -334,6 +335,8 @@ pub fn navigate(app: *mut AppState, route: Route) {
             state.focus = None;
             state.keyboard_focus = false;
             state.page_cache = None;
+            state.appearance_cache = None;
+            state.wallpaper_previews.clear();
             state.drag = None;
             state.capturing = None;
             state.engine_drag = None;
@@ -561,6 +564,9 @@ unsafe extern "system" fn settings_proc(
                     state.pressed = None;
                     state.pressed_rect = None;
                     state.page_cache = None;
+                    state.appearance_cache = None;
+                    state.wallpaper_previews.clear();
+                    state.wheel_remainder = 0;
                     state.drag = None;
                     state.engine_drag = None;
                 }
@@ -578,6 +584,9 @@ unsafe extern "system" fn settings_proc(
                 if let Some(state) = (*app).settings_state.as_mut() {
                     state.scale = ((wparam & 0xFFFF) as f32 / 96.0).clamp(0.5, 3.0);
                     state.page_cache = None;
+                    state.appearance_cache = None;
+                    state.wallpaper_previews.clear();
+                    state.wheel_remainder = 0;
                     state.hover_rect = None;
                 }
                 let rect = &*(lparam as *const RECT);
@@ -845,6 +854,267 @@ mod tests {
     use windows_sys::Win32::Graphics::GdiPlus::{
         GdipCreateBitmapFromScan0, GdipGetImageGraphicsContext, GdipGraphicsClear, GpImage,
     };
+
+    fn appearance_data() -> AppData {
+        AppData {
+            settings: Settings::default(), library: Library::default(),
+            paths: StoragePaths::discover().expect("storage locations"),
+        }
+    }
+
+    fn sample_wallpaper(state: &mut SettingsState, reference: &str, width: i32, height: i32) {
+        let mut bitmap = null_mut();
+        let mut graphics = null_mut();
+        unsafe {
+            assert_eq!(GdipCreateBitmapFromScan0(width, height, 0, 0x000E_200B, null_mut(), &mut bitmap), 0);
+            assert_eq!(GdipGetImageGraphicsContext(bitmap as *mut GpImage, &mut graphics), 0);
+            assert_eq!(GdipGraphicsClear(graphics, 0xFF40_7090), 0);
+            ui::fill_rect(graphics, width / 4, height / 4, width * 3 / 4, height * 3 / 4, 0xFFB0_8040);
+            GdipDeleteGraphics(graphics);
+        }
+        state.thumbs.insert(reference.into(), Thumb::new(bitmap as *mut GpImage, width, height));
+        state.desktop.theme.background_image = Some(reference.into());
+        state.desktop_wallpaper_dims = Some((width as u32, height as u32));
+        state.page_cache = None;
+    }
+
+    fn appearance_state(data: &AppData, scale: f32, dark: bool) -> SettingsState {
+        let mut state = SettingsState::new(null_mut(), data.settings.clone(), SearchSettings::default(),
+            dark, scale, panel::px(scale, WINDOW_LOGICAL_W), panel::px(scale, WINDOW_LOGICAL_H - 160),
+            &data.paths, Route::new(layout::Section::Desktop, 0));
+        state.desktop.theme.mode = if dark { "dark" } else { "light" }.into();
+        sample_wallpaper(&mut state, "backgrounds/scroll-regression.png", 64, 36);
+        state
+    }
+
+    fn bitmap_snapshot(buffer: &ui::bitmap::Bitmap) -> Vec<u8> {
+        unsafe { std::slice::from_raw_parts(buffer.bits,
+            buffer.width as usize * buffer.height as usize * 4).to_vec() }
+    }
+
+    fn paint_reference_buffer(state: &mut SettingsState, buffer: &ui::bitmap::Bitmap, cache_images: bool) {
+        state.page_cache = None;
+        let mut graphics = null_mut();
+        unsafe {
+            assert_eq!(GdipCreateFromHDC(buffer.hdc, &mut graphics), 0);
+            render::set_quality(graphics);
+            GdipSetTextRenderingHint(graphics, TextRenderingHintClearTypeGridFit);
+            if cache_images {
+                paint::paint_settings_without_appearance_cache(graphics, state, None);
+            } else {
+                paint::paint_settings_uncached(graphics, state, None);
+            }
+            GdipDeleteGraphics(graphics);
+            GdiFlush();
+        }
+    }
+
+    fn assert_rgb_equal(actual: &ui::bitmap::Bitmap, expected: &ui::bitmap::Bitmap, rect: RECT, label: &str) {
+        assert_eq!((actual.width, actual.height), (expected.width, expected.height));
+        for y in rect.top.max(0)..rect.bottom.min(actual.height) {
+            for x in rect.left.max(0)..rect.right.min(actual.width) {
+                let offset = (y as usize * actual.width as usize + x as usize) * 4;
+                let actual = unsafe { *actual.bits.add(offset).cast::<u32>() } & 0x00FF_FFFF;
+                let expected = unsafe { *expected.bits.add(offset).cast::<u32>() } & 0x00FF_FFFF;
+                assert_eq!(actual, expected, "{label} at {x},{y}");
+            }
+        }
+    }
+
+    fn assert_outside_unchanged(before: &[u8], buffer: &ui::bitmap::Bitmap, dirty: RECT) {
+        let after = unsafe { std::slice::from_raw_parts(buffer.bits, before.len()) };
+        let stride = buffer.width as usize * 4;
+        for y in 0..buffer.height {
+            let start = y as usize * stride;
+            if y < dirty.top || y >= dirty.bottom {
+                assert_eq!(&after[start..start + stride], &before[start..start + stride],
+                    "scroll preserves every byte above and below the viewport");
+            } else {
+                let left = start + dirty.left.clamp(0, buffer.width) as usize * 4;
+                let right = start + dirty.right.clamp(0, buffer.width) as usize * 4;
+                assert_eq!(&after[start..left], &before[start..left], "scroll preserves navigation pixels");
+                assert_eq!(&after[right..start + stride], &before[right..start + stride]);
+            }
+        }
+    }
+
+    #[test]
+    fn appearance_scroll_cache_matches_reference_and_keeps_feedback_live() {
+        let data = appearance_data();
+        let _launcher = ui::LauncherUi::new(&data, 96);
+        for scale in [0.75f32, 1.0, 1.25, 1.5, 2.0] {
+            for dark in [false, true] {
+                let mut state = appearance_state(&data, scale, dark);
+                let layout = layout::compute(state.client_w, state.client_h, scale);
+                let buffer = ui::bitmap::Bitmap::new(state.client_w, state.client_h).expect("settings buffer");
+                let expected = ui::bitmap::Bitmap::new(state.client_w, state.client_h).expect("reference buffer");
+                assert!(unsafe { paint_buffer(&mut state, &buffer, false) });
+                assert_eq!(state.appearance_cache_builds, 1);
+                let image_builds = state.wallpaper_preview_builds;
+                assert!(image_builds > 0, "wallpaper scaling is cached");
+                let max_scroll = layout::build_page(&state, &layout).max_scroll;
+                for scroll in [0, 1, panel::px(scale, 12), panel::px(scale, 48), panel::px(scale, 96), max_scroll, 0] {
+                    state.scroll = scroll.min(max_scroll);
+                    state.page_cache = None;
+                    let cache = state.appearance_cache.as_ref().expect("appearance cache");
+                    let offset = state.scroll - cache.scroll_start;
+                    let covered = offset >= 0 && offset + layout.body.bottom - layout.body.top <= cache.band_height;
+                    let builds = state.appearance_cache_builds;
+                    let before = bitmap_snapshot(&buffer);
+                    assert!(unsafe { paint_buffer_region(&mut state, &buffer, false, layout.body) });
+                    assert_eq!(state.appearance_cache_builds, builds + usize::from(!covered),
+                        "covered scrolling reuses the same native bitmap");
+                    assert_eq!(state.wallpaper_preview_builds, image_builds, "scroll never rescales the wallpaper");
+                    assert_outside_unchanged(&before, &buffer, layout.body);
+                    paint_reference_buffer(&mut state, &expected, true);
+                    assert_rgb_equal(&buffer, &expected, layout.body,
+                        &format!("scroll {scroll}, scale {scale}, dark {dark}"));
+                }
+
+                state.scroll = panel::px(scale, 48).min(max_scroll);
+                state.page_cache = None;
+                assert!(unsafe { paint_buffer_region(&mut state, &buffer, false, layout.body) });
+                let index = if dark { 0 } else { 1 };
+                let target = layout::Target::Segment(layout::SegmentId::ThemeMode, index);
+                let page = layout::build_page(&state, &layout);
+                let rect = page.focus_targets.iter().find(|(hit, _)| *hit == target).expect("theme control").1;
+                let margin = panel::px(scale, 12);
+                let dirty = RECT { left: rect.left - margin, top: rect.top - margin,
+                    right: rect.right + margin, bottom: rect.bottom + margin };
+                let baseline = bitmap_snapshot(&buffer);
+                // The first cache build may be caused by a small pointer update.
+                // Its static text must still cover the entire reusable strip.
+                state.appearance_cache = None;
+                let builds = state.appearance_cache_builds;
+                for (hover, pressed, keyboard) in [(true, false, false), (true, true, false),
+                    (false, false, true), (false, false, false)]
+                {
+                    state.hover = hover.then_some(target);
+                    state.pressed = pressed.then_some(target);
+                    state.focus = keyboard.then_some(target);
+                    state.keyboard_focus = keyboard;
+                    let before = bitmap_snapshot(&buffer);
+                    assert!(unsafe { paint_buffer_region(&mut state, &buffer, false, dirty) });
+                    assert_outside_unchanged(&before, &buffer, dirty);
+                    assert_eq!(state.appearance_cache_builds, builds + 1, "feedback remains outside static cache pixels");
+                    paint_reference_buffer(&mut state, &expected, true);
+                    assert_rgb_equal(&buffer, &expected, layout.body,
+                        &format!("feedback {hover}/{pressed}/{keyboard}, scale {scale}, dark {dark}"));
+                    if hover || pressed || keyboard { assert_ne!(bitmap_snapshot(&buffer), baseline); }
+                }
+                state.scroll = panel::px(scale, 96).min(max_scroll);
+                state.page_cache = None;
+                assert!(unsafe { paint_buffer_region(&mut state, &buffer, false, layout.body) });
+                paint_reference_buffer(&mut state, &expected, true);
+                assert_rgb_equal(&buffer, &expected, layout.body, "cache built during hover contains complete static text");
+            }
+        }
+    }
+
+    #[test]
+    fn appearance_cache_rebuilds_for_visual_changes_and_bounds_portrait_memory() {
+        let data = appearance_data();
+        let _launcher = ui::LauncherUi::new(&data, 96);
+        let mut state = appearance_state(&data, 1.0, false);
+        let buffer = ui::bitmap::Bitmap::new(state.client_w, state.client_h).expect("settings buffer");
+        assert!(unsafe { paint_buffer(&mut state, &buffer, false) });
+        for change in 0..9 {
+            match change {
+                0 => state.desktop.theme.page_dot_color = "#e07040".into(),
+                1 => state.dark = true,
+                2 => state.desktop.theme.mode = "dark".into(),
+                3 => state.desktop.theme.sync_settings_theme = !state.desktop.theme.sync_settings_theme,
+                4 => sample_wallpaper(&mut state, "backgrounds/changed.png", 64, 36),
+                5 => state.client_w -= 100,
+                6 => state.client_h -= 60,
+                7 => {
+                    state.scale = 1.5;
+                    state.client_w = panel::px(state.scale, WINDOW_LOGICAL_W);
+                    state.client_h = panel::px(state.scale, WINDOW_LOGICAL_H - 160);
+                }
+                _ => sample_wallpaper(&mut state, "backgrounds/portrait.png", 32, 1024),
+            }
+            let builds = state.appearance_cache_builds;
+            let buffer = ui::bitmap::Bitmap::new(state.client_w, state.client_h).expect("changed buffer");
+            let expected = ui::bitmap::Bitmap::new(state.client_w, state.client_h).expect("reference buffer");
+            assert!(unsafe { paint_buffer(&mut state, &buffer, false) });
+            assert_eq!(state.appearance_cache_builds, builds + 1, "visual change {change} rebuilds the cache");
+            paint_reference_buffer(&mut state, &expected, true);
+            let layout = layout::compute(state.client_w, state.client_h, state.scale);
+            assert_rgb_equal(&buffer, &expected, layout.body, &format!("visual change {change}"));
+            let cache = state.appearance_cache.as_ref().expect("bounded cache");
+            assert!(cache.bitmap.width as usize * cache.bitmap.height as usize * 4 <= 32 * 1024 * 1024);
+            assert!(cache.band_height <= (layout.body.bottom - layout.body.top) * 2);
+            let pixels: usize = state.wallpaper_previews.iter()
+                .map(|preview| preview.image.width as usize * preview.image.height as usize).sum();
+            assert!(pixels <= 4 * 1024 * 1024);
+            assert!(state.wallpaper_previews.len() <= 4);
+        }
+        let layout = layout::compute(state.client_w, state.client_h, state.scale);
+        let page = layout::build_page(&state, &layout);
+        let portrait = page.widgets.iter().find(|widget|
+            matches!(widget.kind, layout::WidgetKind::BackgroundPreview { .. })).expect("portrait preview");
+        assert!(portrait.rect.bottom - portrait.rect.top > (layout.body.bottom - layout.body.top) * 8,
+            "the full portrait keeps its original aspect ratio");
+        let buffer = ui::bitmap::Bitmap::new(state.client_w, state.client_h).expect("portrait buffer");
+        let expected = ui::bitmap::Bitmap::new(state.client_w, state.client_h).expect("reference buffer");
+        assert!(unsafe { paint_buffer(&mut state, &buffer, false) });
+        for scroll in [page.max_scroll / 2, page.max_scroll, 0] {
+            let builds = state.appearance_cache_builds;
+            state.scroll = scroll;
+            state.page_cache = None;
+            let before = bitmap_snapshot(&buffer);
+            assert!(unsafe { paint_buffer_region(&mut state, &buffer, false, layout.body) });
+            assert_eq!(state.appearance_cache_builds, builds + 1, "leaving the cached strip rebuilds it once");
+            assert_outside_unchanged(&before, &buffer, layout.body);
+            paint_reference_buffer(&mut state, &expected, true);
+            assert_rgb_equal(&buffer, &expected, layout.body, "portrait scrolling matches uncached rendering");
+        }
+    }
+
+    #[test]
+    #[ignore = "release rendering measurements run separately on Windows Actions"]
+    fn measure_settings_appearance_scroll() {
+        use std::time::Instant;
+        let data = appearance_data();
+        let _launcher = ui::LauncherUi::new(&data, 96);
+        for scale in [1.0f32, 1.5] {
+            let mut state = appearance_state(&data, scale, false);
+            sample_wallpaper(&mut state, "backgrounds/4k-benchmark.png", 3840, 2160);
+            let layout = layout::compute(state.client_w, state.client_h, scale);
+            let buffer = ui::bitmap::Bitmap::new(state.client_w, state.client_h).expect("measurement buffer");
+            assert!(unsafe { paint_buffer(&mut state, &buffer, false) });
+            let positions = [panel::px(scale, 48), panel::px(scale, 96)];
+            let mut cached = Vec::new();
+            let mut original = Vec::new();
+            for frame in 0..140 {
+                state.scroll = positions[frame % 2];
+                state.page_cache = None;
+                let start = Instant::now();
+                assert!(unsafe { paint_buffer_region(&mut state, &buffer, false, layout.body) });
+                if frame >= 12 { cached.push(start.elapsed().as_secs_f64() * 1000.0); }
+            }
+            assert_eq!(state.appearance_cache_builds, 1, "continuous scrolling reuses the static bitmap");
+            let image_builds = state.wallpaper_preview_builds;
+            for frame in 0..140 {
+                state.scroll = positions[frame % 2];
+                state.page_cache = None;
+                let start = Instant::now();
+                paint_reference_buffer(&mut state, &buffer, false);
+                if frame >= 12 { original.push(start.elapsed().as_secs_f64() * 1000.0); }
+            }
+            assert_eq!(state.wallpaper_preview_builds, image_builds, "the reference path disables all new caches");
+            let mean = |values: &[f64]| values.iter().sum::<f64>() / values.len() as f64;
+            let original_mean = mean(&original);
+            let cached_mean = mean(&cached);
+            cached.sort_by(f64::total_cmp);
+            original.sort_by(f64::total_cmp);
+            let p95 = cached.len() * 95 / 100;
+            println!("::notice title=Settings scroll rendering::DPI {}%, 4K wallpaper, 128 frames. Original full window {:.3} ms average / {:.3} ms p95. Cached viewport {:.3} ms average / {:.3} ms p95. {:.2}x speedup. Static bitmap builds {}.",
+                (scale * 100.0).round() as i32, original_mean, original[p95], cached_mean, cached[p95],
+                original_mean / cached_mean, state.appearance_cache_builds);
+        }
+    }
 
     #[test]
     fn custom_frame_exposes_caption_buttons_dragging_and_resize_edges() {

@@ -680,6 +680,7 @@ fn apply_target(app: *mut AppState, target: Target, click_x: i32, click_y: i32, 
                 state.section = route.section;
                 state.page = route.page;
                 state.scroll = 0;
+                state.wheel_remainder = 0;
                 state.hover = None;
                 state.hover_rect = None;
                 state.edits_dirty = true;
@@ -691,6 +692,7 @@ fn apply_target(app: *mut AppState, target: Target, click_x: i32, click_y: i32, 
                 state.section = section;
                 state.page = 0;
                 state.scroll = 0;
+                state.wheel_remainder = 0;
                 state.hover = None;
                 state.hover_rect = None;
                 state.edits_dirty = true;
@@ -956,12 +958,14 @@ pub fn on_mouse_up(app: *mut AppState, x: i32, y: i32) {
     }
 }
 
+fn wheel_distance(state: &mut SettingsState, delta: i32, step: i32) -> i32 {
+    let units = delta as i64 * step as i64 + state.wheel_remainder as i64;
+    state.wheel_remainder = (units % 120) as i32;
+    (units / 120) as i32
+}
+
 pub fn on_wheel(app: *mut AppState, delta: i32) {
     if app.is_null() {
-        return;
-    }
-    let steps = delta / 120;
-    if steps == 0 {
         return;
     }
     let changed = {
@@ -969,24 +973,27 @@ pub fn on_wheel(app: *mut AppState, delta: i32) {
             return;
         };
         let layout = layout::compute(state.client_w, state.client_h, state.scale);
-        let page = layout::build_page(state, &layout);
+        let page = state.page_cache.take().unwrap_or_else(|| layout::build_page(state, &layout));
         let step = layout.px(48);
-        let next = (state.scroll - steps * step).clamp(0, page.max_scroll);
+        let distance = wheel_distance(state, delta, step);
+        let next = state.scroll.saturating_sub(distance).clamp(0, page.max_scroll);
         if next == state.scroll {
-            false
+            state.page_cache = Some(page);
+            None
         } else {
             state.scroll = next;
+            let feedback: Vec<RECT> = state.hover_rect.take().into_iter()
+                .chain(state.pressed_rect.take()).collect();
             state.hover = None;
-            state.hover_rect = None;
             state.pressed = None;
-            state.pressed_rect = None;
             state.page_cache = None;
-            true
+            Some((state.hwnd, page.scroll_rect, !page.fields.is_empty(), feedback))
         }
     };
-    if changed {
-        invalidate(app);
-        sync_edits(app);
+    if let Some((hwnd, viewport, has_fields, feedback)) = changed {
+        unsafe { InvalidateRect(hwnd, &viewport, 0); }
+        invalidate_regions(app, &feedback);
+        if has_fields { sync_edits(app); }
     }
 }
 
@@ -998,6 +1005,7 @@ pub fn on_key(app: *mut AppState, vk: u16) {
     let mut activation = None;
     let mut dirty_rects = Vec::new();
     let mut full_redraw = false;
+    let mut scroll_redraw = false;
     let mut sync_fields = false;
     let mut focus_window = None;
     let mut value_changed = false;
@@ -1064,8 +1072,8 @@ pub fn on_key(app: *mut AppState, vk: u16) {
             state.keyboard_focus = true;
             if reveal_target(state, &page_layout, &page, target) {
                 page = layout::build_page(state, &page_layout);
-                full_redraw = true;
-                sync_fields = true;
+                scroll_redraw = true;
+                sync_fields = !page.fields.is_empty();
             }
             dirty_rects.extend(focused_rect(state, &page_layout, &page, target));
             focus_window = Some(match target {
@@ -1146,11 +1154,13 @@ pub fn on_key(app: *mut AppState, vk: u16) {
             let next = (state.scroll + if vk == VK_PRIOR { -step } else { step }).clamp(0, page.max_scroll);
             if next != state.scroll {
                 state.scroll = next;
+                dirty_rects.extend(state.hover_rect.take());
+                dirty_rects.extend(state.pressed_rect.take());
                 state.hover = None;
-                state.hover_rect = None;
+                state.pressed = None;
                 state.page_cache = None;
-                full_redraw = true;
-                sync_fields = true;
+                scroll_redraw = true;
+                sync_fields = !page.fields.is_empty();
             }
             handled = true;
             false
@@ -1167,6 +1177,13 @@ pub fn on_key(app: *mut AppState, vk: u16) {
                 dirty_rects.push(layout.message);
             }
             schedule_autosave(unsafe { (*app).settings_hwnd });
+        }
+        if scroll_redraw {
+            if let Some(state) = unsafe { (*app).settings_state.as_ref() } {
+                let layout = layout::compute(state.client_w, state.client_h, state.scale);
+                let page = layout::build_page(state, &layout);
+                unsafe { InvalidateRect(state.hwnd, &page.scroll_rect, 0); }
+            }
         }
         if full_redraw { invalidate(app); } else { invalidate_regions(app, &dirty_rects); }
     }
@@ -1319,6 +1336,8 @@ fn invalidate(app: *mut AppState) {
     }
     if let Some(state) = unsafe { (*app).settings_state.as_mut() } {
         state.page_cache = None;
+        state.appearance_cache = None;
+        state.wallpaper_previews.clear();
     }
     let hwnd = unsafe { (*app).settings_hwnd };
     if !hwnd.is_null() {
@@ -2229,6 +2248,21 @@ mod tests {
             assert!(state.hover.is_none() && state.hover_rect.is_none());
             assert!(update_hover(&mut state, hit).is_empty());
             assert!(state.hover.is_none(), "native fields keep focus feedback separate from hover");
+        }
+    }
+
+    #[test]
+    fn high_resolution_wheel_input_preserves_fractional_distance() {
+        for scale in [0.75f32, 1.0, 1.25, 1.5, 2.0] {
+            let mut state = state(Section::Desktop, 0, scale, WINDOW_LOGICAL_H);
+            let step = px(scale, 48);
+            let down: i32 = (0..10).map(|_| wheel_distance(&mut state, -12, step)).sum();
+            assert_eq!(down, -step);
+            assert_eq!(state.wheel_remainder, 0);
+            let up: i32 = (0..120).map(|_| wheel_distance(&mut state, 1, step)).sum();
+            assert_eq!(up, step);
+            assert_eq!(state.wheel_remainder, 0);
+            assert_eq!(wheel_distance(&mut state, 240, step), step * 2);
         }
     }
 }
