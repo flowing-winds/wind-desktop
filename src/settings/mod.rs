@@ -938,29 +938,6 @@ mod tests {
         }
     }
 
-    fn assert_portrait_rgb_equal(actual: &ui::bitmap::Bitmap, expected: &ui::bitmap::Bitmap, rect: RECT, wallpaper: RECT) {
-        let mut worst = [(0u8, 0i32, 0i32, 0usize, 0u8, 0u8); 2];
-        for y in rect.top..rect.bottom {
-            for x in rect.left..rect.right {
-                let offset = (y as usize * actual.width as usize + x as usize) * 4;
-                let actual = unsafe { std::slice::from_raw_parts(actual.bits.add(offset), 3) };
-                let expected = unsafe { std::slice::from_raw_parts(expected.bits.add(offset), 3) };
-                // GDI+ can round a resampled channel by one when a very tall
-                // destination moves far offscreen. All UI pixels remain exact.
-                let region = usize::from(x >= wallpaper.left && x < wallpaper.right
-                    && y >= wallpaper.top && y < wallpaper.bottom);
-                for channel in 0..3 {
-                    let difference = actual[channel].abs_diff(expected[channel]);
-                    if difference > worst[region].0 {
-                        worst[region] = (difference, x, y, channel, actual[channel], expected[channel]);
-                    }
-                }
-            }
-        }
-        assert_eq!(worst[0].0, 0, "portrait UI maximum difference {:?}, wallpaper maximum {:?}", worst[0], worst[1]);
-        assert!(worst[1].0 <= 1, "assertion failed for portrait sampling, maximum difference {:?}", worst[1]);
-    }
-
     #[test]
     fn appearance_scroll_cache_matches_reference_and_keeps_feedback_live() {
         let data = appearance_data();
@@ -1091,10 +1068,40 @@ mod tests {
             assert_eq!(state.appearance_cache_builds, builds + 1, "leaving the cached strip rebuilds it once");
             assert_outside_unchanged(&before, &buffer, layout.body);
             paint_reference_buffer(&mut state, &expected, true);
+            assert_rgb_equal(&buffer, &expected, layout.body, "portrait tiles keep sampling positions stable");
+        }
+    }
+
+    #[test]
+    fn oversized_wallpaper_tiles_keep_sampling_stable() {
+        let data = appearance_data();
+        let _launcher = ui::LauncherUi::new(&data, 96);
+        for (width, height) in [(32, 1024), (4096, 32)] {
+            let mut state = appearance_state(&data, 2.0, false);
+            sample_wallpaper(&mut state, "backgrounds/oversized.png", width, height);
+            let layout = layout::compute(state.client_w, state.client_h, state.scale);
             let page = layout::build_page(&state, &layout);
-            let wallpaper = page.widgets.iter().find(|widget|
-                matches!(widget.kind, layout::WidgetKind::BackgroundPreview { .. })).expect("portrait preview").rect;
-            assert_portrait_rgb_equal(&buffer, &expected, layout.body, wallpaper);
+            let buffer = ui::bitmap::Bitmap::new(state.client_w, state.client_h).expect("tiled buffer");
+            let expected = ui::bitmap::Bitmap::new(state.client_w, state.client_h).expect("reference buffer");
+            assert!(unsafe { paint_buffer(&mut state, &buffer, false) });
+            for scroll in [0, page.max_scroll / 2, page.max_scroll] {
+                state.scroll = scroll;
+                state.page_cache = None;
+                let before = bitmap_snapshot(&buffer);
+                assert!(unsafe { paint_buffer_region(&mut state, &buffer, false, layout.body) });
+                assert_outside_unchanged(&before, &buffer, layout.body);
+                paint_reference_buffer(&mut state, &expected, true);
+                assert_rgb_equal(&buffer, &expected, layout.body,
+                    &format!("wallpaper {width}x{height}, scroll {scroll}, DPI 200%"));
+                assert!(state.wallpaper_previews.len() <= 4);
+                let pixels: usize = state.wallpaper_previews.iter()
+                    .map(|preview| preview.image.width as usize * preview.image.height as usize).sum();
+                assert!(pixels <= 4 * 1024 * 1024);
+            }
+            assert!(state.wallpaper_previews.iter().any(|preview|
+                preview.target_width as usize * preview.target_height as usize > 4 * 1024 * 1024
+                    && preview.image.width <= 1024 && preview.image.height <= 1024),
+                "oversized targets use bounded tiles");
         }
     }
 

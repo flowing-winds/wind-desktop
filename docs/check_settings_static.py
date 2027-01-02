@@ -101,11 +101,15 @@ assert 'prepare_appearance_cache(state, &layout)' in paint
 assert 'cache.bitmap.hdc, rect.left, rect.top + state.scroll - cache.scroll_start' in paint
 assert 'MAX_APPEARANCE_CACHE_BYTES: usize = 32 * 1024 * 1024' in paint
 assert 'MAX_WALLPAPER_PREVIEW_PIXELS: usize = 4 * 1024 * 1024' in paint
+assert 'WALLPAPER_TILE_SIZE: i32 = 1024' in paint
+assert 'GdipGetVisibleClipBoundsI(graphics, &mut clip)' in paint
+assert 'paint_wallpaper_tiles(graphics, state, reference, source, draw)' in paint
 assert 'InterpolationModeNearestNeighbor' in paint
 assert 'WidgetKind::ThemeCard { selected: true, .. }) { 12 } else { 3 }' in paint
 assert 'should_paint_widget(widget, dirty, scale)' in paint
 assert 'appearance_scroll_cache_matches_reference_and_keeps_feedback_live' in module
 assert 'appearance_cache_rebuilds_for_visual_changes_and_bounds_portrait_memory' in module
+assert 'oversized_wallpaper_tiles_keep_sampling_stable' in module
 assert 'measure_settings_appearance_scroll' in module
 assert 'measure_settings_appearance_scroll' in (root / '.github' / 'workflows' / 'windows-build.yml').read_text(encoding='utf-8')
 

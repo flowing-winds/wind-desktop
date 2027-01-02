@@ -84,6 +84,10 @@ pub struct Thumb {
 
 pub struct WallpaperPreview {
     pub reference: String,
+    pub target_width: i32,
+    pub target_height: i32,
+    pub left: i32,
+    pub top: i32,
     pub image: Thumb,
 }
 

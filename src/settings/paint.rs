@@ -7,10 +7,11 @@ use windows_sys::Win32::Graphics::Gdi::{BitBlt, GdiFlush, SRCCOPY};
 use windows_sys::Win32::Graphics::GdiPlus::{
     CombineModeIntersect, GdipCreateBitmapFromFile, GdipCreateBitmapFromScan0, GdipCreateFromHDC, GdipDeleteGraphics,
     GdipDeletePath, GdipDisposeImage, GdipDrawImageRectI, GdipDrawImageRectRectI,
-    GdipGetImageGraphicsContext, GdipGetImageHeight, GdipGetImageWidth, GdipGetInterpolationMode, GdipRestoreGraphics,
+    GdipGetImageGraphicsContext, GdipGetImageHeight, GdipGetImageWidth, GdipGetInterpolationMode,
+    GdipGetVisibleClipBoundsI, GdipRestoreGraphics,
     GdipSaveGraphics, GdipSetClipPath, GdipSetClipRectI, GdipSetSmoothingMode, GdipSetTextRenderingHint,
     GdipGraphicsClear, GdipSetInterpolationMode, InterpolationModeNearestNeighbor, TextRenderingHintClearTypeGridFit,
-    GpBitmap, GpGraphics, GpImage, RectF, SmoothingModeNone,
+    GpBitmap, GpGraphics, GpImage, Rect as ImageRect, RectF, SmoothingModeNone,
     LinearGradientModeForwardDiagonal,
     StringAlignmentCenter, StringAlignmentFar, StringAlignmentNear,
 };
@@ -28,6 +29,7 @@ use crate::ui;
 const PIXEL_FORMAT_PARGB: i32 = 0x000E_200B;
 const MAX_APPEARANCE_CACHE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_WALLPAPER_PREVIEW_PIXELS: usize = 4 * 1024 * 1024;
+const WALLPAPER_TILE_SIZE: i32 = 1024;
 
 struct SettingsPalette {
     paper: u32,
@@ -1921,23 +1923,27 @@ fn paint_theme_card(
     }
 }
 
-fn scaled_wallpaper(state: &mut SettingsState, reference: &str, width: i32, height: i32) -> Option<*mut GpImage> {
-    if width <= 0 || height <= 0 { return None; }
+fn scaled_wallpaper(state: &mut SettingsState, reference: &str, width: i32, height: i32, tile: RECT) -> Option<*mut GpImage> {
+    let tile_width = tile.right - tile.left;
+    let tile_height = tile.bottom - tile.top;
+    if width <= 0 || height <= 0 || tile_width <= 0 || tile_height <= 0 { return None; }
     if let Some(preview) = state.wallpaper_previews.iter().find(|preview| {
-        preview.reference == reference && preview.image.width == width && preview.image.height == height
+        preview.reference == reference && preview.target_width == width && preview.target_height == height
+            && preview.left == tile.left && preview.top == tile.top
+            && preview.image.width == tile_width && preview.image.height == tile_height
     }) {
         return Some(preview.image.image());
     }
-    let pixels = (width as usize).checked_mul(height as usize)?;
+    let pixels = (tile_width as usize).checked_mul(tile_height as usize)?;
     if pixels == 0 || pixels > MAX_WALLPAPER_PREVIEW_PIXELS { return None; }
     let thumb = state.thumbs.get(reference)?;
     let mut bitmap: *mut GpBitmap = null_mut();
-    if unsafe { GdipCreateBitmapFromScan0(width, height, 0, PIXEL_FORMAT_PARGB, null(), &mut bitmap) } != 0
+    if unsafe { GdipCreateBitmapFromScan0(tile_width, tile_height, 0, PIXEL_FORMAT_PARGB, null(), &mut bitmap) } != 0
         || bitmap.is_null()
     {
         return None;
     }
-    let image = Thumb::new(bitmap as *mut GpImage, width, height);
+    let image = Thumb::new(bitmap as *mut GpImage, tile_width, tile_height);
     let mut surface: *mut GpGraphics = null_mut();
     if unsafe { GdipGetImageGraphicsContext(image.image(), &mut surface) } != 0 || surface.is_null() {
         return None;
@@ -1945,7 +1951,7 @@ fn scaled_wallpaper(state: &mut SettingsState, reference: &str, width: i32, heig
     render::set_quality(surface);
     let status = unsafe {
         GdipGraphicsClear(surface, 0);
-        let result = GdipDrawImageRectRectI(surface, thumb.image(), 0, 0, width, height,
+        let result = GdipDrawImageRectRectI(surface, thumb.image(), -tile.left, -tile.top, width, height,
             0, 0, thumb.width, thumb.height, 2, null(), 0, null_mut());
         GdipDeleteGraphics(surface);
         result
@@ -1960,10 +1966,77 @@ fn scaled_wallpaper(state: &mut SettingsState, reference: &str, width: i32, heig
         used -= old.image.width as usize * old.image.height as usize;
     }
     let pointer = image.image();
-    state.wallpaper_previews.push(WallpaperPreview { reference: reference.to_string(), image });
+    state.wallpaper_previews.push(WallpaperPreview { reference: reference.to_string(),
+        target_width: width, target_height: height, left: tile.left, top: tile.top, image });
     #[cfg(test)]
     { state.wallpaper_preview_builds += 1; }
     Some(pointer)
+}
+
+fn draw_scaled_wallpaper(graphics: *mut GpGraphics, image: *mut GpImage, rect: RECT) -> bool {
+    // High-quality scaling already happened in the cached bitmap.
+    let mut interpolation = 0;
+    unsafe {
+        GdipGetInterpolationMode(graphics, &mut interpolation);
+        GdipSetInterpolationMode(graphics, InterpolationModeNearestNeighbor);
+        let status = GdipDrawImageRectRectI(graphics, image, rect.left, rect.top,
+            rect.right - rect.left, rect.bottom - rect.top,
+            0, 0, rect.right - rect.left, rect.bottom - rect.top, 2, null(), 0, null_mut());
+        GdipSetInterpolationMode(graphics, interpolation);
+        status == 0
+    }
+}
+
+fn draw_wallpaper_source(graphics: *mut GpGraphics, source: (*mut GpImage, i32, i32), rect: RECT) -> bool {
+    unsafe {
+        GdipDrawImageRectRectI(graphics, source.0, rect.left, rect.top,
+            rect.right - rect.left, rect.bottom - rect.top,
+            0, 0, source.1, source.2, 2, null(), 0, null_mut()) == 0
+    }
+}
+
+fn paint_wallpaper_tiles(graphics: *mut GpGraphics, state: &mut SettingsState, reference: &str,
+    source: (*mut GpImage, i32, i32), draw: RECT) -> bool
+{
+    let mut clip = ImageRect { X: 0, Y: 0, Width: 0, Height: 0 };
+    if unsafe { GdipGetVisibleClipBoundsI(graphics, &mut clip) } != 0 {
+        return draw_wallpaper_source(graphics, source, draw);
+    }
+    let clip = RECT { left: clip.X, top: clip.Y, right: clip.X.saturating_add(clip.Width),
+        bottom: clip.Y.saturating_add(clip.Height) };
+    let Some(visible) = layout::intersect(draw, clip) else { return true };
+    let width = draw.right - draw.left;
+    let height = draw.bottom - draw.top;
+    let first_left = (visible.left - draw.left) / WALLPAPER_TILE_SIZE * WALLPAPER_TILE_SIZE;
+    let mut top = (visible.top - draw.top) / WALLPAPER_TILE_SIZE * WALLPAPER_TILE_SIZE;
+    let mut painted = true;
+    while top < visible.bottom - draw.top {
+        let bottom = top.saturating_add(WALLPAPER_TILE_SIZE).min(height);
+        let mut left = first_left;
+        while left < visible.right - draw.left {
+            let right = left.saturating_add(WALLPAPER_TILE_SIZE).min(width);
+            let tile = RECT { left, top, right, bottom };
+            let destination = RECT { left: draw.left + left, top: draw.top + top,
+                right: draw.left + right, bottom: draw.top + bottom };
+            if let Some(image) = scaled_wallpaper(state, reference, width, height, tile) {
+                painted &= draw_scaled_wallpaper(graphics, image, destination);
+            } else {
+                // Allocation failures fall back only inside this tile, so a
+                // previously drawn tile never receives a second alpha blend.
+                let mut saved = 0;
+                unsafe {
+                    GdipSaveGraphics(graphics, &mut saved);
+                    GdipSetClipRectI(graphics, destination.left, destination.top,
+                        right - left, bottom - top, CombineModeIntersect);
+                }
+                painted &= draw_wallpaper_source(graphics, source, draw);
+                unsafe { GdipRestoreGraphics(graphics, saved); }
+            }
+            left = right;
+        }
+        top = bottom;
+    }
+    painted
 }
 
 fn paint_wallpaper_image(
@@ -1985,28 +2058,20 @@ fn paint_wallpaper_image(
     let draw_w = (thumb.width as f32 * factor).round().max(1.0) as i32;
     let draw_h = (thumb.height as f32 * factor).round().max(1.0) as i32;
     let source = (thumb.image(), thumb.width, thumb.height);
-    if let Some(image) = cache_images.then(|| scaled_wallpaper(state, reference, draw_w, draw_h)).flatten() {
-        // The cached bitmap is already high-quality resampled to this size.
-        // Copy its pixels at 1:1 without applying another bicubic filter.
-        let mut interpolation = 0;
-        return unsafe {
-            GdipGetInterpolationMode(graphics, &mut interpolation);
-            GdipSetInterpolationMode(graphics, InterpolationModeNearestNeighbor);
-            let status = GdipDrawImageRectRectI(graphics, image, rect.left + (target_w - draw_w) / 2,
-                rect.top + (target_h - draw_h) / 2, draw_w, draw_h,
-                0, 0, draw_w, draw_h, 2, null(), 0, null_mut());
-            GdipSetInterpolationMode(graphics, interpolation);
-            status
-        } == 0;
+    let draw = RECT { left: rect.left + (target_w - draw_w) / 2, top: rect.top + (target_h - draw_h) / 2,
+        right: rect.left + (target_w - draw_w) / 2 + draw_w,
+        bottom: rect.top + (target_h - draw_h) / 2 + draw_h };
+    if cache_images {
+        let pixels = (draw_w as usize).checked_mul(draw_h as usize).unwrap_or(usize::MAX);
+        if pixels > MAX_WALLPAPER_PREVIEW_PIXELS {
+            return paint_wallpaper_tiles(graphics, state, reference, source, draw);
+        }
+        let tile = RECT { left: 0, top: 0, right: draw_w, bottom: draw_h };
+        if let Some(image) = scaled_wallpaper(state, reference, draw_w, draw_h, tile) {
+            return draw_scaled_wallpaper(graphics, image, draw);
+        }
     }
-    let status = unsafe {
-        GdipDrawImageRectRectI(
-            graphics, source.0, rect.left + (target_w - draw_w) / 2,
-            rect.top + (target_h - draw_h) / 2, draw_w, draw_h,
-            0, 0, source.1, source.2, 2, null(), 0, null_mut(),
-        )
-    };
-    status == 0
+    draw_wallpaper_source(graphics, source, draw)
 }
 
 fn paint_background_preview(
